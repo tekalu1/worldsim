@@ -400,6 +400,7 @@ test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別�
   assert.deepEqual(llm.calls.map((c) => c.actorId), ["judge-work", "judge-verify"]);
   assert.match(llm.calls[0].prompt, /f0001 09:01 tanaka→sato メール「確認」/);
   assert.match(llm.calls[0].prompt, /40 分後/);
+  assert.match(llm.calls[0].prompt, /考え（主観）: 次へ進む/);
   assert.equal(j.findings[0].cause, "work_process", "仕事の流れの目の答えは、cause が無ければ work_process");
   assert.equal(j.findings[0].root_cause, "確認が要る");
   assert.equal(j.findings[0].cause_key?.basis, "fallback", "仕事の課題は言葉の規則で束ねない");

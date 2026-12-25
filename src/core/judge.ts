@@ -815,15 +815,16 @@ ${flow ? `\n${APP_ONLY_NOTE}\n` : ""}
   const [fromApp, fromWork, fromScreen] = await Promise.all([
     hasTarget ? readAll("judge", JUDGE_SYSTEM, timeline.split("\n"), appPrompt) : [],
     flow
-      ? ask(
+      ? readAll(
           "judge-work",
           WORK_SYSTEM,
-          `${header}
+          (hasTarget ? buildWorkTimeline(rows, steps) : timeline).split("\n"),
+          text => `${header}
 
 ${ledger}
 
 ## 時系列
-${buildWorkTimeline(rows, steps)}
+${text}
 
 上の記録から人と仕事の流れの課題を挙げて、きまりどおりの JSON で答えてください。`,
         )
