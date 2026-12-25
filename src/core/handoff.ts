@@ -344,9 +344,12 @@ export type Verdict = "直った" | "減った" | "増えた" | "残っている
 /**
  * 「この課題が直ったか」。test は自動テストの結果（無ければ null）、diff は比較のこの課題の行（流し直していなければ undefined、行が無ければ null）。
  * 比較が、この課題をほかの課題と同じ原因として 1 行にまとめていたら（a_members）、残り・増減はこの課題だけのものとは言えない。
+ * 「まだ起きた」のときは、比較が同じとみなした直した版の課題の題と根拠を添える（比較が別の困りごとを結び付けることがある）。
  */
-export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; rate_change: number; a_members?: string[] } | null }): { verdict: Verdict; reason: string } {
+export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; rate_change: number; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
   const v = verdictOf(o);
+  const b = o.test !== "failed" && o.diff?.status === "continuing" ? o.diff.b : undefined;
+  if (b) v.reason += `。比較が同じ課題とみなしたのは、直した版の「${b.title}」${o.diff!.match ? `（根拠: ${o.diff!.match.reason}）` : ""}。中身が別の困りごとなら、この課題のことではない`;
   const group = o.diff?.a_members;
   if (!group || group.length < 2) return v;
   const note = `（比較は ${group.join("・")} を同じ原因としてまとめて数えている）`;
