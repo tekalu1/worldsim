@@ -192,7 +192,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 | `screenshots/` | ブラウザー操作ごとの画面（JPEG） |
 | `digest.md` | 規則だけの Friction Digest（摩擦の候補を重みの大きい順に。Actor の考えと画面つき）。Judge は Phase 1 |
 | `metrics.json` | 指標（下の「指標」） |
-| `run_meta.json` / `mails.json` / `shared_files.json` / `outputs/` / `pleiad.log` | Run の要約、メールの控え、共有フォルダーの新ファイル、Pleiad のログ（token は伏せる） |
+| `run_meta.json` / `mails.json` / `shared_files.json` / `outputs/` / `pleiad.log` | Run の要約、メールの控え、共有フォルダーの新しいファイルと書き換えられたファイル、Pleiad のログ（token は伏せる） |
 
 ### 指標（`metrics.json`）
 
