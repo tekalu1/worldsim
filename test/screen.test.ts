@@ -240,6 +240,33 @@ describe("ブラウザーで（ホストの Chrome）", { skip: EXE ? false : "C
     assert.match(next, /手前の操作/);
   });
 
+  test("fill は部品のある編集欄で選択範囲を置き換えず、末尾の札の外に書き足す", async () => {
+    await open('<div role="textbox" contenteditable>本文<img alt="添付"><span contenteditable="false">@相手</span></div>');
+    const box = loc(refOf(await page.ariaSnapshot({ mode: "ai" }), /textbox/));
+    await box.selectText();
+    const before = await S.preflight(box, "fill");
+    assert.match(await S.fillField(box, "追記", before.value, null), /末尾に書き足しました/);
+    assert.equal(await box.innerHTML(), '本文<img alt="添付"><span contenteditable="false">@相手</span>追記');
+    assert.equal(await code(S.fillField(box, "", null, null)), "VALUE_NOT_SET");
+    assert.equal(await box.innerText(), "本文@相手追記");
+  });
+
+  test("fill 後に画像だけが消えた場合も人物に伝える", async () => {
+    await open('<div contenteditable oninput="this.querySelector(\'img\').remove()"><img alt="絵文字"></div>');
+    const box = page.locator("div");
+    assert.match(await S.fillField(box, "本文", "", null), /部品が消えた/);
+    assert.equal(await box.innerText(), "本文");
+  });
+
+  test("普通の欄や文字の装飾だけの編集欄では fill が置き換える", async () => {
+    await open('<input value="前"><textarea>前</textarea><div contenteditable><p><strong>前</strong></p></div>');
+    for (const tag of ["input", "textarea", "div"]) {
+      const box = page.locator(tag);
+      assert.equal(await S.fillField(box, "後", "前", null), null);
+      assert.equal(tag === "div" ? await box.innerText() : await box.inputValue(), "後");
+    }
+  });
+
   test("入力欄に並んだ札を再掲せず、本当に二つある札と入力途中の文字は残す", async () => {
     await open('<div role="textbox" contenteditable><button>札甲</button><button>札乙</button><button>札乙</button>続き</div>');
     const text = await snapshot();

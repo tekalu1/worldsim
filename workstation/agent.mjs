@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { buildRefTable, pickRecovered } from "./refs.mjs";
-import { fieldType, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, splitBoxes, trimSnapshot, verifyFill } from "./screen.mjs";
+import { fieldType, fillField, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, splitBoxes, trimSnapshot } from "./screen.mjs";
 
 const HOME = process.env.HOME || os.homedir();
 const MAILPIT = process.env.WS_MAILPIT_URL || "http://mailpit:8025";
@@ -200,9 +200,7 @@ async function browserOp(op, a) {
         await settle();
       } else {
         const text = normalizeInput(type, a.text);
-        await loc.fill(text, { timeout: 5000 });
-        // 入れた後に欄の中身を読み直す。入っていなければ失敗（Playwright は入らなくても成功を返すことがある）
-        note = await verifyFill(loc, text, target?.value, settle);
+        note = await fillField(loc, text, target?.value, settle);
       }
     } catch (e) {
       throw classify(e);

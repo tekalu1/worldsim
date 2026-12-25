@@ -832,6 +832,41 @@ const sameText = (a, b) => {
   return plain(a) === plain(b);
 };
 
+// 編集欄の中で独立した部品だけを数える。段落・改行・文字の装飾は普通の文章として扱う。
+function editorState(el, prepare) {
+  if (!el.isContentEditable) return null;
+  const parts = [...el.querySelectorAll('[contenteditable="false" i],img,svg,video,audio,canvas,object,iframe,button,[role="img"],[role="button"]')]
+    .map((p) => [p.localName, p.getAttribute("alt"), p.getAttribute("aria-label"), p.textContent]);
+  if (prepare && parts.length) {
+    el.focus();
+    if (!el.matches(":focus")) throw new Error("編集欄に入力位置を移せませんでした。");
+    // 選択範囲を残すと、その部分が入力で消える。末尾の札の外側にカーソルを置く。
+    const selection = el.ownerDocument.getSelection();
+    selection.collapse(el, el.childNodes.length);
+  }
+  return { parts, value: el.innerText };
+}
+
+/** 部品があるときだけ、欄全体を選ぶ fill を避け、ブラウザーの文字入力を使う。 */
+export async function fillField(loc, text, before, settle) {
+  const editor = await loc.evaluate(editorState, true, { timeout: 3000 });
+  if (!editor?.parts.length) {
+    await loc.fill(text, { timeout: 5000 });
+    return await verifyFill(loc, text, before, settle);
+  }
+  if (!text) throw coded("VALUE_NOT_SET", "部品があるため欄を空にしませんでした。");
+  await loc.page().keyboard.insertText(text);
+  await settle?.();
+  const after = await loc.evaluate(editorState, false, { timeout: 2000 }).catch(() => null);
+  if (!after) return "書き足した後、欄の文字と部品が残っているか確認できませんでした。";
+  if (JSON.stringify(after.parts) !== JSON.stringify(editor.parts)) {
+    return "書き足した後、元の部品が消えたか、変わっています。";
+  }
+  if (after.value === editor.value) throw coded("VALUE_NOT_SET", "書き足せませんでした（欄の中身は前のままです）。");
+  if (!sameText(after.value, editor.value + text)) return `書き足した後の中身が指定と違います。欄には「${quote(after.value)}」と入っています。`;
+  return "元の部品を残し、末尾に書き足しました。";
+}
+
 /** fill の後に欄の中身を読み直す。入っていなければ失敗を投げ、違えば一言を返す。 */
 export async function verifyFill(loc, text, before, settle) {
   const want = squash(text);
