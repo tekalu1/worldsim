@@ -2,6 +2,7 @@
 // LLM は使わない（決まった答えを返す偽物）。
 import { defaultParts } from "../src/parts/index.ts";
 import { fsStore } from "../src/store-fs.ts";
+import { collectScreens, screenFinding } from "../src/core/screen-review.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -291,6 +292,29 @@ function trialOnDisk(): string {
   );
   return d;
 }
+
+test("画面の引用は、渡した文字のまま（部品の番号なし・改行をまたぐ・前の画面との組）で照合する", () => {
+  const d = tmp();
+  fs.mkdirSync(path.join(d, "snapshots"));
+  const pages = [
+    'http://desk/items\n\n- text: 2件（番号の大きい順）\n- row:\n  - link "N-2" [ref=e4]:\n    - cell "春"\n  - link "N-10" [ref=e5]',
+    'http://desk/new\n\n- textbox "連絡事項" [active] [ref=e9]: 青い旗を二本と、赤い箱を三つ',
+    'http://desk/items/N-11\n\n- text: 登録しました\n- cell "青い旗を二本と、"',
+  ];
+  const steps = pages.map((page, i) => {
+    const snapshot = "snapshots/" + i + ".txt";
+    fs.writeFileSync(path.join(d, snapshot), "窓口\n" + page);
+    return st(i + 1, "tanaka", "look", {}, { snapshot });
+  });
+  const facts = steps.map((s) => fact("f000" + s.step, s.t, "action_result", { actor: s.actor, step: s.step, ok: true }));
+  const screens = collectScreens(fsStore(d), steps, facts, new Set(["desk"]));
+  const ask = (step: number, ...quotes: string[]) => screenFinding({ step, title: "t", observed: "o", quotes }, screens);
+  assert.ok(ask(1, "番号の大きい順", 'link "N-2":\n- cell "春"'), "部品の番号を外した文字と、改行をまたぐ引用");
+  assert.ok(ask(3, "赤い箱を三つ", "青い旗を二本と、"), "前の画面に入れた値と、今の画面");
+  assert.ok(ask(3, "青い旗を二本と、", "赤い箱を三つ"), "順は問わない");
+  assert.equal(ask(1, "番号の大きい順", "赤い箱を三つ"), undefined, "後の画面からは取れない");
+  assert.equal(ask(3, "赤い箱を三つ", "N-10"), undefined, "1 つは step の画面から取る");
+});
 
 test("画面の引用は操作した部品と操作後の画面で照合し、同じ表示と対象外のサイトを除く", async () => {
   const d = trialOnDisk();
