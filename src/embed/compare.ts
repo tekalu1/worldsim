@@ -17,7 +17,7 @@ export interface CompareOptions {
 
 type Compared = Pick<SimulationResult, "goals" | "judge" | "files">;
 
-const STATUS = { scene_gone: "scene_gone", resolved: "resolved", reduced: "reduced", unclear: "unclear", increased: "increased", new: "new", unchecked: "unclear" } as const;
+const STATUS = { scene_new: "scene_new", scene_gone: "scene_gone", resolved: "resolved", reduced: "reduced", unclear: "unclear", increased: "increased", new: "new", unchecked: "unclear" } as const;
 
 /** 結果の files を置き場に戻す。課題の調べがそろっていなければ、課題が無いものとして analysis.json を作り直す。 */
 function storeOf(label: string, r: Compared, judged: boolean): MemoryStore {
@@ -60,6 +60,7 @@ export async function compare(before: Compared, after: Compared, o: CompareOptio
       const [x, y] = [share(f, "a"), share(f, "b")];
       return {
         status: STATUS[f.status],
+        ...(f.scene_new ? { sceneNew: { beforeKnown: f.scene_new.a, afterKnown: f.scene_new.b, p: f.scene_new.p, note: f.scene_new.note } } : {}),
         ...(f.scene_gone ? { sceneGone: { beforeKnown: f.scene_gone.a, afterKnown: f.scene_gone.b, p: f.scene_gone.p, note: f.scene_gone.note } } : {}),
         title: c.title,
         cause: c.cause,

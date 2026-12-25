@@ -50,6 +50,7 @@ let timer = null, pollTimer = null, lastShot = null;
 const STATUS = {
   new: { label: '新しく起きた', ic: 'i-err', c: 'c-over' },
   increased: { label: '増えた', ic: 'i-up', c: 'c-over' },
+  scene_new: { label: '新しく起きた（前は場面に来ていない）', ic: 'i-up', c: 'c-keep' },
   scene_gone: { label: '起きなくなった（場面に来ていない）', ic: 'i-minus', c: 'c-keep' },
   resolved: { label: "直った", ic: "i-ok", c: "c-ok" },
   fixed: { label: '直った', ic: 'i-ok', c: 'c-ok' },
@@ -675,7 +676,7 @@ function cmpRows() {
   return (c.compare.frictions || []).map((f, i) => ({ i, f, st: f.status }));
 }
 /** 見直しで数えた「起きた回/場面まで進んだ回」。見直していなければ、評価役の一覧の k/N。 */
-const sideTxt = (f, side) => f.scene_gone ? esc("判定済 " + f.counts[side].k + "/" + f.scene_gone[side]) : (f.counts ? (f.counts[side].reached ? rateTxt({ ...f.counts[side], n: f.counts[side].reached }) : f.counts[side].unknown ? '不明' : '場面なし') : f[side] ? rateTxt(f[side]) : '—');
+const sideTxt = (f, side) => (f.scene_gone || f.scene_new) ? esc("判定済 " + f.counts[side].k + "/" + (f.scene_gone || f.scene_new)[side]) : (f.counts ? (f.counts[side].reached ? rateTxt({ ...f.counts[side], n: f.counts[side].reached }) : f.counts[side].unknown ? '不明' : '場面なし') : f[side] ? rateTxt(f[side]) : '—');
 const rowTitle = (f) => (f.b ? f.b.title : f.a.title);
 const rowCause = (f) => (f.b || f.a).cause;
 
@@ -731,7 +732,7 @@ function renderCompare() {
   const list = rows.filter((r) => state.chip === 'all' || r.st === state.chip).map((r) => {
     const f = r.f;
     const rr = sideTxt(f, 'a') + ' → ' + sideTxt(f, 'b') + more(f.more_runs);
-    const ch = f.scene_gone || f.rate_change == null ? '' : ' ' + sgn(Math.round(f.rate_change * 100)) + 'pt';
+    const ch = (f.scene_gone || f.scene_new) || f.rate_change == null ? '' : ' ' + sgn(Math.round(f.rate_change * 100)) + 'pt';
     const tip = STATUS[r.st].label + (f.a ? ' · A: ' + f.a.title : '') + (f.b ? ' · B: ' + f.b.title : '');
     return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-selected="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc(rowCause(f)) + '</span>' +
       '<span class="rr">' + rr + '<span class="rc">' + esc(ch) + '</span></span><button type="button" class="ib" data-jump-fr="' + r.i + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>';
@@ -1010,7 +1011,7 @@ function currentDrawer() {
   }
   if (m === 'analyze') { const c = ((curRunView() && curRunView().analysis && curRunView().analysis.clusters) || []).find((x) => x.id === sel.id); return evidenceDrawer(ev || null, (c ? c.id + ' · ' + c.title : sel.id)); }
   const cmp = curCmp(), fr = cmp.compare.frictions[sel.i];
-  const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[fr.status].label], ['A', (fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'a')], ['B', (fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'b')], ['起きた割合の変化', fr.scene_gone ? fr.scene_gone.note : fr.rate_change == null ? '' : sgn(Math.round(fr.rate_change * 100)) + 'pt']]);
+  const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[fr.status].label], ['A', (fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'a')], ['B', (fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'b')], ['起きた割合の変化', (fr.scene_gone || fr.scene_new) ? (fr.scene_gone || fr.scene_new).note : fr.rate_change == null ? '' : sgn(Math.round(fr.rate_change * 100)) + 'pt']]);
   return evidenceDrawer(ev || null, STATUS[fr.status].label + ' · ' + rowTitle(fr), extra);
 }
 

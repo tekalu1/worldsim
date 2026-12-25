@@ -262,6 +262,34 @@ test("場面が消えたら完了と目標を添え、完了が減った場合�
   }
 });
 
+test("前は未到達 4 回で、今は 5 回とも発生したら、逆向きと同じ検定で確認を促す", async () => {
+  const before = run("a", times(4, () => ({ unreached: ["確認"] })), []);
+  const after = run("b", times(5, () => ({ occurred: ["確認"] })), ["確認"]);
+  const { res, out } = await compare(before, after);
+  const row = rowOf(res, "確認");
+  assert.equal(row.status, "scene_new");
+  assert.equal(row.scene_new?.p, 0.0079);
+  assert.equal(row.scene_new?.a, 4);
+  assert.equal(row.scene_new?.b, 5);
+  assert.equal(res.decision.result, "check");
+  const lines = out.readText("compare.md")!.split("\n");
+  assert.match(lines[0], /確かめてください.*以前から/);
+  assert.match(lines[2], /悪くなったと言える所.*新しく起きた（前は場面に来ていない）.*確認.*5 回中 5 回/);
+  const reverse = rowOf((await compare(after, before)).res, "確認");
+  assert.equal(reverse.status, "scene_gone");
+  assert.equal(reverse.scene_gone?.p, row.scene_new?.p);
+});
+
+test("未到達 1 回から 5 回中 1 回でも確認候補に残し、発生割合の差が大きい順に全件出す", async () => {
+  const names = ["一", "二", "三", "四"];
+  const before = run("a", [{ unreached: names }], []);
+  const after = run("b", times(5, i => ({ occurred: names.slice(i) })), names);
+  const { res } = await compare(before, after);
+  assert.equal(rowOf(res, "一").status, "unclear");
+  assert.equal(res.decision.result, "check");
+  assert.match(res.decision.lines[2], /言い切れないが確かめたい所.*課題 四.*課題 三.*課題 二.*課題 一.*5 回中 1 回/);
+});
+
 // ---- 合格の線 ----
 // 見直し役が 5% 見逃し、2% 取り違えるとして、片方 6 回を何度も振る。
 // 本当に直した課題が「直った」と出るのは 8 割以上。同じ版どうしで、どこかに差があると出るのは 1 割以下。

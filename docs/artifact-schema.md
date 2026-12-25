@@ -198,7 +198,9 @@ CompareResult {
   metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, verdict: "better"|"worse"|"unclear", p, more_runs?, note}[],
   goals: {name, a: {k, n}, b: {k, n}, p, verdict: "better"|"worse"|"unclear", more_runs?: number|null}[],
   frictions: {
-    status: "resolved"|"reduced"|"unclear"|"increased"|"new"|"unchecked",
+    status: "resolved"|"reduced"|"unclear"|"increased"|"new"|"scene_gone"|"scene_new"|"unchecked",
+    scene_gone?: {a, b, p, note},
+    scene_new?: {a, b, p, note},
     a?, b?,                               // その側の評価役の一覧にあったまとまり {id,title,k,n,rate,cause,severity}。無ければ挙がっていない
     counts?: { a: C, b: C },              // 見直しで数えた回。C = {trials, k /* 起きた */, reached /* 場面まで進んだ */, not_reached, unknown}
     rate_change,                          // B − A（counts があれば k/reached、無ければ一覧の rate）
@@ -214,6 +216,8 @@ CompareResult {
 - 照合または見直しの呼び出しに失敗した場合は比較を中止する。答えの欠けだけなら、その課題を不明として扱う。
 - `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", facts, reason}[], llm}`。
 - `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`（小さいほど良い）。
+- `scene_new` は A が未到達で B で発生し、未到達を含めると差がある場合。以前からあった問題かもしれないので、単独では入れ替え前の確認を促す。差が言えない場合も確認候補に出す。逆向きの `scene_gone` は B が未到達で、解消とは断定しない。
+- それぞれ同名の項目の `a` と `b` は不明を除き未到達を含む分母、`p` はその検定の値、`note` は確認の理由。通常の発生割合は到達した回だけで計算する。
 - `frictions`: 見直す比較（`--match llm`）では、A と B のまとまりは全部 LLM に確かめ、同じ課題だけを組にする。原因の鍵（`cause_key`）は粗いので、鍵だけではまとめない。これは同じ課題を 2 回見直さないためで、解消・新規はここでは決めない。
 - AI を使わない比較（`--match cause`）では、原因の規則で組にし、片側の中で `cause_key` が同じまとまり（fallback を除く）は 1 行にまとめる（`match.groups`・`a_members` / `b_members`）。そのとき `a` / `b` の `k`・`rate` は、まとめたまとまりの試行の和集合で数え直したもの。`id`・`title` は代表（最初）のまとまりのもの。
 - 同じ Run どうしは比べない（Run の中のばらつきは `k/N` で見る）。

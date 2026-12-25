@@ -198,6 +198,13 @@ test("確かめ直しの判定: テストと比較の両方を見る。知らな
   const v = (test: "passed" | "failed" | null, diff?: { status: string; rate_change: number } | null) => verifyVerdict({ test, diff }).verdict;
   assert.equal(v("passed", { status: "unclear", rate_change: -1 }), "言えない");
   const resolved = (reached: number) => ({ status: "resolved", rate_change: -1, counts: { a: { k: 6, reached: 6 }, b: { k: 0, reached } } });
+  const appeared = { status: "scene_new", rate_change: 0, scene_new: { note: "以前からあった可能性" },
+    counts: { a: { k: 0, reached: 0 }, b: { k: 5, reached: 5 } } };
+  for (const test of [null, "passed"] as const) {
+    const result = verifyVerdict({ test, diff: appeared });
+    assert.equal(result.verdict, "言えない");
+    assert.match(result.reason, /以前からあった可能性/);
+  }
   const gone = { ...resolved(0), status: "scene_gone", scene_gone: { note: "完了 6/6 → 6/6。仕事が途中で止まっていないかを確かめてください。" } };
   assert.equal(v("passed", gone), "言えない");
   assert.match(verifyVerdict({ test: null, diff: gone }).reason, /完了 6\/6.*途中で/);
