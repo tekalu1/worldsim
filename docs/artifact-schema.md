@@ -29,7 +29,7 @@ runs/<run_id>/                    worldsim run --runs N
   handoff/                        worldsim handoff: 直す側に渡す包み（§13）
 runs/<run_id>-verify-cNN-<時刻>/  worldsim verify: 直した版で流し直した Run
 runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられる。題名での突き合わせ（--match title）は末尾に -title）
-  compare.json / compare.md
+  compare.json / compare.md / recheck.json（見直したとき）
 ```
 
 `--runs` を付けない `worldsim run` は、`--out` の直下に 1 試行のフォルダーを作る（Phase 0 と同じ）。
@@ -185,16 +185,29 @@ SpecResult { cluster, title, rate, k, n, file, app, status, reason?, expected: s
 ```ts
 CompareResult {
   a, b,                                   // run_id
-  metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, note}[],
-  frictions: { status: "resolved"|"new"|"continuing", a?, b?, rate_change /* b.rate − a.rate */, match? {by: "rule"|"llm"|"title", key?, reason}, cause_key?, a_members?: string[], b_members?: string[] }[],
-  match { method: "cause"|"cause+llm"|"title"|"llm" /* llm は Phase 3a まで */, model?, provider?, cost_usd, decisions?: {a,b,by,key?,reason}[], groups?: { a: {[代表 id]: id[]}, b: {…} } }
+  trials: {a, b},                         // 試行の数
+  decision: { result: "yes"|"no"|"check"|"unknown", lines: [string, string, string] },  // 入れ替えてよいか。compare.md の最初の 3 行
+  metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, verdict: "better"|"worse"|"unclear", p, more_runs?, note}[],
+  goals: {name, a: {k, n}, b: {k, n}, p, verdict: "better"|"worse"|"unclear", more_runs?: number|null}[],
+  frictions: {
+    status: "fixed"|"reduced"|"unclear"|"increased"|"new"|"unchecked",
+    a?, b?,                               // その側の評価役の一覧にあったまとまり {id,title,k,n,rate,cause,severity}。無ければ挙がっていない
+    counts?: { a: C, b: C },              // 見直しで数えた回。C = {trials, k /* 起きた */, reached /* 場面まで進んだ */, not_reached, unknown}
+    rate_change,                          // B − A（counts があれば k/reached、無ければ一覧の rate）
+    p?, more_runs?: number|null,          // more_runs: 言い切るまでに片方あたりあと何回（null = 100 回ずつでも見込めない）
+    match? {by: "rule"|"llm"|"title", key?, reason}, cause_key?, a_members?: string[], b_members?: string[]
+  }[],
+  match { method: "cause"|"cause+llm"|"title", model?, provider?, cost_usd, decisions?: {a,b,by,key?,reason}[], groups?: { a: {[代表 id]: id[]}, b: {…} } },
+  recheck: {model, provider, calls, cost_usd, unknown} | null     // null = 見直していない（--match title / cause）
 }
 ```
 
+- 判定の考え方は [`architecture.md`](architecture.md) の「比べ方」。
+- `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", facts, reason}[], llm}`。
 - `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`（小さいほど良い）。
-- `frictions`: A と B のまとまりを 1 対 1 に突き合わせる。既定は原因（`cause_key` の種類・画面/対象・要素・仕組み）で規則を先に適用し、規則で決まらなかった残りだけ LLM に確かめる（`cause+llm`。LLM が要らなければ `cause`）。`--match title` なら従来どおり題の一致。組になったものが継続、A だけが解消、B だけが新規。組にした根拠は `match.decisions` と、継続した摩擦の `match` に残る。
+- `frictions`: A と B のまとまりは、原因（`cause_key` の種類・画面/対象・要素・仕組み）の規則で先にまとめ、残りだけ LLM に確かめる。これは同じ課題を 2 回見直さないためで、解消・新規はここでは決めない。
 - 片側の中で `cause_key` が同じまとまり（fallback を除く）は、先に 1 行にまとめる（`match.groups`・`a_members` / `b_members`）。そのとき `a` / `b` の `k`・`rate` は、まとめたまとまりの試行の和集合で数え直したもの。`id`・`title` は代表（最初）のまとまりのもの。
-- 同じ Run どうし・1 試行のフォルダーは比べない（Run の中のばらつきは `k/N` で見る）。
+- 同じ Run どうしは比べない（Run の中のばらつきは `k/N` で見る）。
 - 分岐の Run（§8）どうしも、ふつうの Run と同じに比べられる（`--runs N` を付けて `trial-NN/` を持たせる）。比べる 2 つが同じ Checkpoint の子なら、分岐の時刻より前は同一なので、差は分岐の後の世界と Actor の動きだけに出る。
 
 ## 8. Checkpoint と分岐（Phase 2b）

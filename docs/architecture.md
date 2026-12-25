@@ -12,7 +12,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 | Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ 目標（`goals`。名前つきの条件）+ StopCondition + `limits` |
 | Run(World, Scenario) | `src/core/run.ts`（1 試行の繰り返し）/ `src/run.ts`（コンテナとディスクの組み立て）/ `src/trials.ts`（×N） | 実行環境を立てる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
 | Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
-| Compare(RunA, RunB) | `src/core/compare.ts` | 完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続（再現率の変化）。同じ Run の中では比べない |
+| Compare(RunA, RunB) | `src/core/compare.ts`・`recheck.ts`・`verdict.ts` | 課題ごとに両方の全部の試行を見直し、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数で判定する。目標の達成と数（時間・エラー率・逸脱率・やり直し）も同じ考え方で。下の「比べ方」 |
 | 直しへの受け渡し | `src/core/handoff.ts`（包みの中身と判定）/ `src/handoff.ts`（書き出し）/ `src/verify.ts`（確かめ直し） | 課題ごとの包み（`handoff/`）を作り、直した版で自動テストと流し直し・比較を行って「直ったか」を返す（[`artifact-schema.md`](artifact-schema.md) §13） |
 | AI の代役 | `src/standin.ts` | World の `ai_stand_in` で宣言。`.cache/` の Pleiad の写しの fake バックエンドに、名前の表示と返事の出どころだけを当てる（元のリポジトリは触らない）。返事は中継（下の §2.1）で LLM が作る |
 | MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `handoff` / `verify` / `compare` / `list` |
@@ -273,6 +273,32 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 
 - `check.yml`: PR と `main` への push で型・単体の試験・`check:css`・`llm-compare.mjs --plan`（Docker も AI も使わない）。
 - `run.yml`: 実走。`main` への push で台本の実走を 1 本流す（AI なし。画面が開けること・台本の手が通ることの確かめ。PR では流さない）。AI の実走は手で始める: `gh workflow run run.yml -f runs=2 -f parallel=2 -f max_cost_usd=1 -f llm=api`（ほかの入力は `world`・`scenario`・`analyze`。Pleiad の版は World の `ref`）。API の鍵はリポジトリの秘密 `WORLDSIM_ANTHROPIC_API_KEY`（`llm=api` のときだけ渡す）。`runs/` は成果物として 7 日残る（`gh run download <番号>`）。公開のリポジトリなので記録と成果物は誰でも読める。成果物には `checkpoints/` を入れず、`token=` の値は伏せる。
+
+### 比べ方（`compare A B`。A = 変える前、B = 変えた後）
+
+評価役の一覧どうしを突き合わせるだけだと、片方で挙げ忘れただけの課題が「解消」「新規」に見える。そこで次の順にする。
+
+1. **見直す**（`recheck.ts`）: A か B の一覧にある課題（同じ原因のものは 1 つにまとめる）のそれぞれについて、A と B の全部の試行に同じ聞き方で「起きうる場面まで進んだか・起きたか・根拠の事実はどれか」を確かめ直す。AI には A か B かを伝えない。「起きた」は、記録にある事実の id を挙げたものだけ採る。場面まで進まなかった試行は、「起きなかった」に数えず、分けて出す。
+2. **数える**: 課題は「起きた回 / 場面まで進んだ回」、目標と完了は「達した回 / 流した回」、時間・エラー率・逸脱率・やり直しは試行ごとの数。
+3. **判定する**（`verdict.ts`）: 割合は Fisher の正確な検定、数は順位の和の並べ替え検定。たくさんまとめて比べる分は、割合の行で 0.08、数の行で 0.02 を上限に補正する（Gilbert 2005 の離散の検定向けの方法。どう偏っても言えない行は数に入れない）。差があると言える行だけが、直った（B で 0 回）・減った・増えた・新しく起きた（A で 0 回）になる。
+4. **言えないとき**: 今の割合のまま起き続けるとして、80% の確からしさで言えるようになるまでの「あと何回」を出す。
+
+何回流せば言えるか（片方あたり。その場面まで進んだ回数。`test/compare.test.ts` がこの表を確かめる）:
+
+| 起きる割合 A → B | 比べる行が少ないとき（1〜2 行） | 多いとき（8 行前後） |
+|---|---|---|
+| 10 割 → 0 | 4 | 5 |
+| 10 割 → 1 割 | 6 | 7 |
+| 9 割 → 1 割 | 7 | 10 |
+| 8 割 → 0 | 7 | 9 |
+| 6 割 → 1 割 | 17 | 22 |
+| 5 割 → 0 | 12 | 17 |
+| 3 割 → 0 | 25 | 33 |
+| 9 割 → 5 割 | 24 | 33 |
+
+目安は**片方 6 回**。いつも起きる問題を直したことは言える（模擬で、見直し役が 5% 見逃し 2% 取り違えるとして、直した課題が「直った」と出るのは 8 割以上、同じ版どうしでどこかに差が出るのは 1 割以下）。半分くらいの回でしか起きない問題は、12〜17 回要る。
+
+`compare.md` は、最初の 3 行が「入れ替えてよいか」の答え（入れ替えてよい・入れ替えないでください・確かめてください・まだ決められません・差があるとは言えません）。`--match title|cause` は AI を使わない代わりに見直しをせず、課題の判定を出さない。
 
 ### 計測・診断のスクリプト（`scripts/`、先に `npm run build`）
 
