@@ -71,6 +71,7 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | `checkpoint_missed` | 指定した Checkpoint の条件に、Run が終わるまで当たらなかった（`id, reason`） |
 | `branch_restored` | 分岐の Run で、戻した世界の突き合わせが済んだ（`checkpoint, virtual_t, ok, checked, failed[], restore`）。`t` は分岐の時刻 |
 | `action_result` | Actor の 1 手の結果（`actor, step, ok, error_code?`） |
+| `app_event` | 組み込む側が足した手で起きた事実（`actor, step, action`（手の名前）`, event, data?`）。条件の `app_event` が読む |
 | `screenshot` | 画面の写真を撮った |
 | `http_error` / `request_failed` / `nav_failed` / `js_console_error` / `js_page_error` / `js_dialog` | 対象のアプリの通信・JS のエラー（Workstation のブラウザーで拾う） |
 | `outside_target` | 対象外の URL へ移った |
@@ -86,6 +87,8 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 ### 2.2 `actors.jsonl`（手）
 
 `step`（試行の中で通し）・`t`・`tc`・`w`・`actor`・`observation_excerpt`（見たものの抜粋）・`thought`（考え。主観）・`action`（選んだ手。`{type, ...}`）・`result`（結果の文）・`llm {wall_ms, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd}`・`blocked?`・`screenshot?`・`snapshot?`。
+
+組み込む側が足した手（[architecture.md](architecture.md) の「組み込みの口」）は、`actors.jsonl` の `action` が `{type: "app", name, args, seconds}`、`action_result` の `action` が手の名前・`kind` が `app`。失敗は `error_code` の `APP_REJECTED`（アプリが断った）か `APP_ERROR`（投げた）。手から送った知らせは `mail_sent`（`by: "app:<手の名前>"`、差出人 `app@example.test`）。中止で止まった試行の `stop_reason` は `aborted`。
 
 デスクトップの手（`kind: desktop` の Workstation だけ。`src/core/actions.ts`）: `gui_open {target}`・`gui_look {query?（名前の絞り込み、またはセル範囲 `A1:H20`）, max_nodes?}`・`gui_click {ref}`・`gui_type {text}`・`gui_key {key}`・`gui_save`・`gui_windows`・`gui_shot`。画面の写真は、ブラウザーの手と同じ `screenshots/NNN-<actor>.jpg`（画面が変わったとき・失敗したとき）。`gui_look` の結果（窓の一覧と部品の要約）は `result` の文に入る。ref（`a1`…）は直近の `gui_look` の間だけ有効で、古い ref は `BAD_REF`、押せなかったときは `GUI_ERROR`（`action_result.error_code`）。`metrics.json` の `desktop_ops {total, ok, success_rate, failed_by_code, avg_rtt_ms, by_action: {gui_*: {total, ok}}}` が、`action_result.kind: "desktop"` の成功率を数える（デスクトップの無い試行は `total: 0`）。`digest.md` にも 1 行出る。
 
@@ -379,6 +382,7 @@ stop:
 ## 12. 目標・話しかける相手・途中の変化
 
 - Scenario の `goals`: `[{name, when}]`。`when` は `stop.when` と同じ条件。名前は Scenario の中で重ならない。達したら `goal_reached` を 1 回だけ記録する。終わりの条件（`stop.when`）を満たしたかとは別の数字になる。
+- 条件 `app_event`: `{name, actor?, data?, min?}`。`app_event` の事実のうち、名前（と書いてあれば人・`data` の各項目）が一致するものが `min` 回（省くと 1）以上。`all` / `any` の中にも書ける。
 - 人物の手 `say`: `{type: "say", to?, text}`。`to` は話しかける相手の名前（声は、届く範囲の全員に聞こえる。届く範囲は変わらない）。
 - 途中の変化の出来事（`events[].action.kind`）。見本は `scenarios/busy_morning.yaml`。`absence`・`return`・`request_burst`・`rule_change` は中核が起こす。`app_version`・`permission_change` は形と World に照らした検査だけがあり、起こせる実行環境はまだ無い（コンテナの環境では、始める前に誤りになる）。
 

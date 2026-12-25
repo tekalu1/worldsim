@@ -41,7 +41,7 @@
 | 欠勤と復帰・依頼の集中・決まりの変更を途中で起こす | 動く（見本は [scenarios/busy_morning.yaml](scenarios/busy_morning.yaml)） |
 | アプリの入れ替え・権限の変更を途中で起こす | まだ |
 | 任意のアプリを載せる | [Pleiad](https://github.com/OzEngineJP/pleiad) と、小さな Web アプリだけ |
-| 別のアプリに組み込む | まだ（中核は Docker なしで動くが、組み込むための入口と見本が無い） |
+| 別のアプリに組み込む | 動く（Docker もファイルも使わず、アプリの操作を人物の手にする。npm には未公開） |
 
 ## しくみ
 
@@ -52,6 +52,52 @@
 - 見る: `worldsim studio`（記録を Web の画面で読む・比べる・実行を始める）
 
 くわしくは [docs/architecture.md](docs/architecture.md)、記録のファイルの形は [docs/artifact-schema.md](docs/artifact-schema.md)。
+
+## 別のアプリに組み込む
+
+アプリの利用者が「この決まりに変えたらどうなるか」を試す機能を作れる。画面は通さず、アプリの操作を渡すと、AI の社員がそれを使って仕事をし、目標ごとの達した割合・困りごと・1 日の流れがオブジェクトで返る。Docker は要らない（Node.js 22.16 以降だけ）。
+
+経費の申請と承認の決まりを比べる見本（[examples/expense](examples/expense)）は、次の手順で動く。AI の鍵が無ければ台本で流れだけを見る。
+
+```bash
+git clone https://github.com/tekalu1/worldsim.git
+cd worldsim
+npm install
+npm run example     # 出た URL（http://127.0.0.1:3000）を開き、「この決まりに変えたらどうなるか」を押す
+```
+
+鍵を環境変数 `WORLDSIM_ANTHROPIC_API_KEY` に入れて起動すると、人物と評価役が本物の AI になる（費用がかかる。上限は決まり 1 つにつき $0.5。`MAX_COST_USD` で変える）。
+
+いちばん小さい例:
+
+```js
+import { office, simulate, scripted } from "worldsim"; // 本物の AI は claudeApi({ apiKey })
+
+const result = await simulate({
+  world: office({ name: "受付", people: [{ id: "sato", name: "佐藤", role: "担当", goal: "見積もりを 1 件送る" }] }),
+  scenario: {
+    name: "見積もり", start: "09:00", stop: { at: "10:00" },
+    goals: [{ name: "見積もりを送れた", when: { app_event: { name: "sent" } } }],
+  },
+  // アプリの操作を、人物の手にする。試行ごとに呼ばれるので、状態はこの中に持つ
+  app: () => ({
+    actions: [{
+      name: "send_quote",
+      description: "見積もりを送る",
+      params: { amount: { type: "number", description: "金額（円）" } },
+      run: ({ amount }) =>
+        amount <= 100_000
+          ? { message: "送りました", events: [{ name: "sent" }] }
+          : { ok: false, message: "10 万円を超える見積もりは、承認が無いと送れません" },
+    }],
+  }),
+  model: scripted({ sato: [{ thought: "送る", action: { type: "send_quote", amount: 80_000 } }, { thought: "", action: { type: "finish" } }] }),
+  judge: false, // 本物の AI なら省くと、評価役が困りごと（result.issues）を挙げる
+});
+console.log(result.goals); // [ { name: '見積もりを送れた', reached: 1, trials: 1, rate: 1 } ]
+```
+
+進み具合（`onProgress`）・中止（`signal`）・費用と回数の上限（`limits`）・前後の比較（`compare`）・自分の AI の呼び方（`Model`）は [docs/architecture.md](docs/architecture.md) の「境目」にある。
 
 ## 動かす
 
