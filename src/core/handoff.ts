@@ -350,7 +350,7 @@ export type Verdict = "直った" | "減った" | "増えた" | "残っている
  * 比較が、この課題をほかの課題と同じ原因として 1 行にまとめていたら（a_members）、残り・増減はこの課題だけのものとは言えない。
  * 「まだ起きた」のときは、比較が同じとみなした直した版の課題の題と根拠を添える（比較が別の困りごとを結び付けることがある）。
  */
-export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; rate_change: number; counts?: { a: { k: number; reached: number }; b: { k: number; reached: number } }; more_runs?: number | null; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
+export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; scene_gone?: { note: string }; rate_change: number; counts?: { a: { k: number; reached: number }; b: { k: number; reached: number } }; more_runs?: number | null; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
   const v = verdictOf(o);
   const b = o.test !== "failed" ? o.diff?.b : undefined;
   if (b) v.reason += `。比較が同じ課題とみなしたのは、直した版の「${b.title}」${o.diff!.match ? `（根拠: ${o.diff!.match.reason}）` : ""}。中身が別の困りごとなら、この課題のことではない`;
@@ -363,6 +363,9 @@ export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { st
 
 function verdictOf(o: Parameters<typeof verifyVerdict>[0]): { verdict: Verdict; reason: string } {
   if (o.test === "failed") return { verdict: "直っていない", reason: "自動テストが失敗した" };
+  if (o.diff?.status === "scene_gone") {
+    return { verdict: "言えない", reason: "起きなくなった（場面に来ていない）。" + (o.diff.scene_gone?.note ?? "仕事が途中で止まっていないかを確かめてください。") };
+  }
   if (o.diff === undefined) {
     return o.test === "passed"
       ? { verdict: "テストは通った", reason: "自動テストは通った。シナリオの流し直しはしていないので、「直った」とはまだ言えない" }

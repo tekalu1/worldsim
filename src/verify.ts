@@ -186,8 +186,8 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
   const counts = d?.counts;
   result.rerun = {
     run: toSlash(newRun), compare: toSlash(cmp.out_dir),
-    before: counts ? { k: counts.a.k, n: counts.a.reached } : { k: cluster.k, n: cluster.n },
-    after: counts ? { k: counts.b.k, n: counts.b.reached } : null,
+    before: counts ? { k: counts.a.k, n: d?.scene_gone?.a ?? counts.a.reached } : { k: cluster.k, n: cluster.n },
+    after: counts ? { k: counts.b.k, n: d?.scene_gone?.b ?? counts.b.reached } : null,
     status: d?.status ?? "not_found",
   };
   result.new_frictions = cmp.frictions.flatMap((f) => f.status === "new" && f.counts
@@ -201,13 +201,14 @@ export function renderVerify(r: VerifyResult, packageDir: string): string {
   const L = [`## 課題 ${r.cluster}: ${r.title}`, "", `判定: **${r.verdict}** — ${r.reason}`, ""];
   if (r.test) L.push(`- 自動テスト: ${r.test.status}${r.test.error ? `\n\n\`\`\`\n${r.test.error.slice(0, 1500)}\n\`\`\`` : ""}`);
   if (r.rerun) {
-    L.push(`- 流し直し: 直す前 ${r.rerun.before.n} 回中 ${r.rerun.before.k} 回 → 直した版 ${r.rerun.after ? `${r.rerun.after.n} 回中 ${r.rerun.after.k} 回` : "不明"}`);
+    L.push(`- 流し直し${r.rerun.status === "scene_gone" ? "（不明を除き、未到達を含む）" : ""}: 直す前 ${r.rerun.before.n} 回中 ${r.rerun.before.k} 回 → 直した版 ${r.rerun.after ? `${r.rerun.after.n} 回中 ${r.rerun.after.k} 回` : "不明"}`);
     L.push(`- 流し直しの記録: ${r.rerun.run}（何が起きたかは digest.md）`);
     L.push(`- 比較: ${r.rerun.compare}`);
   }
   if (r.new_frictions.length) L.push("", "直した版で新しく出た課題:", ...r.new_frictions.map((t) => `- ${t}`));
   if (r.cost_usd) L.push("", `AI の費用: $${r.cost_usd}`);
   if (r.verdict === "テストは通った") L.push("", `次: 流し直しで確かめる（--test-only を外して、同じコマンドを打つ。AI の費用がかかる）`);
+  else if (r.rerun?.status === "scene_gone") L.push("", "次に、流し直しの digest.md で、問題の場面を通らずに仕事を終えたか確認してください。");
   else if (r.verdict !== "直った") L.push("", `次: ${toSlash(packageDir)}/handoff.md の「起きたこと」と上の結果を見て直し、同じコマンドをもう一度打つ`);
   return L.join("\n") + "\n";
 }

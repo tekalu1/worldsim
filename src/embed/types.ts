@@ -187,7 +187,9 @@ export interface Comparison {
   issuesCompared: boolean;
   issues: {
     /** resolved: 直った / reduced: 減った / unclear: まだ分からない・差があるとは言えない / increased: 増えた / new: 新しく起きた。 */
-    status: "resolved" | "reduced" | "unclear" | "increased" | "new";
+    status: "resolved" | "reduced" | "unclear" | "increased" | "new" | "scene_gone";
+    /** scene_gone は未到達を含めた発生割合が下がった。仕事を終えたか note で確かめる。 */
+    sceneGone?: { beforeKnown: number; afterKnown: number; p: number; note: string };
     title: string;
     cause: string;
     severity: string;

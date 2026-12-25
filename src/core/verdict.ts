@@ -64,6 +64,19 @@ export function significant(tests: TestResult[], q: number): { flags: boolean[];
   return { flags, k, threshold: q / k };
 }
 
+/** 同じ課題の二つの分母は同じ補正枠に入れる。指定課題だけは従来どおり別枠。 */
+export function rateDecisions(tests: TestResult[], owners: number[], target: number) {
+  const group = (selected: boolean) => significant(tests.map((t, i) =>
+    (owners[i] === target) === selected ? t : { p: 1, minP: 1 }), Q_RATES);
+  const rest = group(false);
+  const focus = group(true);
+  return {
+    flags: owners.map((owner, i) => (owner === target ? focus : rest).flags[i]),
+    k: rest.k,
+    targetAlpha: focus.threshold,
+  };
+}
+
 /** 割合の行の判定。 */
 export function rateVerdict(k1: number, n1: number, k2: number, n2: number, isSignificant: boolean): Verdict {
   if (!isSignificant || n1 === 0 || n2 === 0) return "unclear";
