@@ -56,6 +56,8 @@ export class DockerEnvironment implements Environment {
   private lastPressWall = 0;
   private downMs: number | null = null;
   private restoreInfo: Record<string, unknown> | null = null;
+  /** 始めからあった共有フォルダーのファイルの中身（パス → sha256）。終わりに、上書きされたものを見分ける。 */
+  private sharedStart: Record<string, string> = {};
   private readonly restoreChecks: CheckItem[] = [];
   private readonly taken: CheckpointManifest[] = [];
   private readonly ai = { requests: 0, calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0, llm_wall_ms: 0, errors: 0 };
@@ -102,6 +104,7 @@ export class DockerEnvironment implements Environment {
     // 人が使うアプリの画面（対象アプリと web_app）が出ないなら、人物を動かさずに止める
     const urls = this.serviceUrls();
     for (const id of [infra.pleiadId, ...Object.keys(this.o.rw.resolved.web_apps ?? {})]) await assertScreen(this.rpc0, id, urls[id]);
+    this.sharedStart = restore ? (restore.state.shared_start ?? {}) : Object.fromEntries((await this.sharedDigests()).map((f) => [f.path, f.sha256]));
     run.log.fact(run.startMs, "infra_ready", { ...infra.timings });
     run.say(`[infra ${run.runId}] ready: up→ready ${infra.timings.up_to_ready_ms} ms`);
   }
@@ -149,6 +152,10 @@ export class DockerEnvironment implements Environment {
 
   async files(dir: string): Promise<{ path: string; size: number }[]> {
     return (await this.rpc0.call("sys.files_list", { dir })).result?.files ?? [];
+  }
+
+  private async sharedDigests(): Promise<{ path: string; size: number; sha256: string }[]> {
+    return (await this.rpc0.call("sys.files_list", { dir: SHARED_DIR, digest: true })).result?.files ?? [];
   }
 
   // ---- AI の代役（relay / canned） ----
@@ -234,6 +241,7 @@ export class DockerEnvironment implements Environment {
         actors: snap.actors,
         heard: snap.heard as any,
         baselineFiles: snap.baselineFiles,
+        sharedStart: this.sharedStart,
         firedEvents: snap.firedEvents,
         pendingEvents: snap.pendingEvents,
         wsIds: Object.keys(rw.world.infrastructure.workstations),
@@ -295,17 +303,19 @@ export class DockerEnvironment implements Environment {
     for (const c of failed) run.say(`[restore ${run.runId}]   不一致: ${c.name}: ${c.detail}`);
   }
 
-  /** 共有フォルダーの新しいファイルの中身と、全メールの控えを置き場に写す。 */
+  /** 共有フォルダーの新しいファイルと書き換えられたファイルの中身、全メールの控えを置き場に写す。 */
   async collect(_run: RunHandle, baseline: ReadonlySet<string>): Promise<void> {
     const { store, outDir } = this.o;
     try {
-      const files = await this.files(SHARED_DIR);
+      const files = await this.sharedDigests();
       fs.mkdirSync(path.join(outDir, "outputs"), { recursive: true });
-      const listing: { path: string; size: number; new: boolean }[] = [];
+      const listing: { path: string; size: number; new: boolean; changed?: boolean }[] = [];
       for (const f of files) {
         const isNew = !baseline.has(f.path);
-        listing.push({ path: f.path, size: f.size, new: isNew });
-        if (!isNew) continue;
+        const before = this.sharedStart[f.path];
+        const changed = !isNew && before !== undefined && before !== f.sha256;
+        listing.push({ path: f.path, size: f.size, new: isNew, ...(changed ? { changed } : {}) });
+        if (!isNew && !changed) continue;
         const r = await this.rpc0.call("fs.read", { path: f.path, max: 20000 });
         if (r.ok && r.result.text !== undefined) store.write(`outputs/${path.posix.basename(f.path)}`, r.result.text);
       }

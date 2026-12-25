@@ -3,6 +3,7 @@
 // 標準入力に 1 行 1 JSON のリクエスト {id, op, args}、標準出力に 1 行 1 JSON の応答 {id, ok, result|error, events} を流す。
 // ポートは一切開けない。ログは標準エラー。
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -569,7 +570,8 @@ async function sysOp(op, a) {
         else if (/^\.~lock\..*#$/.test(e.name)) continue; // LibreOffice の編集中の印は、世界のファイルとして数えない
         else {
           const st = fs.statSync(p);
-          out.push({ path: p, size: st.size, mtime: st.mtime.toISOString() });
+          const digest = a.digest ? { sha256: createHash("sha256").update(fs.readFileSync(p)).digest("hex") } : {};
+          out.push({ path: p, size: st.size, mtime: st.mtime.toISOString(), ...digest });
         }
       }
     };

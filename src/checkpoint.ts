@@ -243,6 +243,8 @@ export interface CheckpointState {
   heard: Record<string, { from: string; text: string }[]>;
   /** Run の開始時の共有フォルダーのファイル（「新しいファイル」の判定の基準。分岐でも元のまま）。 */
   baseline_files: string[];
+  /** Run の開始時の共有フォルダーの中身（パス → sha256）。分岐の先でも、上書きの判定は元の始まりと比べる。 */
+  shared_start?: Record<string, string>;
   browsers: Record<string, BrowserState>;
   parent_counters: { llm_calls: number; cost_usd: number; steps: number };
 }
@@ -291,6 +293,7 @@ export interface CaptureInput {
   actors: Record<string, ActorState>;
   heard: Record<string, { from: string; text: string }[]>;
   baselineFiles: string[];
+  sharedStart: Record<string, string>;
   firedEvents: string[];
   pendingEvents: string[];
   wsIds: string[];
@@ -366,7 +369,7 @@ export async function captureCheckpoint(i: CaptureInput): Promise<CheckpointMani
 
   // 3) Actor・エンジン・ブラウザーの状態。
   //    Pleiad のトークンは世界の中だけで通る使い捨て（Mailpit のメールの URL にも入っている）。戻すときに同じトークンで Pleiad を起こすので、別ファイルに分けて残す
-  const state: CheckpointState = { actors: i.actors, heard: i.heard, baseline_files: i.baselineFiles, browsers, parent_counters: i.counters };
+  const state: CheckpointState = { actors: i.actors, heard: i.heard, baseline_files: i.baselineFiles, shared_start: i.sharedStart, browsers, parent_counters: i.counters };
   const stateText = JSON.stringify(state);
   fs.writeFileSync(path.join(dir, "state.json"), stateText);
   fs.writeFileSync(path.join(dir, "secret.json"), JSON.stringify({ pleiad_token: i.token }));
