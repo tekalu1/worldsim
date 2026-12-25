@@ -68,6 +68,7 @@ export function describeAction(a: Action): string {
     case "goto": return `goto ${a.url.replace(/token=[^&\s]+/, "token=…")}`;
     case "click": return `click ${a.ref}`;
     case "fill": return `fill ${a.ref} 「${a.text.slice(0, 60)}${a.text.length > 60 ? "…" : ""}」`;
+    case "select": return `select ${a.ref} 「${[a.option].flat().join("、").slice(0, 60)}」`;
     case "press": return `press ${a.key}`;
     case "look": return "look";
     case "ls": return `ls ${a.path}`;
@@ -610,21 +611,24 @@ export class ActorRuntime implements EngineActor {
       case "goto": op = "browser.goto"; args = { url: a.url }; break;
       case "click": op = "browser.click"; args = { ref: a.ref }; break;
       case "fill": op = "browser.fill"; args = { ref: a.ref, text: a.text }; break;
+      case "select": op = "browser.select"; args = { ref: a.ref, option: a.option }; break;
       case "press": op = "browser.press"; args = { key: a.key }; break;
       default: op = "browser.snapshot";
     }
     // ref が今の画面の一覧に無いなら、ブラウザーには渡さない（Actor が番号を取り違えている）
-    if ((a.type === "click" || a.type === "fill") && !(this.lastBrowser && new RegExp(`\\[ref=${a.ref}\\]`).test(this.lastBrowser.snapshot))) {
+    if ("ref" in a && !(this.lastBrowser && new RegExp(`\\[ref=${a.ref}\\]`).test(this.lastBrowser.snapshot))) {
       return { ok: false, kind: "browser", errorCode: "BAD_REF", blocked: "bad_ref", text: `ref「${a.ref}」は今の画面にありません。画面にある [ref=…] の番号で指定してください。` };
     }
     const r: WorkstationResponse = await this.rpc.call(op, args, 45_000);
-    if (a.type === "click" || a.type === "press") ctx.noteBrowserAction?.();
+    if (a.type === "click" || a.type === "press" || a.type === "select") ctx.noteBrowserAction?.();
     this.recordEvents(r.events, step, now);
     const base = { kind: "browser" as const, rpcMs: r.ms, rtt: r.rtt };
     if (!r.ok) {
       const code = r.error?.code ?? "ERROR";
       const driverSide = code === "RPC_TIMEOUT" || code === "RPC_CLOSED" || code === "BAD_REF";
-      return { ...base, ok: false, errorCode: code, errorDetail: r.error?.detail, blocked: driverSide ? (code === "BAD_REF" ? "bad_ref" : "driver_error") : undefined, text: `うまくいきませんでした: ${r.error?.message ?? code}` };
+      // NOT_A_LIST は、一覧でない要素に select を使った（アプリの困りごとではなく、操作の選び間違い）
+      const blocked = code === "NOT_A_LIST" ? "invalid_action" : driverSide ? (code === "BAD_REF" ? "bad_ref" : "driver_error") : undefined;
+      return { ...base, ok: false, errorCode: code, errorDetail: r.error?.detail, blocked, text: `うまくいきませんでした: ${r.error?.message ?? code}` };
     }
     // action_note: Workstation が確かめた、その 1 手の結果（「「メッセージ」の欄に入れました。」など）。無ければ一般の言葉
     const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string; action_note?: string; status?: number | null; nav_error?: string };

@@ -220,7 +220,9 @@ export function screenProbe(a, b) {
   if (kind === "value") return fieldValue(el0);
   if (kind === "field") {
     // 空の欄に薄い字で出ている案内（placeholder 属性・aria-placeholder）。snapshot に /placeholder の行が出ない欄もあるので、ここでも読む
-    const ph = norm(el0.getAttribute?.("placeholder") || el0.getAttribute?.("aria-placeholder") || "");
+    // 日付・時刻の欄は、空のとき人には書式の薄い字が出ている（属性には無い）
+    const temporal = { date: "年/月/日", time: "--:--", month: "----年--月", "datetime-local": "年/月/日 --:--" };
+    const ph = norm(el0.getAttribute?.("placeholder") || el0.getAttribute?.("aria-placeholder") || (el0.matches?.("input") ? temporal[el0.type] : "") || "");
     return { value: fieldValue(el0), secret: Boolean(el0.matches?.("input[type=password]")), placeholder: ph || null };
   }
   if (kind === "target") {
@@ -505,9 +507,38 @@ export function composeScreen(raw, layers = {}) {
   return out.join("\n");
 }
 
+const OPTION_LIMIT = 40;
+
+/** 閉じた選択の一覧（番号の無い option の並び）が長いときは、先頭と選ばれている項目だけ残す。 */
+export function foldOptions(lines) {
+  const out = [];
+  let count = 0;
+  let folded = 0;
+  let pad = "";
+  const flush = () => {
+    if (folded) out.push(`${pad}- text: …（ほか ${folded} 件の項目。項目の文字を指定すれば select で選べる）`);
+    count = 0;
+    folded = 0;
+  };
+  for (const l of lines) {
+    const m = /^(\s*)- option\b/.exec(l);
+    if (!m || LINE_REF.test(l)) {
+      flush();
+      out.push(l);
+      continue;
+    }
+    if (count && m[1] !== pad) flush();
+    pad = m[1];
+    if (++count <= OPTION_LIMIT || l.includes("[selected]")) out.push(l);
+    else folded++;
+  }
+  flush();
+  return out;
+}
+
 /** Actor に渡す長さに切る。 */
 export function trimSnapshot(raw) {
-  const lines = String(raw).split("\n").filter((l) => !/^\s*- \/url:/.test(l));
+  const lines = foldOptions(String(raw).split("\n").filter((l) => !/^\s*- \/url:/.test(l)));
   const out = [];
   let chars = 0;
   for (const l0 of lines) {
@@ -603,7 +634,7 @@ function coverWords(c) {
  * 確かめられない（evaluate が失敗する）ときは何もしない（Playwright の判定に任せる）。
  */
 export async function preflight(loc, op) {
-  const verb = op === "fill" ? "入力できませんでした" : "押せませんでした";
+  const verb = { fill: "入力できませんでした", select: "選べませんでした" }[op] ?? "押せませんでした";
   const t = await loc.evaluate(screenProbe, { kind: "target" }, { timeout: 3000 }).catch(() => null);
   if (!t) return null;
   if (t.blocked) throw coded("INERT", blockedMessage(verb, t.blocked));
@@ -627,6 +658,67 @@ export async function preflight(loc, op) {
 }
 
 const squash = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+/** 欄の種類（"select"・input の type・それ以外は null）。 */
+export async function fieldType(loc) {
+  return await loc.evaluate((el) => (el.tagName === "SELECT" ? "select" : el.tagName === "INPUT" ? el.type : null), undefined, { timeout: 3000 }).catch(() => null);
+}
+
+const pad2 = (n) => String(n).padStart(2, "0");
+const DATE = "(\\d{4})\\s*[-/.年]\\s*(\\d{1,2})\\s*[-/.月]\\s*(\\d{1,2})\\s*日?";
+const TIME = "(\\d{1,2})\\s*[:時]\\s*(\\d{1,2})\\s*分?";
+const TEMPORAL = {
+  date: [new RegExp(`^${DATE}$`), (m) => `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`, "日付の欄です。2027-01-05 の形で入れてください"],
+  time: [new RegExp(`^${TIME}$`), (m) => `${pad2(m[1])}:${pad2(m[2])}`, "時刻の欄です。09:30 の形で入れてください"],
+  month: [/^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*月?$/, (m) => `${m[1]}-${pad2(m[2])}`, "年と月の欄です。2027-01 の形で入れてください"],
+  "datetime-local": [new RegExp(`^${DATE}[T\\s]+${TIME}$`), (m) => `${m[1]}-${pad2(m[2])}-${pad2(m[3])}T${pad2(m[4])}:${pad2(m[5])}`, "日時の欄です。2027-01-05T09:30 の形で入れてください"],
+};
+
+/** 日付・時刻・数の欄は、人が打つ書き方（2027/1/5・全角の数字・桁区切り）を欄の受け取る形にする。直せなければ理由を付けて失敗。 */
+export function normalizeInput(type, text) {
+  const s = String(text ?? "");
+  if (type === "number") return s.normalize("NFKC").replace(/,/g, "").trim();
+  const t = TEMPORAL[type];
+  if (!t || !s.trim()) return s;
+  const m = t[0].exec(s.normalize("NFKC").trim());
+  if (!m) throw coded("VALUE_NOT_SET", `入力できませんでした（${t[2]}）`);
+  return t[1](m);
+}
+
+/** 選びたい項目の文字から、一覧の何番目かを決める。文字の一致、値の一致、1 件だけの部分一致の順。 */
+export function pickOptions(items, wanted, multiple) {
+  const names = items.map((o) => squash(o.label || o.text));
+  const list = () => names.filter((n, i) => n && !items[i].disabled).slice(0, 30).join("、");
+  if (wanted.length > 1 && !multiple) throw coded("NO_SUCH_OPTION", "選べませんでした（この一覧で選べるのは 1 つだけです）");
+  return wanted.map((w) => {
+    const q = squash(w);
+    let i = names.indexOf(q);
+    if (i < 0) i = items.findIndex((o) => o.value !== "" && o.value === w);
+    if (i < 0 && q) {
+      const hits = names.flatMap((n, j) => (n.includes(q) ? [j] : []));
+      if (hits.length === 1) i = hits[0];
+    }
+    if (i < 0) throw coded("NO_SUCH_OPTION", `選べませんでした（「${quote(q)}」という項目は一覧にありません。選べる項目: ${list()}）`);
+    if (items[i].disabled) throw coded("NO_SUCH_OPTION", `選べませんでした（「${quote(names[i])}」は今は選べない項目です）`);
+    return i;
+  });
+}
+
+/** 選択の一覧（select 要素）から選ぶ。選んだ項目の文字を返す。 */
+export async function selectOptions(loc, wanted) {
+  const list = await loc.evaluate(
+    (el) =>
+      el.tagName === "SELECT"
+        ? { multiple: el.multiple, items: [...el.options].map((o) => ({ text: o.textContent ?? "", label: o.label, value: o.value, disabled: o.disabled || Boolean(o.closest("optgroup[disabled]")) })) }
+        : null,
+    undefined,
+    { timeout: 3000 },
+  );
+  if (!list) throw coded("NOT_A_LIST", "選べませんでした（ここは選択の一覧ではありません。押して開く形の一覧は、click で開いてから項目を押します）");
+  const indexes = pickOptions(list.items, [wanted].flat(), list.multiple);
+  await loc.selectOption(indexes.map((index) => ({ index })), { timeout: 5000 });
+  return indexes.map((i) => squash(list.items[i].label || list.items[i].text));
+}
 const quote = (s, n = 60) => {
   const t = squash(s);
   return t.length > n ? `${t.slice(0, n)}…` : t;
