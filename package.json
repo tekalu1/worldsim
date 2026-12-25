@@ -1,7 +1,7 @@
 {
   "name": "worldsim",
   "version": "0.0.1",
-  "description": "Docker 上に World を立て、LLM の Actor にシナリオどおり業務をさせて、対象アプリの摩擦を観測するシミュレーター",
+  "description": "AI の社員が働く模擬の職場で、アプリや業務の変更を試す",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -19,35 +19,37 @@
     },
     "./package.json": "./package.json"
   },
+  "types": "./dist/src/index.d.ts",
   "files": [
-    "dist/src",
-    "!dist/src/studio*",
-    "examples",
+    "dist/src/index.*",
+    "dist/src/core",
+    "dist/src/embed",
+    "dist/src/parts/basic.*",
+    "dist/src/llm/anthropic.*",
+    "dist/src/llm/types.*",
     "NOTICE"
   ],
-  "bin": {
-    "worldsim": "dist/src/cli.js"
-  },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/check-node.cjs && tsc -p tsconfig.json",
+    "demo": "node scripts/check-node.cjs && tsc --noCheck && node examples/expense/run.mjs",
     "prepack": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && npm run build",
     "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
-    "worldsim": "node dist/src/cli.js",
+    "worldsim": "node scripts/check-node.cjs && node dist/src/cli.js",
     "example": "npm run build && node examples/expense/server.mjs",
-    "studio": "node dist/src/cli.js studio",
+    "studio": "node scripts/check-node.cjs && node dist/src/cli.js studio",
     "check:css": "node scripts/check-studio-css.mjs",
     "llm:compare": "npm run build && node scripts/llm-compare.mjs",
     "judge:dev": "npm run build && node scripts/judge-dev.mjs",
     "ui:smoke": "npm run build && node scripts/ui-smoke.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.20.7",
     "playwright-core": "^1.65.1",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "yaml": "^2.9.1"
   }
 }

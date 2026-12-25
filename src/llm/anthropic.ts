@@ -84,7 +84,7 @@ export interface AnthropicOptions {
 }
 
 /** WORLDSIM_ANTHROPIC_API_KEY、無ければ ANTHROPIC_API_KEY。 */
-export function apiKeyFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function apiKeyFromEnv(env: Record<string, string | undefined> = process.env): string | undefined {
   return env.WORLDSIM_ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_API_KEY?.trim() || undefined;
 }
 

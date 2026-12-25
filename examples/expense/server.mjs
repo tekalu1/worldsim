@@ -60,6 +60,11 @@ const server = http.createServer((req, res) => {
   res.writeHead(404).end();
 });
 
+server.on("error", (error) => {
+  if (error.code !== "EADDRINUSE") throw error;
+  console.error(`ポート ${PORT} は使用中です。環境変数 PORT に別の番号を設定してから npm run example を実行してください。`);
+  process.exitCode = 1;
+});
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`http://127.0.0.1:${PORT} を開いてください`);
   console.log(ai ? `本物の AI を呼びます（1 回の試しで最大 $${ai.maxCostUsd * 2} と少し）。台本にするには DEMO=1` : "AI の鍵が無いので、台本で流れを見ます（費用はかかりません）");
