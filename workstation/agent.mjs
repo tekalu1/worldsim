@@ -556,7 +556,7 @@ async function sysOp(op, a) {
       await p.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
       await p.waitForFunction(() => document.body?.innerText.trim(), null, { timeout: 10000 }).catch(() => {});
       const text = await p.innerText("body").catch(() => "");
-      return { status: resp?.status() ?? null, text: text.slice(0, 300), broken: broken.slice(0, 5) };
+      return { status: resp?.status() ?? null, text: text.slice(0, 20000), broken: broken.slice(0, 5) };
     } finally {
       await probe.close();
     }

@@ -6,6 +6,8 @@ import type { ResolvedWorld } from "../load.ts";
 import { appServiceName, appVolumeKey, containerName, generateCompose, projectName, type ComposeApp } from "./compose.ts";
 import { docker, dockerOk, exec } from "./docker.ts";
 import { connectWorkstation, type RpcClient } from "./rpc.ts";
+import { waitScreen } from "./ready.ts";
+import { SEED_SCRIPT, seedCopy } from "./seed.ts";
 import { applyStandIn, SETUP_FILE, standInHash, type AiStandIn } from "../standin.ts";
 import { workstationApps } from "../core/schema.ts";
 import { INITIAL_VERSION, type AppSpec, type Step } from "../parts/app.ts";
@@ -298,7 +300,23 @@ export class Infra {
     await dockerOk(["build", "-f", dockerfile, ...args, ...(b.target ? ["--target", b.target] : []), "-t", tag, context], { timeoutMs: 1_800_000 });
   }
 
+  /** 始めの中身（共有フォルダーとアプリの seed）を置くか。分岐では控えの中身を使うので置かない。 */
   seedShared = true;
+
+  /** アプリの seed を、作っただけ（起こしていない）のボリュームへ書く。 */
+  private async seedApps(log: (m: string) => void = () => {}): Promise<void> {
+    const seeds = Object.entries(this.apps).flatMap(([appId, app]) => (app.seed ?? []).map((s) => ({ appId, s })));
+    if (!seeds.length) return;
+    await this.create();
+    const keys = [...new Set(seeds.map(({ appId, s }) => appVolumeKey(appId, s.volume)))];
+    const args = [
+      ...keys.flatMap((k) => ["-v", `${this.volumeName(k)}:/vol/${k}`]),
+      ...seeds.flatMap(({ s }, i) => ["-v", `${toSlash(s.from)}:/seed/${i}:ro`]),
+    ];
+    const plan = seeds.map(({ appId, s }, i) => seedCopy(s, `/seed/${i}`, `/vol/${appVolumeKey(appId, s.volume)}`));
+    log(`アプリの始めの中身を置く（${seeds.length} 件）`);
+    await dockerOk(["run", "--rm", "--user", "0", "--network", "none", "--entrypoint", "node", ...args, this.workstationImage, "-e", SEED_SCRIPT, JSON.stringify(plan)], { timeoutMs: 600_000 });
+  }
 
   /** いまの版のアプリを、compose に渡す形にする。 */
   private composeApps(): Record<string, ComposeApp> {
@@ -366,7 +384,7 @@ export class Infra {
   }
 
   private waitSeconds(): number {
-    return Math.max(180, ...Object.values(this.apps).map((a) => a.web.ready_timeout));
+    return Math.max(180, ...Object.values(this.apps).map((a) => a.web.ready?.timeout ?? 0));
   }
 
   private async composeUp(args: string[]): Promise<void> {
@@ -382,9 +400,10 @@ export class Infra {
     return out.replace(/token=[A-Za-z0-9._~-]+/g, "token=***");
   }
 
-  /** compose up → 全部が healthy → 各 Workstation の RPC が返る → トークンを取る → 画面が返る、までを測る。 */
-  async up(): Promise<void> {
+  /** 始めの中身を置く → compose up → 全部が healthy → 各 Workstation の RPC が返る → トークンを取る → 画面が使える、までを測る。 */
+  async up(log: (m: string) => void = () => {}): Promise<void> {
     const t0 = Date.now();
+    if (this.seedShared) await this.seedApps(log);
     await this.composeUp([]);
     this.timings.compose_up_ms = Date.now() - t0;
     const t1 = Date.now();
@@ -406,25 +425,25 @@ export class Infra {
     return this.rpc(ws).call<{ status: number; text: string }>("sys.http", { ...req, timeoutMs: 30_000 }, 45_000);
   }
 
+  /** アプリが使える状態になるまで待つ（web.ready の条件を、端末のブラウザーで確かめる）。 */
   private async waitApp(appId: string): Promise<void> {
     const app = this.apps[appId];
     if (app.token) this.tokens[appId] = await this.fetchToken(appId, app.token.log);
-    if (app.web.ready === undefined) return;
-    const url = this.appUrl(appId, app.web.ready);
-    const deadline = Date.now() + app.web.ready_timeout * 1000;
-    let last = "";
-    for (;;) {
-      const r = await this.http({ url, method: "GET" });
-      if (r.ok && r.result!.status < 400) return;
-      last = r.ok ? `HTTP ${r.result!.status}` : (r.error?.message ?? "届かない");
-      if (Date.now() > deadline) throw new Error(`アプリ ${appId} の画面が返らない（web.ready = ${app.web.ready}、${app.web.ready_timeout} 秒待って ${last}）${await this.appLogs()}`);
-      await sleep(1000);
-    }
+    await this.checkScreen(appId, app.web.ready.path);
+  }
+
+  /** 人が使う画面（path）が開けるかを確かめる。web.ready と同じパスなら同じ条件、違えば 200 で開けること。 */
+  async checkScreen(appId: string, p = this.apps[appId].web.path): Promise<void> {
+    const { ready, path } = this.apps[appId].web;
+    const expect = p === ready.path ? ready : { timeout: ready.timeout };
+    const ws = this.rpc(Object.keys(this.rw.world.infrastructure.workstations)[0]);
+    await waitScreen(ws, appId, this.appUrl(appId, p), expect, { httpOnly: p !== path, details: () => this.appLogs() });
   }
 
   /** 準備・権限の手を順に流す。失敗したらそこで止める。vars は {{…}} に入れる値。 */
-  async runSteps(appId: string, steps: Step[], vars: Record<string, string> = {}): Promise<StepResult[]> {
+  async runSteps(appId: string, steps: Step[], values: Record<string, string> = {}): Promise<StepResult[]> {
     const app = this.apps[appId];
+    const vars: Record<string, string> = app.token ? { token: this.tokens[appId] ?? "", ...values } : values;
     const fill = (s: string, enc: (v: string) => string = (v) => v) => s.replace(/\{\{([^{}]*)\}\}/g, (m, k) => (k.trim() in vars ? enc(vars[k.trim()]) : m));
     const deep = (v: unknown): unknown => (typeof v === "string" ? fill(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v);
     const out: StepResult[] = [];
@@ -434,7 +453,7 @@ export class Infra {
         const svc = appServiceName(appId, s.in ?? app.web.container, app.web.container);
         const argv = s.exec.map((a) => fill(a));
         const r = await exec("docker", ["exec", ...(s.user ? ["-u", s.user] : []), this.container(svc), ...argv], { timeoutMs: 300_000 });
-        result = { step: `${svc}: ${argv.join(" ")}`.slice(0, 200), ok: r.code === 0, detail: tail(r.code === 0 ? r.stdout : r.stderr || r.stdout) };
+        result = { step: `${svc}: ${s.exec.join(" ")}`.slice(0, 200), ok: r.code === 0, detail: tail(r.code === 0 ? r.stdout : r.stderr || r.stdout) };
       } else {
         const h = s.http;
         const headers = Object.fromEntries(Object.entries(h.headers).map(([k, v]) => [k, fill(v)]));
@@ -451,6 +470,7 @@ export class Infra {
         const ok = r.ok && (h.expect ? h.expect.includes(r.result!.status) : r.result!.status < 400);
         result = { step: `${h.method} ${h.path}`, ok, detail: r.ok ? `HTTP ${r.result!.status} ${tail(r.result!.text, 300)}` : (r.error?.message ?? "届かない") };
       }
+      if (app.token && vars.token) result.detail = result.detail.replaceAll(vars.token, "***");
       out.push(result);
       if (!result.ok) break;
     }

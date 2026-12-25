@@ -25,7 +25,6 @@ import type { ResolvedWorld } from "../load.ts";
 import type { PleiadConfigAction } from "../parts/pleiad.ts";
 import { AiRelay, cannedReply, relayPrompt, relaySystem, type RelayRequest } from "../standin.ts";
 import type { Infra, StepResult } from "./infra.ts";
-import { assertScreen } from "./ready.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const FALLBACK = "（応答を取得できませんでした。少し時間をおいて、もう一度送ってください）";
@@ -103,12 +102,13 @@ export class DockerEnvironment implements Environment {
       run.say(`[restore ${run.runId}] ボリュームを戻した: ${rr.ms} ms・${rr.bytes} bytes・観測 ${obs.ms} ms`);
     }
     this.infraOk = true;
-    await infra.up();
+    await infra.up((m) => run.say(`[infra ${run.runId}] ${m}`));
     // 分岐では準備は流さない（中身は控えに入っている）
     if (!restore) await infra.setup((m) => run.say(`[infra ${run.runId}] ${m}`));
-    // 人が使うアプリの画面が出ないなら、人物を動かさずに止める
-    const urls = this.serviceUrls();
-    for (const id of Object.keys(infra.apps)) await assertScreen(this.rpc0, id, urls[id]);
+    // 準備を流した後に、人が使うアプリの画面が出ないなら、人物を動かさずに止める
+    for (const [id, app] of Object.entries(infra.apps)) {
+      if (app.web.path !== app.web.ready.path || (!restore && app.setup.length)) await infra.checkScreen(id);
+    }
     this.sharedStart = restore ? (restore.state.shared_start ?? {}) : Object.fromEntries((await this.sharedDigests()).map((f) => [f.path, f.sha256]));
     run.log.fact(run.startMs, "infra_ready", { ...infra.timings });
     run.say(`[infra ${run.runId}] ready: up→ready ${infra.timings.up_to_ready_ms} ms`);

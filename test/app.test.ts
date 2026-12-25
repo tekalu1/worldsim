@@ -91,7 +91,7 @@ describe("compose のファイルを取り込む", () => {
   const files = { "compose.yaml": COMPOSE, "app.env": "SMTP_HOST=mail\n# コメント\nSMTP_PORT='25'\n", "config.yml": "a: 1\n", "v2/Dockerfile": "FROM scratch\n" };
   const app = {
     compose: "compose.yaml",
-    web: { container: "web", port: 3000, ready: "/login" },
+    web: { container: "web", port: 3000, ready: { path: "/login" } },
     containers: { web: { environment: { SMTP_HOST: "mailpit", SMTP_PORT: "1025" } } },
     versions: { v2: { containers: { web: { build: "./v2", environment: { FEATURE: "new" } } } } },
   };
