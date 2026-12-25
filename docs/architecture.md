@@ -203,8 +203,9 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 ### Actor の 1 手（`actor.ts`）
 
-- 観察: 新着メール数、聞こえた `say`、直前の結果（2500 文字まで）、ブラウザー操作の直後だけ画面（snapshot）、自分のメモ。メール・ファイルの本文は読んだ直後の 1 手でしか見えないので、覚えておきたいことは `note` で自分のメモに書く（Phase 1。書いたメモはずっと見える）。
-- 履歴: 直近 12 手の `手 → 結果（考え 80 字）`。
+- 人物の設定と操作一覧の末尾に、世界の日付を基に今週と来週の暦を付ける。月曜始まりで、週が変わるまで同じ内容を使う。
+- 毎回の観察には新着メール、聞こえた発言、直前の結果、ブラウザー操作直後の画面、自分のメモ、本人が読んだメールとファイルの控えが入る。
+- 履歴には直近 12 手の操作・結果と考え（80 字まで）を載せ、同じ日の 2 手目以降は時刻だけを書く。それ以前の送信・発言・ファイルの書き込み・画面操作などは、途中保存した履歴からも合計 240 字以内で抜粋する。新着や最後に読んだメールの差出人への送信を優先する。画面では押したボタンや新たに出た知らせを残し、登録が済んだかどうかは本人が判断する。
 - 選べる手（`actions.ts`）: `goto click fill select press look ls read_file write_file copy_file move_file inbox read_mail send_mail say note wait finish`。
 - ブラウザーの手の後の snapshot は `snapshots/NNN-<actor>.txt` に残す（spec を書くときの画面の手がかり）。
 - `actor_blocked`（Driver / LLM 側の詰まり。アプリの摩擦ではない）: `llm_error` / `llm_parse` / `invalid_action` / `bad_ref` / `driver_error`（RPC_TIMEOUT / RPC_CLOSED）。6 手続けて詰まったら、その Actor は止める。

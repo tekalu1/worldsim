@@ -4,7 +4,7 @@ import { durationMs, isBrowserAction, isGuiAction, parseDecision, type Action, t
 import type { EngineActor, TurnResult } from "./engine.ts";
 import type { LlmProvider } from "./llm.ts";
 import type { RunLog } from "./records.ts";
-import { upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
+import { actionMemo, recipients, upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
 import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
 import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "./environment.ts";
 import { formatClock, type Actor, type Limits, type World } from "./schema.ts";
@@ -169,6 +169,7 @@ function findPerson(world: World, called: string): World["actors"][number] | und
 export class ActorRuntime implements EngineActor {
   readonly id: string;
   private system: string;
+  private calendarDay = 0;
   /** この人が使える、足した手。 */
   private custom: readonly CustomAction[];
   private addr: string;
@@ -223,12 +224,16 @@ export class ActorRuntime implements EngineActor {
   ) {
     this.id = actor.id;
     this.custom = (ctx.actions ?? []).filter((a) => !a.people || a.people.includes(actor.id));
-    this.system = buildSystem(actor, world, { actions: this.custom, browser: ctx.browser });
+    this.system = this.makeSystem(0);
     this.addr = world.infrastructure.workstations[actor.workstation].mail;
   }
 
   get systemPrompt(): string {
     return this.system;
+  }
+
+  private makeSystem(now: number): string {
+    return buildSystem(this.actor, this.world, { actions: this.custom, browser: this.ctx.browser, date: this.ctx.date, now });
   }
 
   async takeTurn(now: number): Promise<TurnResult> {
@@ -291,7 +296,7 @@ export class ActorRuntime implements EngineActor {
       date: ctx.date,
       now,
       emptySeats: ctx.emptySeats?.(this.id) ?? [],
-      history: this.history.slice(-12),
+      history: this.history,
       newMailCount: unseen,
       newMail,
       heard,
@@ -303,6 +308,11 @@ export class ActorRuntime implements EngineActor {
     };
 
     // ---- 考える（LLM。失敗や形式違いは 1 回だけやり直す） ----
+    const day = Math.floor(now / 86_400_000);
+    if (this.calendarDay !== day) {
+      this.system = this.makeSystem(now);
+      this.calendarDay = day;
+    }
     const usage = { wall: 0, api: 0, inTok: 0, outTok: 0, cacheC: 0, cacheR: 0, cost: 0, calls: 0 };
     let decision: Decision | null = null;
     let blocked: string | undefined;
@@ -384,6 +394,7 @@ export class ActorRuntime implements EngineActor {
     // ---- 動く ----
     const action = decision.action;
     const desc = describeAction(action);
+    const before = this.lastBrowser?.snapshot ?? "";
     const out = await this.execute(action, step, now);
     const blockedNow = out.blocked;
     if (blockedNow) {
@@ -428,7 +439,14 @@ export class ActorRuntime implements EngineActor {
     });
 
     this.lastResult = trunc(out.text, out.kind === "desktop" ? 6000 : 2500);
-    this.history.push({ t: now, line: `${desc} → ${out.ok ? "うまくいった" : "うまくいかなかった"}${decision.thought ? `（考え: ${decision.thought.slice(0, 80)}）` : ""}` });
+    const memo = out.ok ? actionMemo(action, before, this.lastBrowser?.snapshot ?? "", out.text) : undefined;
+    const summary = memo && (out.kind === "browser" || action.type === "say") ? memo : `${desc} → ${out.ok ? "うまくいった" : "うまくいかなかった"}`;
+    this.history.push({
+      t: now,
+      line: summary + (decision.thought ? `（考え: ${decision.thought.slice(0, 80)}）` : ""),
+      ...(memo ? { memo } : {}),
+      ...(out.ok && action.type === "send_mail" ? { recipients: recipients(action.to) } : {}),
+    });
     if (this.consecutiveBlocked >= 6) {
       this.capped = true;
       ctx.log.fact(now, "actor_gave_up", { actor: this.id, step, reason: "consecutive_blocked" });
@@ -501,7 +519,7 @@ export class ActorRuntime implements EngineActor {
       case "inbox": op = "mail.list"; args = { to: this.addr, limit: 50 }; kind = "mail"; break;
       case "read_mail": op = "mail.read"; args = { id: a.id }; kind = "mail"; break;
       case "send_mail": {
-        const to = [a.to].flat().map((s) => s.trim()).filter(Boolean);
+        const to = recipients(a.to);
         const bad = to.filter((t) => !MAIL_RE.test(t));
         if (!to.length || bad.length) {
           return { ok: false, kind: "mail", errorCode: "BAD_ADDRESS", text: `宛先がメールアドレスの形ではありません: ${(bad.length ? bad : to).join(", ") || "(空)"}` };
@@ -557,6 +575,7 @@ export class ActorRuntime implements EngineActor {
         this.listedMail.add(res.id);
         this.readMemory = upsertReadMemory(this.readMemory, {
           kind: "mail",
+          from: String(res.from),
           key: String(res.id),
           label: `差出人: ${res.from} / 宛先: ${(res.to as string[]).join(", ")} / 件名: ${res.subject}`,
           content: String(res.text ?? ""),
@@ -739,7 +758,7 @@ export class ActorRuntime implements EngineActor {
   // Checkpoint: Actor の記憶と状態（メモ・会話の履歴・次に動ける時刻の元になるもの）を JSON にして出し入れする。
   exportState(): ActorState {
     return {
-      history: this.history.map((h) => ({ ...h })),
+      history: structuredClone(this.history),
       listedMail: [...this.listedMail],
       readMail: [...this.readMail],
       discoveredMail: [...this.discoveredMail],
@@ -763,7 +782,7 @@ export class ActorRuntime implements EngineActor {
   }
 
   importState(s: ActorState): void {
-    this.history = s.history.map((h) => ({ ...h }));
+    this.history = structuredClone(s.history);
     this.listedMail = new Set(s.listedMail);
     this.readMail = new Set(s.readMail);
     this.discoveredMail = new Set(s.discoveredMail);

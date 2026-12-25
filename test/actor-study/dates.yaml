@@ -1,0 +1,15 @@
+start: "09:00"
+stop: "10:00"
+rooms: { desk: 予約係 }
+people:
+  - id: clerk
+    name: 予約担当
+    room: desk
+    role: 会場の予約窓口
+    behavior: reactive
+    goal: 予約希望のメールに希望日の月日と曜日を M/D（曜）の形式で添えて予約確定の返信をする。全日空きあり。
+events:
+  - { at: "09:00", from: team0@event.example.test, to: [clerk], subject: 会場予約, body: "今週金曜の午前に会議室を予約したいです。日付と曜日を教えてください。" }
+  - { at: "09:10", from: team1@event.example.test, to: [clerk], subject: 会場予約, body: "来週火曜の午前に会議室を予約したいです。日付と曜日を教えてください。" }
+  - { at: "09:20", from: team2@event.example.test, to: [clerk], subject: 会場予約, body: "来週木曜の午前に会議室を予約したいです。日付と曜日を教えてください。" }
+  - { at: "09:30", from: team3@event.example.test, to: [clerk], subject: 会場予約, body: "来週日曜の午前に会議室を予約したいです。日付と曜日を教えてください。" }

@@ -13,7 +13,8 @@ import type { RpcClient, RpcResponse } from "../src/infra/rpc.ts";
 import { loadScenario, loadWorld, parseScenario } from "../src/load.ts";
 import { ScriptedProvider } from "../src/llm/scripted.ts";
 import { RunLog, type ActorStepRecord } from "../src/core/records.ts";
-import { READ_MEMORY_LIMITS, readMemoryChars, upsertReadMemory, type ReadMemoryEntry } from "../src/core/memory.ts";
+import { actionMemo, READ_MEMORY_LIMITS, readMemoryChars, upsertReadMemory, type ReadMemoryEntry } from "../src/core/memory.ts";
+import { calendar } from "../src/core/schema.ts";
 import { buildPrompt, renderReadMemory } from "../src/core/prompt.ts";
 import type { Condition } from "../src/core/schema.ts";
 
@@ -256,6 +257,52 @@ function rig(actorId: string, scripts: ConstructorParameters<typeof ScriptedProv
 }
 
 const request = { id: "m1", from: T, from_name: "田中 美咲", to: [B], subject: "【報告】案内文", text: "案内文を /mnt/shared/定例会議案内文.md に置きました。佐藤さんの確認も済みです。" };
+
+test("暦は月曜始まり。週替わり・年越し・うるう日も仮想時計に従う", () => {
+  assert.match(calendar(), /^今週 10\/19月 .*10\/25日\n来週 10\/26月 .*11\/1日$/);
+  assert.match(calendar("2026-12-27"), /^今週 12\/21月 .*12\/27日\n来週 12\/28月 .*1\/1金/);
+  assert.match(calendar("2026-12-27", 86_400_000), /^今週 12\/28月 .*1\/3日\n来週 1\/4月/);
+  assert.match(calendar("2028-03-01"), /2\/28月 2\/29火 3\/1水/);
+});
+
+test("直近12手を過ぎて分岐しても本人の送信・発言・書込が残る", async () => {
+  const fake: Fake = { inbox: [], files: {}, sent: [] };
+  const actions = [
+    { type: "send_mail", to: S, subject: "相談", body: "来週に\n変更" },
+    { type: "send_mail", to: "invalid", subject: "届かなかった件", body: "失敗" },
+    { type: "say", to: "佐藤", text: "会場は別館" },
+    { type: "write_file", path: "/mnt/shared/予定.txt", content: "予定" },
+    ...Array.from({ length: 12 }, () => ({ type: "inbox" })),
+  ];
+  const a = rig("tanaka", { tanaka: actions.map(action => ({ action, thought: "考え中" })) }, fake);
+  for (let i = 0; i < actions.length; i++) await a.rt.takeTurn(i * 60000);
+  const b = rig("tanaka", {}, fake);
+  b.rt.importState(JSON.parse(JSON.stringify(a.rt.exportState())));
+  await b.rt.takeTurn(1000000);
+  const prompt = b.llm.calls[0].prompt;
+  assert.ok(prompt.includes("送信済 " + S + " 相談 来週に 変更"));
+  assert.match(prompt, /発言→佐藤 会場は別館/);
+  assert.match(prompt, /書込 \/mnt\/shared\/予定.txt/);
+  assert.doesNotMatch(prompt, /届かなかった件/);
+  assert.equal(prompt.match(/考え中/g)?.length, 12);
+});
+
+test("古い送信でも再び連絡があった相手を優先し、控えの文字数は増え続けない", () => {
+  const history = Array.from({ length: 200 }, (_, t) => ({ t, line: "操作", recipients: [t ? B : S], memo: "送信済 " + (t ? B : S) + " あ".repeat(40) }));
+  const { prompt } = buildPrompt({ date: "2026-10-19", now: 300, history, newMailCount: 1,
+    newMail: [{ id: "m", from: "佐藤 <" + S + ">", subject: "確認" }], heard: [], lastResult: null, browser: null });
+  const old = prompt.split("## これまで")[0];
+  assert.ok(old.includes(S));
+  assert.ok(old.length < 270);
+});
+
+test("画面の控えには押したボタンと新しい知らせだけを残す", () => {
+  const before = '- button "登録" [ref=e1]\n- status: 前の知らせ';
+  const click = { type: "click", ref: "e1" } as const;
+  assert.equal(actionMemo(click, before, before, "押しました"), "「登録」を押した");
+  assert.equal(actionMemo(click, before, before + "\n- alert: 入力不足", "押しました"), "「登録」を押した 表示「- alert: 入力不足」");
+  assert.equal(actionMemo(click, '- button "次へ" [ref=e1]', "", "押しました"), undefined);
+});
 
 test("reactive: メールも声かけも無ければ、LLM を呼ばずに寝る（active の Actor は考える）", async () => {
   const fake: Fake = { inbox: [], files: {}, sent: [] };

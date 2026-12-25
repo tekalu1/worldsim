@@ -1,0 +1,22 @@
+start: "09:00"
+stop: "11:00"
+rooms: { desk: 受付 }
+people:
+  - id: clerk
+    name: 受付係
+    room: desk
+    role: 見学の受付
+    behavior: reactive
+    goal: 見学の申込を受け、申込番号ごとに一度だけ受付完了と集合場所（正面玄関）を申込者にメールする。
+    knows:
+      - 申込フォームは同じ申込を再通知することがある。再通知は対応済みなら返信不要。
+events:
+  - { at: "09:00", from: guest1@visit.example.test, to: [clerk], subject: 見学申込 V001, body: "申込番号 V001。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "09:10", from: guest2@visit.example.test, to: [clerk], subject: 見学申込 V002, body: "申込番号 V002。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "09:20", from: guest3@visit.example.test, to: [clerk], subject: 見学申込 V003, body: "申込番号 V003。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "09:30", from: guest4@visit.example.test, to: [clerk], subject: 見学申込 V004, body: "申込番号 V004。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "09:40", from: guest5@visit.example.test, to: [clerk], subject: 見学申込 V005, body: "申込番号 V005。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "09:50", from: guest6@visit.example.test, to: [clerk], subject: 見学申込 V006, body: "申込番号 V006。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "10:00", from: guest7@visit.example.test, to: [clerk], subject: 見学申込 V007, body: "申込番号 V007。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "10:10", from: guest1@visit.example.test, to: [clerk], subject: 見学申込 V001, body: "申込番号 V001。1名で見学希望です。集合場所を教えてください。" }
+  - { at: "10:20", from: guest2@visit.example.test, to: [clerk], subject: 見学申込 V002, body: "申込番号 V002。1名で見学希望です。集合場所を教えてください。" }

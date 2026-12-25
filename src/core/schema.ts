@@ -208,6 +208,18 @@ export function formatClock(ms: number): string {
 /** 仮想時計の ms（開始日の 0:00 起点）が指す日。端末のタイムゾーンに依らないよう、UTC の暦で数える。 */
 const dayOf = (date: string, ms: number) => new Date(Date.parse(`${date}T00:00:00Z`) + Math.floor(ms / 86_400_000) * 86_400_000);
 
+/** 月曜始まりの卓上暦。月をまたぐ所でも日付と曜日を対にする。 */
+export function calendar(date = DEFAULT_DATE, ms = 0): string {
+  const offset = (dayOf(date, ms).getUTCDay() + 6) % 7;
+  return ["今週", "来週"].map((label, week) => {
+    const days = Array.from("月火水木金土日", (weekday, i) => {
+      const d = dayOf(date, ms + (week * 7 + i - offset) * 86_400_000);
+      return `${d.getUTCMonth() + 1}/${d.getUTCDate()}${weekday}`;
+    });
+    return label + " " + days.join(" ");
+  }).join("\n");
+}
+
 /** 「10 月 19 日（月）」 */
 export function formatDate(date: string, ms = 0): string {
   const d = dayOf(date, ms);
