@@ -69,6 +69,21 @@ events:
       work_folder: /home/node/仕事
       first_message: 接続の確認です。返事をお願いします。
 
+# 目標 = 目的を果たしたかを見る条件。終わり（stop.when）とは別に、目標ごとに達した割合が出る。
+goals:
+  - name: 下書きの確認を頼んだ
+    when:
+      message_exists: { from: tanaka@example.test, to: sato@example.test, body_mentions_file: { dir: /mnt/shared, new_only: true } }
+  - name: 確認が済んだ
+    when:
+      message_exists:
+        from: sato@example.test
+        to: tanaka@example.test
+        after: { from: tanaka@example.test, to: sato@example.test, body_mentions_file: { dir: /mnt/shared, new_only: true } }
+  - name: 部長に報告した
+    when:
+      message_exists: { from: tanaka@example.test, to: suzuki@example.test, body_mentions_file: { dir: /mnt/shared, new_only: true } }
+
 # 終わり = first_task と同じ。佐藤さんの確認の返事の「後」に、田中さんが部長へ、
 # 共有フォルダーの下書きに触れた報告を送った。
 stop:

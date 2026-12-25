@@ -1,5 +1,7 @@
 // Run × N: 同じ World・Scenario の試行を N 回（試行ごとに初期状態から）。試行は別々の Compose project で並べて走らせる。
 // 書くもの: runs/<id>/trial-01..N/（各試行の記録）と runs/<id>/summary.json。
+import { unsupportedEvents } from "./core/run.ts";
+import { DOCKER_EVENT_KINDS } from "./infra/docker-env.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -60,6 +62,9 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   // イメージは 1 回だけ用意する（並べた試行でビルドを重ねない）
   // 分岐（--from）は Checkpoint の中の World の解決結果をそのまま使う（runSimulation と同じ）
   const rw = o.from ? (JSON.parse(loadCheckpoint(o.from).resolvedWorldJson) as ResolvedWorld) : resolveWorld(o.world, o.baseDir, gitResolveRef);
+  // 起こせない出来事のある Scenario は、イメージを作る前に止める
+  const bad = unsupportedEvents(o.scenario, { eventKinds: DOCKER_EVENT_KINDS });
+  if (bad.length) throw new Error(`コンテナの実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
   await new Infra(rw, `${id}-prep`, path.join(outDir, ".prep")).prepareImages((m) => say(`[infra] ${m}`));
 
   // メモリの見張り（ホストの空き・この Run のコンテナの和）

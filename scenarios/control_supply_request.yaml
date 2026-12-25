@@ -33,6 +33,15 @@ events:
 
         森
 
+# 目標 = 目的を果たしたかを見る条件。終わり（stop.when）とは別に、目標ごとに達した割合が出る。
+goals:
+  - name: 申請を出した
+    when:
+      new_files: { dir: /mnt/shared/.control-app, min: 1 }
+  - name: 部長に報告した
+    when:
+      mail_exists: { from: endo@example.test, to: mori@example.test, body_contains: ["申請"] }
+
 # 終わり = ポータルの送信が記録され、その後に遠藤さんから部長へ報告が届く。
 stop:
   at: "10:30"

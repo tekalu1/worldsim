@@ -45,8 +45,11 @@ export interface DockerEnvironmentOptions {
   restore?: { cp: LoadedCheckpoint; state: CheckpointState; branch: Record<string, unknown> };
 }
 
+/** この環境が起こせる出来事（mail・file のほか）。 */
+export const DOCKER_EVENT_KINDS: ReadonlySet<string> = new Set(["pleiad_config"]);
+
 export class DockerEnvironment implements Environment {
-  readonly eventKinds: ReadonlySet<string> = new Set(["pleiad_config"]);
+  readonly eventKinds = DOCKER_EVENT_KINDS;
   private relay: AiRelay | null = null;
   private infraOk = false;
   private lastPressWall = 0;

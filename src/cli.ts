@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { unsupportedEvents } from "./core/run.ts";
+import { DOCKER_EVENT_KINDS } from "./infra/docker-env.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -141,7 +143,13 @@ async function main(): Promise<number> {
 
   if (cmd === "validate") {
     const rw = resolveWorld(world, baseDir, gitResolveRef);
-    if (values.scenario) loadScenario(values.scenario, world);
+    if (values.scenario) {
+      const bad = unsupportedEvents(loadScenario(values.scenario, world), { eventKinds: DOCKER_EVENT_KINDS });
+      if (bad.length) {
+        console.error(`コンテナの実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
+        return 1;
+      }
+    }
     if (values.out) {
       fs.mkdirSync(values.out, { recursive: true });
       fs.writeFileSync(path.join(values.out, "resolved_world.json"), JSON.stringify(rw, null, 2));
