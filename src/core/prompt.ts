@@ -94,7 +94,7 @@ export interface ObservationInput {
   history: HistoryEntry[];
   newMailCount: number;
   /** 新しく届いたメールの通知（差出人・件名だけ。メールソフトの通知と同じ程度）。 */
-  newMail?: { from: string; subject: string }[];
+  newMail?: { id: string; from: string; subject: string }[];
   heard: { from: string; to?: string; text: string }[];
   lastResult: string | null;
   browser: { url: string; title: string; snapshot: string | null } | null;
@@ -124,7 +124,7 @@ export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: 
   const news: string[] = [];
   if (o.newMailCount > 0) {
     news.push(`新しいメールが ${o.newMailCount} 通届いています。`);
-    for (const m of o.newMail ?? []) news.push(`  新着: 差出人 ${m.from} / 件名「${m.subject}」`);
+    for (const m of o.newMail ?? []) news.push(`  新着: [${m.id}] 差出人 ${m.from} / 件名「${m.subject}」`);
   }
   for (const h of o.heard) news.push(`${h.from}が${h.to ? `${h.to}に` : ""}話しかけてきました: 「${h.text}」`);
   if (o.screenChanged) news.push("開いているブラウザーの画面が変わりました。");

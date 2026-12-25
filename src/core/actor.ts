@@ -244,7 +244,7 @@ export class ActorRuntime implements EngineActor {
     const inbox = await this.rpc.call("mail.list", { to: this.addr, limit: 50 });
     let unseen = 0;
     let unread = 0;
-    const newMail: { from: string; subject: string }[] = [];
+    const newMail: { id: string; from: string; subject: string }[] = [];
     if (inbox.ok) {
       for (const m of inbox.result.messages as { id: string; from: string; from_name?: string; subject: string }[]) {
         if (m.from === this.addr) continue;
@@ -255,7 +255,7 @@ export class ActorRuntime implements EngineActor {
         }
         if (!this.listedMail.has(m.id)) {
           unseen++;
-          if (newMail.length < 5) newMail.push({ from: m.from_name ? `${m.from_name} <${m.from}>` : m.from, subject: m.subject });
+          if (newMail.length < 5) newMail.push({ id: m.id, from: m.from_name ? `${m.from_name} <${m.from}>` : m.from, subject: m.subject });
         }
       }
     }
