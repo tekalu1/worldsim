@@ -212,24 +212,25 @@ CompareResult {
 |---|---|
 | `manifest.json` | 下の `CheckpointManifest` |
 | `state.json` | Actor の記憶（履歴・読んだメール・メモ・待ちの状態。Phase 2c の `readMemory`＝読んだものの控えと `engaged`＝受動 Actor が対応の最中、は空・false のとき出さない）・Actor 間の発言・Run 開始時の共有フォルダーの一覧・ブラウザーの状態（Playwright の `storageState` と開いていた URL）・親の通算（LLM の回数・費用・手数） |
-| `secret.json` | `{pleiad_token}`。分岐の世界でも同じトークンを使うため（メールの URL・Cookie を有効に保つ）。**伏せていない** |
+| `secret.json` | `{tokens: {サービス id: トークン}}`。分岐の世界でも同じトークンを使うため（メールの URL・Cookie を有効に保つ）。**伏せていない** |
 | `resolved_world.json` / `scenario.json` | 取った Run の World（解決済み）と Scenario（`--from` で World を指定しなくてよい） |
-| `volumes/<name>.tar.gz` | 名前付きボリュームごとの tar.gz: `pleiad-data`（Pleiad の SQLite・設定・会話）・`mailpit-data`（メール）・`shared`（共有フォルダー）・`home-<ws>`（各 Workstation のホーム。ブラウザーのプロファイルを含む） |
+| `volumes/<name>.tar.gz` | 名前付きボリュームごとの tar.gz: `<サービス id>-<名前>`（アプリのデータ。例 `pleiad-data`・`tracker-dbdata`）・`mailpit-data`（メール）・`shared`（共有フォルダー）・`home-<ws>`（各 Workstation のホーム。ブラウザーのプロファイルを含む） |
 
 ```ts
 CheckpointManifest {
-  schema: 1, id,
+  schema: 2, id,
   trigger: {kind: "at", at, at_ms} | {kind: "event", event_id, when: "before"|"after"},
   parent: {run_id, trial, dir, world, scenario},
   virtual_t_ms, virtual_t, taken_at,
   engine: { now, actors: {id: {next_at, idle, interruptible}}, events: {id, at}[] /* 未発火 */, actor_order: string[] /* 同時刻に動く順 */ },
   fired_events: string[], pending_events: string[],
-  images: {pleiad, workstation, desktop},
+  images: {apps: {コンテナ: イメージ}, workstation, desktop},
+  app_versions: {サービス id: 版}, // 始めの版でないアプリだけ。戻すときはこの版で立てる
   volumes: {name: {file, bytes, raw_kb, sha256}},
   observed: {                              // 取った時点の世界を、別の経路（読み取り専用）で観測したもの
     shared: {path, size, sha256}[],
-    pleiad: {files: {path, size, sha256}[], tables: {表: {rows, digest}}},   // SQLite は行の中身のダイジェスト
-    mailpit: {mail_count, tables: {表: {rows, digest}}},
+    volumes: {name: {files, sha256}},      // ボリュームの全ファイル（パスと中身）をまとめたもの。どのアプリでも同じ
+    mail_count,
   },
   actor_digests: {id: {sha256, steps, history, notes}},
   timings: {state_ms, frozen_ms /* コンテナを pause していた時間 */, volumes_ms, observe_ms, total_ms},
@@ -261,10 +262,8 @@ branch {
 `{ok, checked, failed, live_check_ms, restore: {volumes_ms, observe_ms, bytes, prepare_ms}, checks: {name, ok, detail}[]}`。次を突き合わせる（1 つでも違えば `ok: false` で、`branch_restored` の事実にも出る）:
 
 - tar.gz の sha256（ボリュームごと）
-- 戻した直後（起動の前）のボリュームを読み取り専用で観測し直した値と、manifest の `observed`: 共有フォルダーのファイル（パスと sha256）・メールの件数・Mailpit の DB の全表・Pleiad の DB の全表（行の中身）・Pleiad のデータフォルダーの JSON など・Pleiad のイメージ
-- 起動後: Pleiad のトークンが元のまま・Mailpit の API が返すメールの件数・Workstation から見た共有フォルダー・Actor の記憶と状態（ダイジェスト）・仮想時計・Actor ごとの次に動ける時刻と待ちの種類・ブラウザーが開いていたページを開き直せたこと
-
-DB の中でも、起動のたびに変わるもの（Pleiad の `mcp_processes`・`mcp_tool_cache`・`usage_meta` と `/control.json`・`/pleiad.lock`）は突き合わせから外している（`src/checkpoint.ts` の `VOLATILE_*`）。
+- 戻した直後（起動の前）のボリュームを読み取り専用で観測し直した値と、manifest の `observed`: 共有フォルダーのファイル（パスと sha256）・メールの件数・ボリュームごとのファイルの中身。アプリのイメージ（コンテナごと）も取った時と同じか
+- 起動後: アプリのトークンが元のまま・Mailpit の API が返すメールの件数・Workstation から見た共有フォルダー・Actor の記憶と状態（ダイジェスト）・仮想時計・Actor ごとの次に動ける時刻と待ちの種類・ブラウザーが開いていたページを開き直せたこと
 
 メールの通知（`mail_received`）は Mailpit の中身から導くので、「Event の直後」の Checkpoint から分岐すると、その Event のメールの `mail_received` が分岐の側でもう一度出る（親では Checkpoint の後に出たもの）。
 
@@ -307,18 +306,13 @@ Phase 3f から: メールの本文は、試行の `mails.json`（Run の終わ�
 
 ## 10. World・Scenario の入力の追加（Phase 3c）
 
-**Service の `kind: web_app`**（World）:
+**Service の `kind: app`**（World）: Docker で動く Web アプリ。書き方は [`architecture.md` §5](architecture.md)。キーは `description`・`dir`・`compose`・`vars`・`containers`・`web`・`setup`・`permissions`・`versions`。`kind: pleiad` には `versions: {名前: {ref?, env?}}` を足した。
 
-| キー | 意味 |
-|---|---|
-| `path` | アプリの置き場。World YAML からの相対パス可。`server.js` が要る |
-| `port` | コンテナの内部ネットワークで待つポート（既定 8080） |
+`resolved_world.json` の `resolved.apps` に、サービス id ごとの立てる形（画面のコンテナとポート・コンテナ・準備・権限・版。パスは絶対、git の版は commit に固定）が残る。メール本文の `{{service.<id>.url}}` はどのアプリにも使える（`http://<id>:<port><path>`）。
 
-`web_app` は、Pleiad とは別の小さな対象 Web アプリ。compose では Workstation と同じイメージで `node /opt/control-app/server.js` を動かし、`path` を `/opt/control-app` に読み取り専用で mount する。`resolved_world.json` の `resolved.web_apps` に、サービス id ごとの絶対パスとポートが残る。
+コンテナの実行環境の World には、アプリ（`app` か `pleiad`）と `mailpit`・`shared_folder` が要る。
 
-メール本文の `{{service.<id>.url}}` は、Pleiad だけでなく web_app にも使える（`http://<service-id>:<port>/`）。Workstation の対象 host（`outside_target` の判定）には、Pleiad と web_app の両方が入る。Judge の「対象のソフト」にも web_app が入る。
-
-コンテナの実行環境の World には `pleiad`・`mailpit`・`shared_folder` が要る（Actor が Pleiad を使わない対照の World でも、基盤の制約として置く）。
+`app_version`・`permission_change` の `event_fired` には、`service`・`from`・`to`・`ms`（版の入れ替え）、`actor`・`grant`・`revoke`（権限）と、流した手 `steps[] {step, ok, detail}` が入る。失敗は `ok: false` と `error`（世界は続く）。
 
 ## 11. Scenario の条件の追加: `message_exists`（Phase 3f）
 
@@ -384,7 +378,7 @@ stop:
 - Scenario の `goals`: `[{name, when}]`。`when` は `stop.when` と同じ条件。名前は Scenario の中で重ならない。達したら `goal_reached` を 1 回だけ記録する。終わりの条件（`stop.when`）を満たしたかとは別の数字になる。
 - 条件 `app_event`: `{name, actor?, data?, min?}`。`app_event` の事実のうち、名前（と書いてあれば人・`data` の各項目）が一致するものが `min` 回（省くと 1）以上。`all` / `any` の中にも書ける。
 - 人物の手 `say`: `{type: "say", to?, text}`。`to` は話しかける相手の名前（声は、届く範囲の全員に聞こえる。届く範囲は変わらない）。
-- 途中の変化の出来事（`events[].action.kind`）。見本は `scenarios/busy_morning.yaml`。`absence`・`return`・`request_burst`・`rule_change` は中核が起こす。`app_version`・`permission_change` は形と World に照らした検査だけがあり、起こせる実行環境はまだ無い（コンテナの環境では、始める前に誤りになる）。
+- 途中の変化の出来事（`events[].action.kind`）。見本は `scenarios/busy_morning.yaml`。`absence`・`return`・`request_burst`・`rule_change` は中核が起こす。`app_version`・`permission_change` はコンテナの環境が起こす（§10。起こせない実行環境では、始める前に誤りになる）。
 
 | `kind` | 項目 | 起こること |
 |---|---|---|
@@ -392,7 +386,7 @@ stop:
 | `return` | `actor` | 溜まったメールから動き出す |
 | `request_burst` | `from`, `from_name?`, `to[]`, `requests[] {subject, body}` | 同じ時刻に、依頼が 1 件ずつのメールで届く |
 | `rule_change` | `notice? {from, from_name?, to[], subject, body}`, `files[] {workstation, path, content}`（どちらかは要る） | ファイルを差し替えてから、お知らせのメールを届ける |
-| `app_version` | `service`, `ref` | アプリの版の入れ替え（まだ起こせない） |
-| `permission_change` | `actor`, `service?`, `grant[]`, `revoke[]`（どちらかは 1 つ以上） | 権限の変更（まだ起こせない） |
+| `app_version` | `service`, `ref` | アプリを別の版に入れ替える。データは残る（§10） |
+| `permission_change` | `actor`, `service?`, `grant[]`, `revoke[]`（どちらかは 1 つ以上） | World のアプリに書いた手を流して、権限を与える・外す（§10） |
 
 - 自動返信は、条件（`mail_exists` / `message_exists`）の伝達に数えない。件名の条件に「自動返信」と書いたときだけ数える。

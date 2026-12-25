@@ -31,10 +31,10 @@ WorldSim は、ほかのアプリの中の機能としても組み込めるよ�
 | 実行環境（立てる・人の操作を実行して起きた事実を返す・出来事を起こす・条件の判定に要る中身を答える・控えを取る・片付ける） | `core/environment.ts` の `Environment`・`WorkstationPort` | `src/infra/docker-env.ts`（コンテナ）/ `core/memory-env.ts`（メモリの上。試験と組み込みの土台） |
 | AI | `core/llm.ts` の `LlmProvider` | `src/llm/`（提供元を選ぶのは `src/llm/index.ts` の `createProvider` だけ） |
 | 記録の置き場（書く・読む。同期） | `core/store.ts` の `RecordStore` | `src/store-fs.ts`（ディスク）/ `core/store.ts` の `MemoryStore` |
-| 世界の部品（サービスの種類・イベントの種類） | `core/parts.ts` の `WorldParts` | `src/parts/`（`pleiad`・`mailpit`・`web_app`・`shared_folder`・`pleiad_config`。足すときは `parts/index.ts` に 1 行） |
+| 世界の部品（サービスの種類・イベントの種類） | `core/parts.ts` の `WorldParts` | `src/parts/`（`pleiad`・`mailpit`・`app`・`shared_folder`・`pleiad_config`。足すときは `parts/index.ts` に 1 行） |
 
 - 中核の schema は、サービスとイベントの `kind` だけを持ち、中身の検証は登録された定義に渡す。対象アプリの説明（評価役に渡す文）と、摩擦の原因の鍵の規則も、その定義が持つ。
-- 中核が起こすイベントは、`mail`・`file` と、途中の変化のうち `absence`・`return`・`request_burst`・`rule_change`（`core/changes.ts`）。メールを届ける口とファイルを書く口だけで起こせるので、どの実行環境でも同じに動く。`app_version`・`permission_change` は形だけがあり、起こすのは実行環境。`eventKinds` に無い種類を使う Scenario は、始める前に誤りになる。コンテナの環境が起こせるのは、今は `pleiad_config` だけ。
+- 中核が起こすイベントは、`mail`・`file` と、途中の変化のうち `absence`・`return`・`request_burst`・`rule_change`（`core/changes.ts`）。メールを届ける口とファイルを書く口だけで起こせるので、どの実行環境でも同じに動く。`app_version`・`permission_change` は形だけがあり、起こすのは実行環境。`eventKinds` に無い種類を使う Scenario は、始める前に誤りになる。コンテナの環境が起こせるのは、`pleiad_config`・`app_version`・`permission_change`。
 - 欠勤した人は、エンジンが止める（予定を持たず、起こされても動かない）。手の途中なら、その手が終わる時刻からいなくなる。欠勤の状態（いなくなる時刻・待っているメール・自動返信を済ませた相手）は Actor の状態の一部で、Checkpoint に残る。声は届かず、同じ部屋の人の観察には席に誰もいないことが出る。
 - 費用の上限の数え方は中核（`core/budget.ts`）。AI の口をそれで包むのは周り（`src/run.ts`・`src/run-analysis.ts`・`src/specs.ts`）で、中核の実行（`core/run.ts`）は上限に達したら止まる。
 - `test/boundary.test.ts` が、中核が外側を読み込むことと、中核に製品の名前（Docker・Claude・Pleiad・Mailpit・Playwright）が入ることを落とす。
@@ -67,10 +67,10 @@ cli.ts  worldsim run --world W --scenario S --out runs/<id>
   └ run.ts            load.ts で YAML を検証し、resolveWorld で対象アプリの ref を commit に固定。
                       実行環境（DockerEnvironment）・記録の置き場・AI を組み立てて core/run.ts に渡す
       └ core/run.ts
-          1. env.start      コンテナの環境: infra.ts がイメージを用意（git archive → .cache/ → docker/pleiad.Dockerfile、
-                            Workstation は内容ハッシュのタグ）→ compose.ts が docker-compose.yaml を生成 → docker compose up -d --wait
-                            → ready.ts が案内する URL を実際に開き、画面が出なければ（200 でない・部品が読めない・
-                            中身が空）人物を動かす前に止める（Pleiad と web_app）
+          1. env.start      コンテナの環境: infra.ts がアプリのイメージを用意（公開イメージは pull、build は手元か
+                            git archive → .cache/、Workstation は内容ハッシュのタグ）→ compose.ts が docker-compose.yaml を
+                            生成 → docker compose up -d --wait → アプリの準備（setup）→ ready.ts がアプリの URL を端末で
+                            実際に開き、画面が出なければ（200 でない・部品が読めない・中身が空）人物を動かす前に止める
           2. engine.ts      離散イベントループ（1 本の優先度つきキュー）
           3. actor.ts       Actor の 1 手 = observe → LLM → execute → facts/actors を書く → 仮想時間を進める
                             出来事の後は、目標（goals）と終わりの条件を判定する
@@ -109,11 +109,12 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 
 ### Docker の構成（`compose.ts`）
 
-- ネットワークは `internal: true`（Pleiad・Workstation はインターネットに出られない）。`ports:` は 1 つも書かない。制御は `docker exec -i <ws> node /opt/ws/agent.mjs` の標準入出力（ホストに開くポートは 0 個）。
-- 状態は名前付きボリュームだけ: `pleiad-data` / `mailpit-data` / `shared` / `home-<ws>`。`down -v` で全部が初期状態に戻る。
-- `shared-init`（一度だけ走る）が共有フォルダーに初期ファイル（Pleiad 利用ガイド）を置く。Workstation は Pleiad・Mailpit（web_app があればそれも）が healthy になってから起動する。
-- `kind: web_app` は Workstation と同じイメージで `node /opt/control-app/server.js` を動かす小さな Service。アプリの置き場は読み取り専用で mount し、状態が要るときは共有フォルダーなどの名前付きボリュームに書く。Workstation の対象 host（`outside_target` の判定）には Pleiad と web_app が入る。
+- ネットワークはすべて `internal: true`（アプリも Workstation もインターネットに出られない）。`ports:` は 1 つも書かない。制御は `docker exec -i <ws> node /opt/ws/agent.mjs` の標準入出力（ホストに開くポートは 0 個）。
+- アプリ（`kind: app` と `kind: pleiad`）はどちらも同じ形（`AppSpec`）にしてから立てる。画面のコンテナは `world` ネットワークにサービスの id の名前で、ほかのコンテナ（データベースなど）は `<id>-<名前>` でアプリごとの `app-<id>` ネットワークに置く（Workstation からは見えない。中では compose に書いた名前で通じる）。Mailpit は全部のネットワークにいる。Workstation の対象 host（`outside_target` の判定）には、アプリの id が入る。
+- 状態は名前付きボリュームだけ: `<id>-<名前>`（アプリ）/ `mailpit-data` / `shared` / `home-<ws>`。イメージが `VOLUME` を宣言していて書いていない置き場にも名前を付ける（匿名のボリュームは控えと分岐に残らないので）。`down -v` で全部が初期状態に戻る。
+- `shared-init`（一度だけ走る）が共有フォルダーに初期ファイルを置く。Workstation は Mailpit と画面のコンテナの後に起動する。
 - Pleiad は `AGENT_HOST_BACKENDS=fake`（本物の AI を呼ばない）。起動ログのトークン付き URL は、Deploy イベントの「お知らせメール」で Actor に渡る（`{{service.pleiad.url}}`）。
+- 版の入れ替え（`app_version`）は、compose を書き直して、そのアプリのコンテナだけを `up -d --no-deps` で作り直す。ボリュームと名前は変わらないので、データは残り、開いていた画面は次の操作で新しい版に当たる。権限の変更（`permission_change`）は、World のアプリに書いた手（コンテナの中のコマンドか、世界の中からの HTTP）を流す。
 - Workstation = `mcr.microsoft.com/playwright:v1.65.1-noble` + 小さな RPC エージェント。自分の home と共有フォルダー `/mnt/shared`、メール（Mailpit）を持つ。
 
 ### Driver の RPC
@@ -122,7 +123,7 @@ JSON Lines。要求 `{id, op, args}` → 応答 `{id, ok, result | error{code, m
 
 | op | 内容 |
 |---|---|
-| `browser.goto / click / fill / press / snapshot` | 観察は `page.ariaSnapshot({mode:"ai"})` を 450 行 / 9000 文字に刈ったもの。操作は snapshot の ref（`eN`）を指す |
+| `browser.goto / click / fill / select / press / snapshot` | 観察は `page.ariaSnapshot({mode:"ai"})` を 450 行 / 9000 文字に刈ったもの（超える画面は、中身の無い入れ物を省き、それでも超えれば末尾のボタンを残して中ほどを省く）。操作は snapshot の ref（`eN`）を指す。`fill` は日付・時刻・数の欄に人の書き方を欄の形にして入れる |
 | `fs.ls / read / write / copy / move` | home と `/mnt/shared` |
 | `mail.list / read / send` | Mailpit（Actor は自分の宛先だけ見える） |
 | `sys.*` | ホスト専用（Actor は使えない）: メール投入（Scenario のイベント）、メール・ファイルの問い合わせ（StopCondition）、ready 確認 |
@@ -162,7 +163,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 - 観察: 新着メール数、聞こえた `say`、直前の結果（2500 文字まで）、ブラウザー操作の直後だけ画面（snapshot）、自分のメモ。メール・ファイルの本文は読んだ直後の 1 手でしか見えないので、覚えておきたいことは `note` で自分のメモに書く（Phase 1。書いたメモはずっと見える）。
 - 履歴: 直近 12 手の `手 → 結果（考え 80 字）`。
-- 選べる手（`actions.ts`）: `goto click fill press look ls read_file write_file copy_file move_file inbox read_mail send_mail say note wait finish`。
+- 選べる手（`actions.ts`）: `goto click fill select press look ls read_file write_file copy_file move_file inbox read_mail send_mail say note wait finish`。
 - ブラウザーの手の後の snapshot は `snapshots/NNN-<actor>.txt` に残す（spec を書くときの画面の手がかり）。
 - `actor_blocked`（Driver / LLM 側の詰まり。アプリの摩擦ではない）: `llm_error` / `llm_parse` / `invalid_action` / `bad_ref` / `driver_error`（RPC_TIMEOUT / RPC_CLOSED）。6 手続けて詰まったら、その Actor は止める。
 - 摩擦の事実（規則）: `no_visible_change`、`same_screen_dwell`（5/8/12 手）、`repeated_action`（3/5/8 回）、`screenshot`（手ごと）など。
@@ -211,7 +212,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 ## 4. 使い方
 
-前提: Docker（Compose v2）、Node ≥ 22.16（開発は 24）、本物の LLM を使うときは Claude API の鍵か `claude` CLI。Pleiad は World の `repo` / `ref` で指す（読み取りだけ。`git archive` で `.cache/` に展開する）。同梱の世界は、対象アプリの変更で見本が壊れないように `ref` を動くことを確かめたタグに固定する。画面のビルドが要る版は、`docker/pleiad.Dockerfile` の最初の段で作る（開発用の依存は動かすイメージに残さない）。
+前提: Docker（Compose v2）、Node ≥ 22.16（開発は 24）、本物の LLM を使うときは Claude API の鍵か `claude` CLI。Pleiad を使う World は、`repo` / `ref` で Pleiad を指す（読み取りだけ。`git archive` で `.cache/` に展開する）。同梱の世界は、対象アプリの変更で見本が壊れないように `ref` を動くことを確かめたタグに固定する。画面のビルドが要る版は、`docker/pleiad.Dockerfile` の最初の段で作る（開発用の依存は動かすイメージに残さない）。
 
 ```bash
 npm install
@@ -220,7 +221,7 @@ npm test                          # tsc でビルド → dist/ の単体テス�
 # 検証だけ（Docker は使わない）
 node dist/src/cli.js validate --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/validate1
 
-# 起動・初期化の時間だけ測る（Actor は走らせない）
+# 起動・準備・初期化だけ確かめて時間を測る（Actor は走らせない）
 node dist/src/cli.js infra --world worlds/pleiad_team.yaml --out runs/infra-check1
 
 # 台本どおりに端から端まで（LLM を使わない。台本の手が 1 つでも失敗したら終了コード 1）
@@ -313,10 +314,87 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 
 ## 5. 新しい World を足すとき
 
-1. `worlds/<name>.yaml` に Services / Workstations / Actors / Topology を書く。Actor の `role` `goal` `constraints` `initial_knowledge` は、その人が普通に知っていること・守ることだけにする。**起きてほしい摩擦・逃げ道は書かない**。
-2. 小さな対象アプリは `kind: web_app` で足せる（`path` に `server.js` のあるフォルダー、`port`。workstation イメージの node で動かし、アプリの置き場は読み取り専用で mount する）。大きい対象は `kind: pleiad`。コンテナの環境で要るのは Pleiad・Mailpit・共有フォルダー（`load.ts` が欠けたら落とす）。新しい種類のアプリは `src/parts/` に定義を足し、立て方は `src/infra/` に書く。
-3. `scenarios/<name>.yaml` に Events・`goals`（目的を果たしたかを見る名前つきの条件）・StopCondition・`limits` を書く。時刻 `at` か条件 `when`（`message_exists` / `mail_exists` / `new_files`、`all` / `any`。人どうしの確認・報告は、手段を問わない `message_exists` で書く）。メール本文では `{{service.<id>.url}}` で Pleiad / web_app の URL を渡せる。
-4. `worldsim validate` で検証（宛先が World の誰のアドレスでもなければ落ちる）。
+Docker で動く Web アプリは、コードを足さずに YAML だけで載せられる。見本は `worlds/redmine_office.yaml`（公開の compose を取り込む）と `worlds/control_office.yaml`（手元の Dockerfile からビルドする）。
+
+### 1. アプリを載せる（`worlds/<name>.yaml` の `services`）
+
+コンテナの環境の World には、アプリ（`kind: app` か `pleiad`）と、メール（`mailpit`）と、共有フォルダー（`shared_folder`）が要る。
+
+```yaml
+name: my_office
+infrastructure:
+  services:
+    tracker:                              # この id が世界の中のホスト名。画面は http://tracker:3000/
+      kind: app
+      description: 社内の困りごと窓口（ブラウザーで使う課題管理）   # 評価役に渡す説明の 1 行
+      compose: ../my-app/compose.yaml     # 手元にある compose のファイル。無ければ containers に直接書く
+      web:
+        container: redmine                # 画面を出すコンテナ（1 つしかなければ省ける）
+        port: 3000                        # コンテナの中で待っているポート
+        path: /                           # 人が最初に開くパス。端末で開くと画面が出ること（出なければ人物を動かす前に止まる）
+        ready: /login                     # 400 未満が返れば立ち上がった（省くと path）
+        ready_timeout: 300
+    mailpit: {kind: mailpit}
+    shared: {kind: shared_folder, files: []}
+```
+
+compose が無いときは、同じ書き方を `containers` に書く（`dir` は相対パスの基準で、省くと World のフォルダー）。公開のイメージは `image`、手元の Dockerfile は `build`（`context`・`dockerfile`・`args`・`target`・`ref`。`ref` を書くと、作業中のファイルではなく git のその版から作る）。
+
+```yaml
+      dir: ../my-app
+      containers:
+        web: {build: ., environment: {PORT: "8080"}, depends_on: {db: {condition: service_healthy}}}
+        db:  {image: postgres:17-alpine, environment: {POSTGRES_PASSWORD: example}, volumes: [dbdata:/var/lib/postgresql/data]}
+```
+
+**compose の取り込み**
+
+- 使う項目: `image`・`build`・`command`・`entrypoint`・`environment`・`env_file`・`volumes`・`tmpfs`・`healthcheck`・`depends_on`・`user`・`working_dir`・`shm_size`・`init`・`restart`・`mem_limit`。`ports`・`networks`・`container_name` などは使わないだけ。`profiles` の付いた service は立てない。
+- `${VAR}` は、`vars` と compose の隣の `.env` だけから入れる（ホストの環境変数は使わない。鍵が世界の中に入らないように）。
+- 断る指定（始める前に誤りになる）: `privileged`・`cap_add`・`devices`・`network_mode`・`extra_hosts`・`pid`・`security_opt` などの隔離を緩めるもの、Docker のソケット、ホストのフォルダーへの書き込み（`:ro` でアプリのフォルダーの中を読むのはよい）、`driver_opts` などを持つボリューム、アプリのフォルダーの外の `build.context`。
+
+**世界に合わせて直す所**は、`containers` に書くと取り込んだものに重なる（`environment` はキーごと、`volumes` は置き場ごと。`null` はそのコンテナを立てない）。よく直すのは次の 3 つ。
+
+- アプリが持つ「自分の URL」の設定を `http://<サービスの id>:<ポート>/` にする。
+- メールの送り先を、ホスト `mailpit`（サービスの id）・ポート 1025 の SMTP にする（認証は何でも通る）。宛先の人物に届くと、その人が起きる。
+- インターネットの外の物（外部の認証・地図・更新の確認など）に頼る機能は切る。世界の中からは届かない。
+
+世界の中だけで使う設定ファイルは、読み取り専用で mount して、起動の前に写すと足せる（見本の `entrypoint`）。
+
+### 2. 始めの状態・版・権限
+
+```yaml
+      setup:                              # 立ち上がった後に 1 回だけ流す（分岐では流さない。中身は控えに入る）
+        - {exec: [bin/rails, runner, /worldsim/seed.rb], user: redmine}
+        - {http: {method: POST, path: /api/setup, json: {admin: admin}, expect: [200, 201]}}
+      permissions:                        # permission_change で与える・外す
+        edit-issues:
+          grant:  [{exec: [bin/rails, runner, /worldsim/role.rb, add,    "{{actor.mail}}"]}]
+          revoke: [{exec: [bin/rails, runner, /worldsim/role.rb, remove, "{{actor.mail}}"]}]
+      versions:                           # app_version で入れ替える版。始めの版（initial）に重ねる
+        "7.0":
+          containers: {redmine: {image: "redmine:7.0"}}
+          setup: []                       # 入れ替えた後に流す（データの移行など）
+```
+
+`setup` には、利用者のアカウント・最初のデータ・「自分の URL」など、管理者が前もって済ませておくことを書く。`exec` は画面のコンテナで動く（`in` で別のコンテナ）。`http` は世界の中の Workstation からアプリへ呼ぶ。権限の手では `{{actor.id}}`・`{{actor.name}}`・`{{actor.mail}}` が使える。
+
+`kind: pleiad` は、`repo` / `ref` の版からビルドする。`versions` は `{名前: {ref?, env?}}`。
+
+### 3. 人と出来事
+
+1. `workstations`（`mail`）と `actors` と `topology` を書く。Actor の `role` `goal` `constraints` `initial_knowledge` は、その人が普通に知っていること・守ることだけにする（ログインの ID とパスワードは `initial_knowledge` か、Scenario のメールで渡す）。**起きてほしい摩擦・逃げ道は書かない**。
+2. `scenarios/<name>.yaml` に Events・`goals`（目的を果たしたかを見る名前つきの条件）・StopCondition・`limits` を書く。時刻 `at` か条件 `when`（`message_exists` / `mail_exists` / `new_files`、`all` / `any`。人どうしの確認・報告は、手段を問わない `message_exists` で書く）。メール本文では `{{service.<id>.url}}` でアプリの URL を渡せる。途中の変化は `app_version`（`service`・`ref`）と `permission_change`（`actor`・`grant`・`revoke`）。
+
+### 4. 確かめる
+
+```bash
+node dist/src/cli.js validate --world worlds/my_office.yaml --scenario scenarios/my_task.yaml --out runs/check   # Docker は使わない
+node dist/src/cli.js infra --world worlds/my_office.yaml --out runs/check-infra                                # 立てて準備まで流し、外に出られないことを見る
+node dist/src/cli.js run --world worlds/my_office.yaml --scenario scenarios/my_task.yaml --out runs/first --model haiku --max-run-cost-usd 1
+```
+
+YAML で書けない形のアプリ（起動ログのトークンが URL に要る Pleiad のようなもの）は、`src/parts/` に種類を足して `AppSpec` にする。
 
 ## 6. Phase 2b: Checkpoint と分岐、デスクトップの GUI
 
@@ -329,7 +407,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
   1. engine.snapshot()        仮想時計・Actor ごとの next_at と待ち・未発火のイベント・同時刻に動く順（actor_order）
   2. docker pause             全コンテナを止める（frozen_ms はこの間の時間）
   3. tar.gz                   名前付きボリュームごと（helper コンテナ、:ro）。sha256 を manifest に書く
-  4. 読み取り専用の観測       共有フォルダーのファイル sha256、Mailpit・Pleiad の SQLite の表ごとの行ダイジェスト、Pleiad の JSON
+  4. 読み取り専用の観測       ボリュームごとのファイルの数と中身のまとめの sha256、共有フォルダーのファイル sha256、メールの件数
   5. docker unpause
   6. state.json               Actor の記憶（履歴・読んだメール・メモ・待ち・読んだものの控え・受動 Actor の対応中・欠勤の控え）、ブラウザー（storageState と開いていた URL）、親の通算
   → <out>/checkpoints/<id>/   manifest.json・state.json・secret.json・resolved_world.json・scenario.json・volumes/*.tar.gz
@@ -337,7 +415,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 戻す（run.ts / infra.ts、--from のとき）
   1. compose create           ボリュームを作る（コンテナは起動しない）
   2. tar.gz を展開            sha256 を検証。起動の前に読み取り専用で観測し直し、manifest の observed と突き合わせる
-  3. up --wait                トークンは secret.json の値（AGENT_HOST_TOKEN で固定）。メールの URL・Cookie がそのまま有効
+  3. up --wait                取った時のアプリの版で立てる。トークンは secret.json の値で固定（メールの URL・Cookie がそのまま有効）。準備（setup）は流さない
   4. 起動後の突き合わせ       メール件数（API）・Workstation から見た共有フォルダー・Actor のダイジェスト・仮想時計・次に動ける時刻
   5. ブラウザー               各 Workstation で storageState を戻し、開いていた URL を開き直す
   6. Engine                   addActor(…, restore) で Actor の状態を戻し、planBranchEvents の Event だけを積む
@@ -348,7 +426,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 - 戻す: `worldsim run --from <run>/<trial>/checkpoints/<id> [--scenario <別の Scenario>] --out runs/<id> [--runs N]`
 - 分岐の Run の記録は `run_meta.branch`（親の Run・Checkpoint の id・分岐の時刻・足した Event・流さなかった Event）。形は [`artifact-schema.md` §8](artifact-schema.md)
 - 2 つの分岐を `compare` するには `--runs N`（`trial-NN/` の並び）で流し、`analyze` してから比べる（`compare` は Run のフォルダー（`analysis.json`）だけを受ける）
-- `checkpoints/` には、Pleiad のトークンと、メール本文（トークン付きの URL を含む）が入っている。**共有・commit しない**
+- `checkpoints/` には、アプリのトークン、アプリのデータ、メール本文（トークン付きの URL を含む）が入っている。**共有・commit しない**
 
 ### 6.2 デスクトップ付き Workstation（`kind: desktop`）
 
