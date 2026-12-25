@@ -36,6 +36,9 @@ export interface CondEnv {
 
 const lc = (s: string) => s.toLowerCase();
 
+/** 欠勤の自動返信の件名の頭。自動返信は人が中身を伝えたものではないので、件名の条件に「自動返信」と書いたときだけ数える。 */
+export const AUTO_REPLY_SUBJECT = "自動返信: ";
+
 /** ファイルの名前（拡張子つき・なし）。短すぎる名前は偶然の一致が多いので使わない。 */
 export function fileNameKeys(p: string): string[] {
   const base = p.split(/[\\/]/).pop() ?? p;
@@ -57,6 +60,7 @@ export function mailCondAsMessage(c: MailPattern & { after?: MailPattern }): Mes
 /** 伝達 1 つがパターンに合うか（after は見ない）。 */
 export function messageMatches(m: MessageRec, p: MessagePattern, files: FileRec[]): boolean {
   if (p.via !== undefined && m.via !== p.via) return false;
+  if (m.subject?.startsWith(AUTO_REPLY_SUBJECT) && !p.subject?.includes("自動返信")) return false;
   if (p.from !== undefined && lc(m.from) !== lc(p.from)) return false;
   if (p.to !== undefined && ![...m.to, ...(m.cc ?? [])].some((x) => lc(x) === lc(p.to!))) return false;
   if (p.subject !== undefined && (m.subject === undefined || !lc(m.subject).includes(lc(p.subject)))) return false;

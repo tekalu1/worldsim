@@ -3,9 +3,10 @@
 import { ActorRuntime, type RunContext } from "./actor.ts";
 import { RECORD_VERSION, writeAnalysis, type Metrics, type RunMeta } from "./analyze.ts";
 import type { CostBudget } from "./budget.ts";
+import { CORE_CHANGE_KINDS, endAbsence, holdMails, startAbsence, type AbsenceIo } from "./changes.ts";
 import { conditionDirs, evalCondition, mailOrderFromFacts, needsMailBodies, needsSays, saysFromFacts, type CondEnv, type FactLike, type FileRec, type MessageRec } from "./conditions.ts";
 import { Engine, type EngineEvent } from "./engine.ts";
-import { SHARED_DIR, type Environment, type ResumeState, type RunHandle } from "./environment.ts";
+import { SHARED_DIR, type Environment, type OutgoingMail, type ResumeState, type RunHandle, type WorkstationResponse } from "./environment.ts";
 import type { LlmProvider } from "./llm.ts";
 import { RunLog, type ActorStepRecord, type FactBase } from "./records.ts";
 import { parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
@@ -45,7 +46,9 @@ export function renderTemplate(text: string, urls: Record<string, string>): stri
 
 /** 実行環境が起こせない出来事（Scenario を始める前に調べる）。 */
 export function unsupportedEvents(scenario: Scenario, env: Pick<Environment, "eventKinds">): { id: string; kind: string }[] {
-  return scenario.events.filter((e) => e.action.kind !== "mail" && e.action.kind !== "file" && !env.eventKinds.has(e.action.kind)).map((e) => ({ id: e.id, kind: e.action.kind }));
+  return scenario.events
+    .filter((e) => e.action.kind !== "mail" && e.action.kind !== "file" && !CORE_CHANGE_KINDS.has(e.action.kind) && !env.eventKinds.has(e.action.kind))
+    .map((e) => ({ id: e.id, kind: e.action.kind }));
 }
 
 export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
@@ -144,13 +147,10 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       return null;
     },
     afterTurn: async (now) => {
+      await holdMails(absenceIo, now);
       if (!dirty) return;
       dirty = false;
-      const fire: EngineEvent[] = [];
-      for (const e of pending.splice(0)) {
-        if (await evalCond(e.when!)) fire.push(makeEvent(e, now));
-        else pending.push(e);
-      }
+      const fire = await firePending(now);
       await checkGoals(now);
       if (scenario.stop.when && (await evalCond(scenario.stop.when))) {
         log.fact(now, "stop_condition_met", {});
@@ -158,10 +158,29 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       }
       return { fire };
     },
+    // 条件で起きる出来事は、誰の手も無くても起こす（全員が欠勤していても、届いたメールを条件にした出来事は起きる）
+    afterEvent: async (now) => {
+      await holdMails(absenceIo, now);
+      return { fire: await firePending(now) };
+    },
     // 仮想時計を進める前に、世界の側の返事が終わるのを待つ（LLM の待ちは仮想時間に入れない）
     beforeAdvance: async () => (await env.settle?.()) ?? false,
     atRest: async (now, next) => (await env.atRest?.(run, now, next)) ?? null,
   });
+
+  /** 条件を満たした、条件で起きる出来事を取り出す。 */
+  async function firePending(now: number): Promise<EngineEvent[]> {
+    const fire: EngineEvent[] = [];
+    for (const e of pending.splice(0)) {
+      if (await evalCond(e.when!)) fire.push(makeEvent(e, now));
+      else pending.push(e);
+    }
+    return fire;
+  }
+
+  // ---- 席と声 ----
+  const locationOf = (actorId: string) => world.infrastructure.workstations[world.actors.find((x) => x.id === actorId)!.workstation].location;
+  const isAway = (actorId: string) => Boolean(runtimes.find((r) => r.id === actorId)?.awayAt(engine.now));
 
   const ctx: RunContext = {
     log,
@@ -172,14 +191,11 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     heard: new Map(Object.entries(resume?.heard ?? {})),
     wake: (id) => engine.wake(id),
     listenersOf: (id) => {
-      const locOf = (actorId: string) => {
-        const a = world.actors.find((x) => x.id === actorId)!;
-        return world.infrastructure.workstations[a.workstation].location;
-      };
-      const here = locOf(id);
+      const here = locationOf(id);
       const voice = (to: string) => world.topology.access.some((acc) => (acc.from === here && acc.to === to) || (acc.to === here && acc.from === to));
-      return world.actors.filter((a) => a.id !== id && (locOf(a.id) === here || voice(locOf(a.id)))).map((a) => ({ id: a.id, name: a.name }));
+      return world.actors.filter((a) => a.id !== id && (locationOf(a.id) === here || voice(locationOf(a.id)))).map((a) => ({ id: a.id, name: a.name, ...(isAway(a.id) ? { away: true } : {}) }));
     },
+    emptySeats: (id) => world.actors.filter((a) => a.id !== id && locationOf(a.id) === locationOf(id) && isAway(a.id)).map((a) => a.name),
     actorByAddress: (addr) => world.actors.find((a) => world.infrastructure.workstations[a.workstation].mail === addr)?.id,
     markDirty: () => {
       dirty = true;
@@ -213,33 +229,85 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
 
   // ---- Scenario の出来事 ----
   let urls: Record<string, string> = {};
+
+  /** 届けたメールを事実に残し、宛先の人を起こす。 */
+  const delivered = (now: number, by: string, mail: OutgoingMail, result: { id?: string }) => {
+    log.fact(now, "mail_sent", { by, from: mail.from, to: mail.to, subject: mail.subject, mail_id: result.id });
+    for (const t of mail.to) {
+      const id = ctx.actorByAddress(t);
+      if (id) engine.wake(id, now);
+    }
+    dirty = true;
+  };
+  const writeFile = (workstation: string, path: string, content: string) => env.workstation(workstation).call("fs.write", { path, content });
+  const wrote = (now: number, by: string, r: WorkstationResponse) => {
+    if (r.ok) log.fact(now, r.result.created ? "file_created" : "file_modified", { by, path: r.result.path, bytes: r.result.bytes });
+  };
+  const absenceIo: AbsenceIo = {
+    env,
+    engine: { suspend: (id) => engine.suspend(id), resume: (id, at) => engine.resume(id, at) },
+    log,
+    actors: runtimes,
+    person: (id) => ({ name: world.actors.find((a) => a.id === id)!.name, address: actorAddr(id)! }),
+    hasHeard: (id) => Boolean(ctx.heard.get(id)?.length),
+    delivered,
+  };
+
   const makeEvent = (e: ScenarioEvent, at: number): EngineEvent => ({
     id: e.id,
     at,
     fire: async (now) => {
       const act = e.action as any;
-      if (act.kind === "mail") {
-        const body = renderTemplate(act.body, urls);
-        const r = await env.deliverMail({ from: act.from, from_name: act.from_name, to: act.to, subject: act.subject, body });
-        log.fact(now, "event_fired", { event_id: e.id, event_type: e.type, kind: "mail", ok: r.ok, error: r.error });
-        log.fact(now, "mail_sent", { by: `event:${e.id}`, from: act.from, to: act.to, subject: act.subject, mail_id: r.id });
-        for (const t of act.to) {
-          const id = ctx.actorByAddress(t);
-          if (id) engine.wake(id, now);
-        }
-      } else if (act.kind === "file") {
-        const r = await env.workstation(act.workstation).call("fs.write", { path: act.path, content: act.content });
-        log.fact(now, "event_fired", { event_id: e.id, event_type: e.type, kind: "file", ok: r.ok, error: r.error?.message });
-        if (r.ok) log.fact(now, r.result.created ? "file_created" : "file_modified", { by: `event:${e.id}`, path: r.result.path, bytes: r.result.bytes });
-      } else {
-        const { ok, error, ...detail } = await env.fire(e, run);
+      const by = `event:${e.id}`;
+      const fired = (result: { ok: boolean; error?: string } & Record<string, unknown>) => {
+        const { ok, error, ...detail } = result;
         log.fact(now, "event_fired", { event_id: e.id, event_type: e.type, kind: act.kind, ok, ...detail, error });
+      };
+      const mail = (from: string, from_name: string | undefined, to: string[], subject: string, body: string): OutgoingMail => ({ from, from_name, to, subject, body: renderTemplate(body, urls) });
+
+      if (act.kind === "mail") {
+        const m = mail(act.from, act.from_name, act.to, act.subject, act.body);
+        const r = await env.deliverMail(m);
+        fired({ ok: r.ok, error: r.error });
+        delivered(now, by, m, r);
+      } else if (act.kind === "file") {
+        const r = await writeFile(act.workstation, act.path, act.content);
+        fired({ ok: r.ok, error: r.error?.message });
+        wrote(now, by, r);
+      } else if (act.kind === "request_burst") {
+        const sent: [OutgoingMail, { ok: boolean; id?: string; error?: string }][] = [];
+        for (const q of act.requests) {
+          const m = mail(act.from, act.from_name, act.to, q.subject, q.body);
+          sent.push([m, await env.deliverMail(m)]);
+        }
+        fired({ ok: sent.every(([, r]) => r.ok), requests: sent.length, error: sent.find(([, r]) => !r.ok)?.[1].error });
+        for (const [m, r] of sent) delivered(now, by, m, r);
+      } else if (act.kind === "rule_change") {
+        // 手順書を差し替えてから知らせる（知らせを読んだ人が開くのは、新しい中身）
+        const written: WorkstationResponse[] = [];
+        for (const f of act.files) written.push(await writeFile(f.workstation, f.path, f.content));
+        const n = act.notice;
+        const m = n ? mail(n.from, n.from_name, n.to, n.subject, n.body) : null;
+        const r = m ? await env.deliverMail(m) : null;
+        fired({ ok: written.every((w) => w.ok) && (r?.ok ?? true), error: written.find((w) => !w.ok)?.error?.message ?? r?.error });
+        for (const w of written) wrote(now, by, w);
+        if (m && r) delivered(now, by, m, r);
+      } else if (act.kind === "absence" || act.kind === "return") {
+        const r = act.kind === "absence" ? await startAbsence(absenceIo, e.id, act, now) : await endAbsence(absenceIo, e.id, act, now);
+        fired({ ...r, actor: act.actor });
+      } else {
+        fired(await env.fire(e, run));
       }
       firedEvents.push(e.id);
       env.onFired?.(e.id);
       dirty = true;
     },
   });
+  /** 同じ時刻なら、欠勤と復帰を先に起こす（その時刻に届く依頼は、いない人には届いて待ち、戻った人はそのまま受け取る）。 */
+  const seatsFirst = (events: ScenarioEvent[]) => {
+    const rank = (e: ScenarioEvent) => (e.action.kind === "absence" || e.action.kind === "return" ? 0 : 1);
+    return [...events].sort((a, b) => rank(a) - rank(b));
+  };
 
   try {
     log.fact(startMs, "run_started", { run_id: runId, trial: o.trial ?? null, world: world.name, scenario: scenario.name, llm: llm.name, limits, ...env.facts?.() });
@@ -250,10 +318,10 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
 
     if (resume) {
       // 分岐: 親で起きた出来事と、分岐の時刻より前の出来事は流さない。残りを Scenario のとおりに
-      for (const e of resume.timedEvents) engine.addEvent(makeEvent(e, parseClock(e.at!)));
-      pending.push(...resume.pendingEvents);
+      for (const e of seatsFirst(resume.timedEvents)) engine.addEvent(makeEvent(e, parseClock(e.at!)));
+      pending.push(...seatsFirst(resume.pendingEvents));
     } else {
-      for (const e of scenario.events) {
+      for (const e of seatsFirst(scenario.events)) {
         if (e.at !== undefined) engine.addEvent(makeEvent(e, parseClock(e.at)));
         else pending.push(e);
       }
@@ -274,6 +342,11 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
         rt.importState(saved);
         const e = resume!.engineActors[a.id];
         engine.addActor(rt, e?.next_at ?? startMs, e ? { idle: e.idle, interruptible: e.interruptible } : undefined);
+        if (rt.absence) {
+          // 分岐の時点で欠勤していた人は、戻るまで止めておく。この記録だけで動けなかった時間が分かるように、事実も残す
+          engine.suspend(rt.id);
+          log.fact(startMs, "actor_absent", { actor: rt.id, carried_over: true, ...(rt.absence.since > startMs ? { finishing_ms: rt.absence.since - startMs } : {}) });
+        }
       } else engine.addActor(rt, startMs);
     }
     await env.afterSetup?.(run);
@@ -282,6 +355,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     stopReason = res.reason;
     engineEnd = res.now;
     if (res.reason.startsWith("limit:")) log.fact(res.now, "limit_exceeded", { limit: res.reason.slice(6), llm_calls: counters.llmCalls, cost_usd: counters.costUsd });
+    await holdMails(absenceIo, res.now);
     await checkGoals(res.now);
     env.finishing?.(run, res.now);
     log.fact(res.now, "run_finished", { reason: res.reason });

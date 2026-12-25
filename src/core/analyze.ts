@@ -126,9 +126,35 @@ export function countRetries(steps: ActorStepRecord[]): number {
   return n;
 }
 
+/**
+ * 欠勤で動けなかった時間（仮想の分）と、その間に届いて待たされたメールの数。人ごと。
+ * 手の途中で欠勤になったら、その手が終わってから数える。復帰しなければ、Run の終わりまで。
+ */
+export function absenceTime(facts: FactBase[], endMs: number): Record<string, { unable_min: number; held_mails: number }> {
+  const out: Record<string, { ms: number; held: number }> = {};
+  const since = new Map<string, number>();
+  const of = (actor: string) => (out[actor] ??= { ms: 0, held: 0 });
+  const close = (actor: string, at: number) => {
+    const from = since.get(actor);
+    if (from !== undefined) of(actor).ms += Math.max(0, at - from);
+    since.delete(actor);
+  };
+  for (const f of facts) {
+    if (f.type === "actor_absent") {
+      of(String(f.actor));
+      since.set(String(f.actor), f.t + Number(f.finishing_ms ?? 0));
+    } else if (f.type === "actor_returned") close(String(f.actor), f.t);
+    else if (f.type === "mail_held") of(String(f.actor)).held++;
+  }
+  for (const actor of [...since.keys()]) close(actor, endMs);
+  return Object.fromEntries(Object.entries(out).map(([actor, v]) => [actor, { unable_min: round(v.ms / 60_000, 1), held_mails: v.held }]));
+}
+
 export interface Metrics {
   run_id: string;
   trial: number | null;
+  /** 欠勤した人ごとの、動けなかった時間。欠勤が無ければ空。 */
+  absence: Record<string, { unable_min: number; held_mails: number }>;
   /** 終わりの条件（stop.when）を満たして終わったか、と、そこまでの仮想の分。 */
   outcome: { completed: boolean; completion_min: number | null };
   /** Compare で使う率。分母はブラウザーの操作の数。 */
@@ -266,6 +292,7 @@ export function computeMetrics(facts: FactBase[], steps: ActorStepRecord[], meta
       retries: countRetries(steps),
     },
     memory: { notes: of("note_written").length, rereads: rr.total, reread_ratio: rr.ratio, alternation_loops: alt.loops, alternation_reads: alt.reads },
+    absence: absenceTime(facts, meta.virtual_end_ms),
     ai_stand_in: meta.ai_stand_in ?? null,
     world: meta.world,
     scenario: meta.scenario,
@@ -389,6 +416,8 @@ export function renderDigest(facts: FactBase[], steps: ActorStepRecord[], metric
   L.push(`- 対象アプリの版: ${metrics.app_commit?.slice(0, 12) ?? "?"} / 手数: ${metrics.steps.total} / LLM 呼び出し: ${metrics.llm.calls} / コスト: $${metrics.llm.cost_usd}`);
   L.push(`- ブラウザー操作の成功率: ${metrics.browser_ops.success_rate === null ? "-" : `${Math.round(metrics.browser_ops.success_rate * 100)}%`}（${metrics.browser_ops.ok}/${metrics.browser_ops.total}）/ agent_blocked: ${metrics.actor_blocked.count}（${Object.entries(metrics.actor_blocked.by_reason).map(([k, v]) => `${k} ${v}`).join(", ") || "なし"}）`);
   if (metrics.goals.length) L.push(`- 目標: ${metrics.goals.map((g) => `${g.name} ${g.reached ? `○（${g.at_min} 分）` : "×"}`).join(" / ")}`);
+  const away = Object.entries(metrics.absence);
+  if (away.length) L.push(`- 欠勤で動けなかった時間: ${away.map(([actor, v]) => `${actor} ${v.unable_min} 分（待たせたメール ${v.held_mails} 通）`).join(" / ")}`);
   if (metrics.desktop_ops.total) {
     const d = metrics.desktop_ops;
     L.push(`- デスクトップ（GUI）操作の成功率: ${Math.round((d.success_rate ?? 0) * 100)}%（${d.ok}/${d.total}）/ ${Object.entries(d.by_action).map(([k, v]) => `${k} ${v.ok}/${v.total}`).join(", ")}`);

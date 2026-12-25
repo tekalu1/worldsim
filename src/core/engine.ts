@@ -82,6 +82,8 @@ export type StopReason = "stop_time" | "stop_condition" | "quiescent" | "checkpo
 export interface EngineHooks {
   /** Actor の 1 手のあと（仮想時刻 now）。条件で起きるイベントの発火と停止判定に使う。 */
   afterTurn?(now: number, actorId: string): Promise<{ fire?: EngineEvent[]; stop?: StopReason | null } | void>;
+  /** 出来事を 1 つ起こしたあと。条件で起きるイベントは、誰の手も無くても（全員が欠勤していても）ここで発火できる。 */
+  afterEvent?(now: number): Promise<{ fire?: EngineEvent[] } | void>;
   /** 各反復の頭で呼ぶ。limit 超過など、外から止める理由。 */
   shouldStop?(now: number): StopReason | null;
   /**
@@ -129,6 +131,7 @@ export class Engine {
   private versions = new Map<string, number>();
   private state = new Map<string, { interruptible: boolean; idle: boolean; busy: boolean }>();
   private scheduled = new Map<string, number>();
+  private suspended = new Set<string>();
 
   constructor(
     start: number,
@@ -186,10 +189,32 @@ export class Engine {
     this.heap.push({ at: this.now, order: 0, seq: this.seq++, kind: "event", id: e.id, version: 0 });
   }
 
-  /** 起こす。idle の Actor と、待ち（interruptible）の Actor にだけ効く。手の途中の Actor は邪魔しない。 */
+  /**
+   * Actor を止める（欠勤）。resume するまで、予定を持たず、起こされても動かない。
+   * until はいま手の途中（待ちではない）ならその手が終わる時刻、そうでなければ now。idle は止める前から何もすることが無かったか。
+   */
+  suspend(actorId: string): { until: number; idle: boolean } {
+    const st = this.state.get(actorId)!;
+    const cur = this.scheduled.get(actorId);
+    const idle = st.idle;
+    const until = !idle && !st.interruptible && cur !== undefined ? Math.max(cur, this.now) : this.now;
+    this.suspended.add(actorId);
+    this.versions.set(actorId, (this.versions.get(actorId) ?? 0) + 1); // 積んである予定を古いものにする
+    st.idle = true;
+    st.interruptible = false;
+    return { until, idle };
+  }
+
+  /** 止めた Actor を戻す。at を渡せばその時刻に動く。省けば、起こされるまで動かない。 */
+  resume(actorId: string, at?: number): void {
+    this.suspended.delete(actorId);
+    if (at !== undefined) this.enqueueActor(actorId, Math.max(at, this.now));
+  }
+
+  /** 起こす。idle の Actor と、待ち（interruptible）の Actor にだけ効く。手の途中の Actor と、止めた Actor は邪魔しない。 */
   wake(actorId: string, at = this.now, opts: { onlyWaiting?: boolean } = {}): boolean {
     const st = this.state.get(actorId);
-    if (!st || st.busy) return false;
+    if (!st || st.busy || this.suspended.has(actorId)) return false;
     if (opts.onlyWaiting ? st.interruptible : st.idle || st.interruptible) {
       const t = Math.max(at, this.now);
       // 待ちの予定より遅く起こすことはしない（起こす時刻が予定より後なら、そのままにする）
@@ -244,6 +269,8 @@ export class Engine {
 
       if (top.kind === "event") {
         await this.events.get(top.id)!.fire(this.now);
+        const next = await this.hooks.afterEvent?.(this.now);
+        if (next?.fire) for (const e of next.fire) this.scheduleNow(e);
         continue;
       }
 
