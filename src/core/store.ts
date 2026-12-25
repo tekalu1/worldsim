@@ -63,7 +63,8 @@ export class MemoryStore implements RecordStore {
 export function subStore(store: RecordStore, dir: string): RecordStore {
   const at = (name: string) => (name === "" || name === "." ? dir : `${dir}/${name}`);
   return {
-    label: `${store.label}/${dir}`,
+    // 呼び名は、元の置き場の区切りにそろえる（ディスクの置き場ならパスになる）
+    label: `${store.label}${store.label.includes("\\") ? "\\" : "/"}${dir}`,
     readText: (name) => store.readText(at(name)),
     readBytes: (name) => store.readBytes(at(name)),
     write: (name, data) => store.write(at(name), data),

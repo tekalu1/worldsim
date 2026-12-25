@@ -4,7 +4,6 @@ import {
   judgeTrial as judgeStore,
   recheckRunVisually as recheckStores,
   refreshCauseKeys as refreshStores,
-  trialStores,
   type JudgeOptions as CoreJudgeOptions,
   type RunJudgement,
   type TrialJudgement,
@@ -42,8 +41,4 @@ export function refreshCauseKeys(j: RunJudgement): void {
 
 export function recheckRunVisually(j: RunJudgement, llm: LlmProvider, opts: { visualShots?: number; outDir?: string } = {}) {
   return recheckStores(j, llm, { storeOf: fsStore, parts: defaultParts(), visualShots: opts.visualShots, ...(opts.outDir ? { outStore: fsStore(opts.outDir) } : {}) });
-}
-
-export function trialDirs(runDir: string): string[] {
-  return trialStores(fsStore(runDir)).map((s) => s.label.replace(/\//g, process.platform === "win32" ? "\\" : "/"));
 }
