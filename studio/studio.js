@@ -656,6 +656,7 @@ async function waitJob(id) {
 }
 
 const METRIC = {
+  retries_total: { label: 'やり直し（合計）', unit: '回', fmt: String, d: (d) => d },
   completion_rate: { label: '完了率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
   completion_min_median: { label: '完了時間（中央値）', unit: '分', fmt: (v) => (v == null ? '—' : String(Math.round(v * 10) / 10)), d: (d) => Math.round(d * 10) / 10 },
   app_error_rate: { label: 'エラー率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
@@ -696,7 +697,13 @@ function renderCompare() {
   const methodLabel = cm.match && cm.match.method === 'cause+llm' ? '原因（規則＋LLM）' : cm.match && cm.match.method === 'cause' ? '原因（規則）' : cm.match && cm.match.method === 'title' ? '題の一致' : 'LLM';
   $('cmpMeta').textContent = c.id + ' · 突き合わせ: ' + methodLabel;
   const decision = cm.decision ? '<div class="sec">' + cm.decision.lines.map((l, i) => '<div class="note-line">' + (i ? '' : si(cm.decision.result === 'yes' ? 'i-ok' : cm.decision.result === 'no' ? 'i-err' : 'i-warn', cm.decision.result === 'yes' ? 'c-ok' : cm.decision.result === 'no' ? 'c-over' : 'c-keep')) + esc(l) + '</div>').join('') + '</div>' : '';
-  const kp = ['completion_rate', 'completion_min_median', 'app_error_rate', 'outside_target_rate'].map((name) => {
+  const more = (n) => n === undefined ? '' : n === null ? '（各100回でも判断は難しい）' : '（目安はあと各' + n + '回）';
+  const goalCount = (g) => g.n ? g.k + '/' + g.n + '（' + pct(g.k / g.n) + '%）' : '記録なし';
+  const goals = (cm.goals || []).map((g) => {
+    const verdict = g.verdict === 'better' ? '改善' : g.verdict === 'worse' ? '悪化' : '差があるとは言えない';
+    return '<div class="note-line">' + esc(g.name + '　' + goalCount(g.a) + ' → ' + goalCount(g.b) + '　' + verdict + more(g.more_runs)) + '</div>';
+  }).join('');
+  const kp = Object.keys(METRIC).map((name) => {
     const m = (cm.metrics || []).find((x) => x.name === name);
     if (!m) return '';
     const def = METRIC[name];
@@ -710,7 +717,7 @@ function renderCompare() {
   const rows = cmpRows();
   const busy = state.job && state.job.status === 'running';
   // 直った・新しく起きたの判定は、全部の試行の見直し（LLM）をしてから出す
-  const recheck = cm.recheck || !rows.length ? '' : '<div class="sec"><div class="row"><button type="button" class="btn" data-act="recheck"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>課題を見直して判定する（LLM の費用がかかる）</button></div></div>';
+  const recheck = (cm.recheck && !cm.recheck.unknown) || !rows.length ? '' : '<div class="sec"><div class="row"><button type="button" class="btn" data-act="recheck"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>課題を見直して判定する（AI の費用がかかる）</button></div></div>';
   const counts = { all: rows.length };
   rows.forEach((r) => { counts[r.st] = (counts[r.st] || 0) + 1; });
   if (state.chip !== 'all' && !counts[state.chip]) state.chip = 'all';
@@ -719,13 +726,13 @@ function renderCompare() {
   const sel = state.sel.compare && state.sel.compare.kind === 'friction' ? state.sel.compare.i : null;
   const list = rows.filter((r) => state.chip === 'all' || r.st === state.chip).map((r) => {
     const f = r.f;
-    const rr = sideTxt(f, 'a') + ' → ' + sideTxt(f, 'b');
+    const rr = sideTxt(f, 'a') + ' → ' + sideTxt(f, 'b') + more(f.more_runs);
     const ch = f.rate_change == null ? '' : ' ' + sgn(Math.round(f.rate_change * 100)) + 'pt';
     const tip = STATUS[r.st].label + (f.a ? ' · A: ' + f.a.title : '') + (f.b ? ' · B: ' + f.b.title : '');
     return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-selected="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc(rowCause(f)) + '</span>' +
       '<span class="rr">' + rr + '<span class="rc">' + esc(ch) + '</span></span><button type="button" class="ib" data-jump-fr="' + r.i + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>';
   }).join('');
-  body.innerHTML = decision + recheck + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">Friction</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">' + si('i-ok', 'c-ok') + '摩擦の差は無い</div>') + '</div>';
+  body.innerHTML = decision + recheck + goals + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">Friction</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">課題は挙がりませんでした</div>') + '</div>';
 }
 
 /* ================= 根拠（Analyze / Compare の引き出し） ================= */

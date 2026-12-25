@@ -283,6 +283,8 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 3. **判定する**（`verdict.ts`）: 割合は Fisher の正確な検定、数は順位の和の並べ替え検定。たくさんまとめて比べる分は、割合の行で 0.08、数の行で 0.02 を上限に補正する（Gilbert 2005 の離散の検定向けの方法。どう偏っても言えない行は数に入れない）。差があると言える行だけが、直った（B で 0 回）・減った・増えた・新しく起きた（A で 0 回）になる。
 4. **言えないとき**: 今の割合のまま起き続けるとして、80% の確からしさで言えるようになるまでの「あと何回」を出す。
 
+総務ポータルで試すには、`worlds/control_office.yaml` の `services.control.containers.web.environment` に、修正したい問題の番号を `CONTROL_APP_FIX: "2"` のように指定する。番号は `fixtures/control-app/answers.md` の 1 と 2 に対応し、両方なら `"1,2"`。省くと元の版になる。ホストの環境変数はコンテナに自動では渡らない。
+
 何回流せば言えるか（片方あたり。その場面まで進んだ回数。`test/compare.test.ts` がこの表を確かめる）:
 
 | 起きる割合 A → B | 比べる行が少ないとき（1〜2 行） | 多いとき（8 行前後） |
@@ -335,7 +337,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 
 - Studio: 横軸は仮想時刻。行は Environment（Scenario の Event）と Actor ごと。クリップは 1 手か 1 つの Event。エラー・警告は丸い点ではなく線画アイコンの色で出す（`facts.jsonl` の `ok:false`・`http_error`・`limit_exceeded` と、Judge の所見の重さ）。試行 #1..#N の切り替え・再生・前後の手への移動
 - Analyze: 摩擦のまとまり（原因・重さ・k/N）、digest、`.spec.ts` とその結果。行を押すと根拠（写真・Detail・JSONL）を引き出しに出し、「Studio で開く」でその時刻へ飛ぶ
-- Compare: Run A・B を選ぶ。指標 4 つと、摩擦の解消 / 新規 / 継続。無い組は `--match title`（LLM なし・$0）で作る
+- Compare: Run A・B を選ぶ。目標と指標 5 つ、課題ごとの回数と判定を表示する。比較が無ければ `--match cause` で作り、課題の判定には「課題を見直して判定する」から AI を使う。
 - Run: World × Scenario × N（1〜5）× `scripted` / `claude`（鍵があれば API）で `worldsim run` を起動し、進み具合を出す。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
 
 **分岐・Checkpoint・デスクトップ（Phase 2b、[`artifact-schema.md`](artifact-schema.md) §8）**

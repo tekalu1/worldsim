@@ -198,7 +198,7 @@ export function createServer(opts: { root?: string } = {}): McpServer {
       inputSchema: { a: z.string().regex(/^[A-Za-z0-9_-]+$/), b: z.string().regex(/^[A-Za-z0-9_-]+$/), match: z.enum(["llm", "title"]).default("llm") },
     },
     async (a) => {
-      const r = await compareRuns(inRoot(path.join("runs", a.a)), inRoot(path.join("runs", a.b)), a.match === "title" ? { llm: null } : {});
+      const r = await compareRuns(inRoot(path.join("runs", a.a)), inRoot(path.join("runs", a.b)), { match: a.match });
       return text({ ...r, out_dir: path.relative(root, r.out_dir) });
     },
   );

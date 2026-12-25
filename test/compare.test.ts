@@ -15,6 +15,7 @@ test("割合の検定と、数の検定", () => {
   close(fisherP(2, 3, 1, 3), 1);
   close(rankTest([1, 2, 3], [4, 5, 6]).p, 0.1);
   close(rankTest([5, 5, 5], [5, 5, 5]).p, 1);
+  assert.ok(rankTest([1, 1, 1, 100], [2, 2, 2, 2]).rankDelta > 0);
 });
 
 test("まとめて比べるときは、どう偏っても言えない行を数に入れない", () => {
@@ -170,6 +171,19 @@ test("原因の鍵が同じでも、別の課題は 1 行にまとめない（A 
   assert.equal(res.match.method, "llm");
 });
 
+test("片方にしかない目標を、もう一方で全員が未達だったと数えない", async () => {
+  const a = run("a", times(6, () => ({})), []);
+  const b = run("b", times(6, () => ({})), []);
+  for (let i = 1; i <= 6; i++) {
+    const path = `trial-0${i}/metrics.json`;
+    writeJson(b, path, { ...readJson<any>(b, path), goals: [] });
+  }
+  const { res, out } = await compare(a, b);
+  assert.equal(res.goals[0].b.n, 0);
+  assert.equal(res.goals[0].verdict, "unclear");
+  assert.match(out.readText("compare.md")!, /100%）.*記録なし/);
+});
+
 test("少ない回数の差は、あと何回かを出す。場面まで進まなかった回は、起きなかったことにしない", async () => {
   const a = run("a", times(3, (i) => ({ occurred: i < 2 ? ["時々"] : [] })).map((t, i) => ({ ...t, occurred: [...(t.occurred ?? []), ...(i < 3 ? ["奥の画面"] : [])] })), ["時々", "奥の画面"]);
   const b = run("b", times(3, (i) => ({ occurred: i < 1 ? ["時々"] : [], unreached: ["奥の画面"] })), ["時々"]);
@@ -209,7 +223,7 @@ test("「起きた」は、記録にある事実の id が無ければ採らな�
 const MISS = 0.05;
 const FALSE_HIT = 0.02;
 const RUNS = 6;
-const ROUNDS = 600;
+const ROUNDS = 2000;
 
 function rng(seed: number) {
   return () => {
@@ -249,6 +263,7 @@ test("合格の線: 直したものは 8 割以上「直った」、同じもの
     const control = await compare(sample(random, "a", same), sample(random, "b", same));
     if (anyDifference(control.res)) noisy++;
   }
+  console.log(`直った: ${fixed}/${ROUNDS}、同じ版で差: ${noisy}/${ROUNDS}`);
   assert.ok(fixed / ROUNDS >= 0.8, `直った: ${fixed}/${ROUNDS}`);
   assert.ok(noisy / ROUNDS <= 0.1, `同じ版どうしで差: ${noisy}/${ROUNDS}`);
 });

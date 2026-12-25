@@ -310,7 +310,6 @@ async function pool<T, R>(items: T[], size: number, run: (item: T) => Promise<R>
   return out;
 }
 
-const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const differs = (k1: number, n1: number, k2: number, n2: number) => n1 > 0 && n2 > 0 && k1 / n1 !== k2 / n2;
 
 /** 割合の行。k は起きた（達した）回、n は判定の分母、trials は流した回。 */
@@ -390,8 +389,11 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   const numsB = trialsB.map(trialNumbers);
   const rateOf = (nums: Metrics[], hit: (m: Metrics) => boolean) => ({ k: nums.filter(hit).length, n: nums.length, trials: nums.length });
   const goalNames = [...new Set([...A.aggregate.goals, ...B.aggregate.goals].map((g) => g.name))];
-  const reached = (name: string) => (m: Metrics) => m.goals.some((g) => g.name === name && g.reached);
-  const goals = goalNames.map((name) => ({ name, a: rateOf(numsA, reached(name)), b: rateOf(numsB, reached(name)) }));
+  const goalRate = (nums: Metrics[], name: string) => {
+    const observed = nums.flatMap((m) => m.goals.filter((g) => g.name === name));
+    return { k: observed.filter((g) => g.reached).length, n: observed.length, trials: nums.length };
+  };
+  const goals = goalNames.map((name) => ({ name, a: goalRate(numsA, name), b: goalRate(numsB, name) }));
   const completion = { a: rateOf(numsA, (m) => m.outcome.completed), b: rateOf(numsB, (m) => m.outcome.completed) };
   const issueRows = recheck ? listed.map((_, i) => ({ a: countChecks(checksA, `r${i}`), b: countChecks(checksB, `r${i}`) })) : [];
   const asRate = (c: IssueCounts) => ({ k: c.k, n: c.reached, trials: c.trials });
@@ -412,8 +414,8 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   // ---- 数の行（時間・やり直しなど） ----
   const values: Record<string, (nums: Metrics[]) => number[]> = {
     completion_min_median: (n) => n.flatMap((m) => (m.outcome.completion_min === null ? [] : [m.outcome.completion_min])),
-    app_error_rate: (n) => n.map((m) => m.rates.app_error_rate ?? 0),
-    outside_target_rate: (n) => n.map((m) => m.rates.outside_target_rate ?? 0),
+    app_error_rate: (n) => n.flatMap((m) => m.rates.app_error_rate ?? []),
+    outside_target_rate: (n) => n.flatMap((m) => m.rates.outside_target_rate ?? []),
     retries_total: (n) => n.map((m) => m.rates.retries),
   };
   const base = compareMetrics(A.aggregate, B.aggregate);
@@ -426,9 +428,8 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
       return { ...m, p: j.p, verdict: upIsGood(j.verdict), ...(j.more_runs !== undefined ? { more_runs: j.more_runs } : {}) };
     }
     const i = numberRows.findIndex((r) => r.m.name === m.name);
-    const r = numberRows[i];
     // どれも小さいほど良い
-    const verdict: Better = !numberSig.flags[i] ? "unclear" : mean(r.b) < mean(r.a) ? "better" : "worse";
+    const verdict: Better = !numberSig.flags[i] ? "unclear" : numberTests[i].rankDelta < 0 ? "better" : "worse";
     return { ...m, ...(verdict !== "unclear" ? { better: verdict === "better" ? ("b" as const) : ("a" as const) } : {}), p: round(numberTests[i].p, 4), verdict };
   });
 
@@ -452,7 +453,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     a: A.aggregate.run_id,
     b: B.aggregate.run_id,
     trials: { a: trialsA.length, b: trialsB.length },
-    decision: decide(frictions, goalRows, metrics, Boolean(recheck) || !listed.length, { a: trialsA.length, b: trialsB.length }),
+    decision: decide(frictions, goalRows, metrics, recheck?.unknown === 0 || !listed.length, { a: trialsA.length, b: trialsB.length }),
     metrics,
     goals: goalRows,
     frictions,
@@ -503,7 +504,7 @@ function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult[
   const result: CompareResult["decision"]["result"] = badMain.length ? "no" : badNumbers.length || !checked || suspects.length ? "check" : good.length ? "yes" : "unknown";
   const head = {
     no: "入れ替えないでください。悪くなった所があります。",
-    check: !checked ? "まだ決められません。課題を見直していないので、直ったか・新しく起きたかは分かりません。" : good.length ? "入れ替える前に確かめてください。良くなった所はありますが、悪くなったかもしれない所があります。" : "まだ決められません。悪くなったかもしれない所があります。",
+    check: !checked ? "まだ決められません。課題の見直しが完了していません。" : good.length ? "入れ替える前に確かめてください。良くなった所はありますが、悪くなったかもしれない所があります。" : "まだ決められません。悪くなったかもしれない所があります。",
     yes: "入れ替えてよいです。良くなった所があり、悪くなったと言える所はありません。",
     unknown: "差があるとは言えません。良くなったとも悪くなったとも言えません。",
   }[result];
@@ -544,13 +545,14 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   L.push("");
   L.push("| 判定 | 目標 | A で達した回 | B で達した回 | 言い切るには |");
   L.push("|---|---|---|---|---|");
-  for (const g of r.goals) L.push(`| ${BETTER_LABEL[g.verdict]} | ${cell(g.name)} | ${g.a.n} 回中 ${g.a.k} 回 | ${g.b.n} 回中 ${g.b.k} 回 | ${moreText(g.more_runs) || "-"} |`);
+  const achieved = ({ k, n }: GoalRow["a"]) => n ? `${n} 回中 ${k} 回（${round(100 * k / n, 1)}%）` : "記録なし";
+  for (const g of r.goals) L.push(`| ${BETTER_LABEL[g.verdict]} | ${cell(g.name)} | ${achieved(g.a)} | ${achieved(g.b)} | ${moreText(g.more_runs) || "-"} |`);
   L.push("");
   L.push("## 時間・やり直しなどの数");
   L.push("");
   L.push("| 判定 | 数 | A | B | B−A |");
   L.push("|---|---|---|---|---|");
-  for (const m of r.metrics) L.push(`| ${BETTER_LABEL[m.verdict]} | ${METRIC_LABEL[m.name] ?? m.name}${m.note ? `<br><small>${m.note}</small>` : ""} | ${fmt(m.a)} | ${fmt(m.b)} | ${fmt(m.delta)} |`);
+  for (const m of r.metrics) L.push(`| ${BETTER_LABEL[m.verdict]}${m.more_runs !== undefined ? "<br>" + moreText(m.more_runs) : ""} | ${METRIC_LABEL[m.name] ?? m.name}${m.note ? `<br><small>${m.note}</small>` : ""} | ${fmt(m.a)} | ${fmt(m.b)} | ${fmt(m.delta)} |`);
   L.push("");
   L.push("## 数え方");
   L.push("");

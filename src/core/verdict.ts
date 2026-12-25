@@ -72,10 +72,10 @@ export function rateVerdict(k1: number, n1: number, k2: number, n2: number, isSi
 }
 
 /** 順位の和の並べ替え検定（両側）。組み合わせが多いときは、決まった乱数で抜き出す。 */
-export function rankTest(xs: number[], ys: number[]): TestResult {
+export function rankTest(xs: number[], ys: number[]): TestResult & { rankDelta: number } {
   const n1 = xs.length;
   const n = n1 + ys.length;
-  if (!n1 || !ys.length) return { p: 1, minP: 1 };
+  if (!n1 || !ys.length) return { p: 1, minP: 1, rankDelta: 0 };
   const all = [...xs, ...ys];
   const order = all.map((_, i) => i).sort((a, b) => all[a] - all[b]);
   const ranks = new Array<number>(n);
@@ -88,7 +88,9 @@ export function rankTest(xs: number[], ys: number[]): TestResult {
   const mean = (n1 * (n + 1)) / 2;
   const sorted = [...ranks].sort((a, b) => a - b);
   const sumOf = (list: number[]) => list.reduce((a, b) => a + b, 0);
-  const observed = Math.abs(sumOf(ranks.slice(0, n1)) - mean);
+  // 正なら後の群の順位が高い。外れ値に引かれる平均値で検定の向きを決めない。
+  const rankDelta = mean - sumOf(ranks.slice(0, n1));
+  const observed = Math.abs(rankDelta);
   const extreme = Math.max(Math.abs(sumOf(sorted.slice(0, n1)) - mean), Math.abs(sumOf(sorted.slice(n - n1)) - mean));
   let total = 0;
   let asFar = 0;
@@ -105,7 +107,7 @@ export function rankTest(xs: number[], ys: number[]): TestResult {
       for (let i = from; i <= n - left; i++) walk(i + 1, left - 1, sum + ranks[i]);
     };
     walk(0, n1, 0);
-    return { p: extreme === 0 ? 1 : asFar / total, minP: extreme === 0 ? 1 : farthest / total };
+    return { rankDelta, p: extreme === 0 ? 1 : asFar / total, minP: extreme === 0 ? 1 : farthest / total };
   }
   let seed = 1;
   const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
@@ -119,7 +121,7 @@ export function rankTest(xs: number[], ys: number[]): TestResult {
     }
     count(sum);
   }
-  return { p: extreme === 0 ? 1 : (asFar + 1) / (total + 1), minP: extreme === 0 ? 1 : 1 / (total + 1) };
+  return { rankDelta, p: extreme === 0 ? 1 : (asFar + 1) / (total + 1), minP: extreme === 0 ? 1 : 1 / (total + 1) };
 }
 
 const binomial = (n: number, p: number) =>

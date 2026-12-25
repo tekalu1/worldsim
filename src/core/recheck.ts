@@ -122,7 +122,7 @@ ${timelineOf(facts, steps)}`;
         const target = open.find((o) => o.id === p.data.id);
         if (!target) continue;
         const good = p.data.facts.filter((id) => factIds.has(id));
-        if (p.data.occurred && !good.length) continue;
+        if (p.data.occurred && (!p.data.reached || !good.length)) continue;
         done.set(target.issue.key, {
           key: target.issue.key,
           result: p.data.occurred ? "occurred" : p.data.reached ? "not_occurred" : "not_reached",
