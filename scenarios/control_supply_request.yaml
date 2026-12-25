@@ -1,0 +1,51 @@
+# Scenario: 総務ポータルで備品申請を出す普通の仕事。
+# アプリの振る舞いの答え・回避策は書かない。
+name: control_supply_request
+description: 部長の依頼メール → 遠藤さんが総務ポータルで備品申請 → 終わったら部長へ報告。
+start: "09:00"
+
+events:
+  - id: work-request
+    type: external
+    at: "09:05"
+    action:
+      kind: mail
+      from: mori@example.test
+      from_name: 森 部長
+      to: [endo@example.test]
+      subject: 勉強会の備品申請をお願いします
+      body: |
+        遠藤さん
+
+        来週の勉強会で使う備品の申請を、総務ポータルから出しておいてください。
+
+        {{service.control.url}}
+
+        申請内容:
+        - 件名: 12月勉強会の備品
+        - 品目・数量: ホワイトボードマーカー（黒）10本、付箋（大）5冊
+        - 予算科目: 部門共通費
+        - 希望納期: 2026/11/30
+        - 利用目的: 12月勉強会のグループワークで使用するため
+
+        入力したら一度下書き保存して内容を確認し、問題なければ送信してください。
+        終わったら、私に報告をお願いします。
+
+        森
+
+# 終わり = ポータルの送信が記録され、その後に遠藤さんから部長へ報告が届く。
+stop:
+  at: "10:30"
+  when:
+    all:
+      - new_files: { dir: /mnt/shared/.control-app, min: 1 }
+      - mail_exists:
+          from: endo@example.test
+          to: mori@example.test
+          body_contains: ["申請"]
+
+limits:
+  max_llm_calls: 100
+  max_wall_minutes: 30
+  max_steps_per_actor: 60
+  max_cost_usd: 2

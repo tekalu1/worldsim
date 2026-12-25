@@ -1,0 +1,702 @@
+// Actor の実行時。1 手 = 観察 → LLM が JSON で 1 手選ぶ → Driver が実行 → facts / actors を記録 → 論理時間を進める。
+import { createHash } from "node:crypto";
+import { durationMs, isBrowserAction, isGuiAction, parseDecision, type Action, type Decision } from "./actions.ts";
+import type { EngineActor, TurnResult } from "./engine.ts";
+import type { LlmProvider } from "./llm/types.ts";
+import type { RunLog } from "./logs.ts";
+import { upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
+import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
+import type { RpcClient, RpcEvent, RpcResponse } from "./infra/rpc.ts";
+import type { Actor, Limits, World } from "./schema.ts";
+
+/** Run 全体で共有するもの。 */
+export interface RunContext {
+  log: RunLog;
+  llm: LlmProvider;
+  limits: Limits;
+  counters: { llmCalls: number; costUsd: number; step: number; llmWallMs: number };
+  /** 立てると、エンジンが次の反復で `limit:<理由>` で止める。 */
+  limitHit: string | null;
+  /** 聞こえた say（宛先 Actor ごとの待ち行列）。 */
+  heard: Map<string, { from: string; text: string }[]>;
+  wake(actorId: string): void;
+  /** この Actor の声が届く（同じ Location、または access で繋がる）ほかの Actor。 */
+  listenersOf(actorId: string): { id: string; name: string }[];
+  actorByAddress(addr: string): string | undefined;
+  /** メール・ファイルが動いた。Scenario の条件を評価し直してほしい。 */
+  markDirty(): void;
+  /** ブラウザーの操作が終わった（壁時計）。AI の代役への依頼が届くのを、時計を進める前に少し待つため。 */
+  noteBrowserAction?(): void;
+}
+
+export const MAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+/** 画面の「同じ画面か」の目印: 見出し・ボタン・リンク・ダイアログなどの役割と名前だけ（入力値や属性は外す）。 */
+export function screenSignature(url: string, snapshot: string): string {
+  const keep = snapshot
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /^- (heading|button|link|dialog|alertdialog|tab|alert|menuitem|banner|navigation)\b/.test(l))
+    .map((l) => l.replace(/\s*\[[^\]]*\]/g, "").replace(/:\s.*$/, ""))
+    .join("\n");
+  return createHash("sha1").update(url.replace(/[?#].*$/, "")).update("\n").update(keep).digest("hex").slice(0, 12);
+}
+
+const sha = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 12);
+
+export function describeAction(a: Action): string {
+  switch (a.type) {
+    case "goto": return `goto ${a.url.replace(/token=[^&\s]+/, "token=…")}`;
+    case "click": return `click ${a.ref}`;
+    case "fill": return `fill ${a.ref} 「${a.text.slice(0, 60)}${a.text.length > 60 ? "…" : ""}」`;
+    case "press": return `press ${a.key}`;
+    case "look": return "look";
+    case "ls": return `ls ${a.path}`;
+    case "read_file": return `read_file ${a.path}`;
+    case "write_file": return `write_file ${a.path}（${a.content.length} 文字）`;
+    case "copy_file": return `copy_file ${a.src} → ${a.dst}`;
+    case "move_file": return `move_file ${a.src} → ${a.dst}`;
+    case "inbox": return "inbox";
+    case "read_mail": return `read_mail ${a.id}`;
+    case "send_mail": return `send_mail → ${[a.to].flat().join(",")} 「${a.subject.slice(0, 40)}」`;
+    case "say": return `say 「${a.text.slice(0, 60)}」`;
+    case "note": return `note 「${a.text.slice(0, 60)}${a.text.length > 60 ? "…" : ""}」`;
+    case "wait": return `wait ${a.minutes} 分`;
+    case "finish": return "finish";
+    case "gui_open": return `gui_open ${a.target}`;
+    case "gui_windows": return "gui_windows";
+    case "gui_look": return `gui_look${a.query ? ` 「${a.query.slice(0, 40)}」` : ""}`;
+    case "gui_click": return `gui_click ${a.ref}`;
+    case "gui_type": return `gui_type 「${a.text.slice(0, 60)}${a.text.length > 60 ? "…" : ""}」`;
+    case "gui_key": return `gui_key ${a.key}`;
+    case "gui_save": return "gui_save";
+    case "gui_shot": return "gui_shot";
+  }
+}
+
+const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "\n…(以降は省略)" : s);
+
+interface ExecOutcome {
+  ok: boolean;
+  /** Actor に返す文字列。 */
+  text: string;
+  errorCode?: string;
+  /** 失敗の詳細（Playwright の call log など）。facts にだけ残す。 */
+  errorDetail?: string;
+  /** agent_blocked の理由（Driver / LLM 側で止まったもの。アプリのせいではないもの）。 */
+  blocked?: string;
+  kind: "browser" | "file" | "mail" | "say" | "wait" | "finish" | "note" | "desktop";
+  rpcMs?: number;
+  rtt?: number;
+  idle?: boolean;
+  interruptible?: boolean;
+}
+
+/** Checkpoint に保存する Actor の状態（JSON にできる形）。 */
+export interface ActorState {
+  history: HistoryEntry[];
+  listedMail: string[];
+  readMail: string[];
+  discoveredMail: string[];
+  lastBrowser: { url: string; title: string; snapshot: string } | null;
+  lastWasBrowser: boolean;
+  lastResult: string | null;
+  lastGui: string | null;
+  steps: number;
+  consecutiveBlocked: number;
+  dwell: { sig: string; count: number; first: number };
+  still: { hash: string; count: number };
+  repeat: { key: string; count: number };
+  capped: boolean;
+  waited: boolean;
+  notes: string[];
+  /** Phase 2c: 読んだものの控え。空なら出さない（2b で取った Checkpoint の digest と同じ形に保つため）。 */
+  readMemory?: ReadMemoryEntry[];
+  /** Phase 2c: reactive の Actor が対応の最中。false なら出さない。 */
+  engaged?: boolean;
+}
+
+export class ActorRuntime implements EngineActor {
+  readonly id: string;
+  private system: string;
+  private addr: string;
+  private history: HistoryEntry[] = [];
+  private listedMail = new Set<string>();
+  private readMail = new Set<string>();
+  private discoveredMail = new Set<string>();
+  private lastBrowser: { url: string; title: string; snapshot: string } | null = null;
+  private lastWasBrowser = false;
+  private lastResult: string | null = null;
+  /** 直前の gui_look の一覧（gui_click の ref を確かめる）。 */
+  private lastGui: string | null = null;
+  private steps = 0;
+  private consecutiveBlocked = 0;
+  private dwell = { sig: "", count: 0, first: 0 };
+  private still = { hash: "", count: 0 };
+  private repeat = { key: "", count: 0 };
+  private capped = false;
+  private waited = false;
+  /** 自分用のメモ（作業記憶）。Actor が note で書いたものだけ。古いものから落とす。 */
+  private notes: string[] = [];
+  static readonly MAX_NOTES = 20;
+  /** 読んだメール・ファイルの、読んだときの最新の中身（この Actor が実際に読んだものだけ。src/memory.ts）。 */
+  private readMemory: ReadMemoryEntry[] = [];
+  /** reactive の Actor が、メール・声かけに対応している最中（finish か wait で false に戻る）。 */
+  private engaged = false;
+  llmCalls = 0;
+  llmWallMs = 0;
+
+  /** 今ブラウザーで開いているページのホスト（無ければ null）。 */
+  get browserHost(): string | null {
+    if (!this.lastBrowser) return null;
+    try {
+      return new URL(this.lastBrowser.url).hostname;
+    } catch {
+      return null;
+    }
+  }
+
+  constructor(
+    private actor: Actor,
+    private world: World,
+    private rpc: RpcClient,
+    private ctx: RunContext,
+  ) {
+    this.id = actor.id;
+    this.system = buildSystem(actor, world);
+    this.addr = world.infrastructure.workstations[actor.workstation].mail;
+  }
+
+  get systemPrompt(): string {
+    return this.system;
+  }
+
+  async takeTurn(now: number): Promise<TurnResult> {
+    const { ctx } = this;
+    const L = ctx.limits;
+    if (ctx.limitHit || this.capped) return { durationMs: 0, idle: true };
+    if (this.steps >= L.max_steps_per_actor) {
+      this.capped = true;
+      ctx.log.fact(now, "actor_step_cap", { actor: this.id, steps: this.steps });
+      return { durationMs: 0, idle: true };
+    }
+
+    // ---- 観察 ----
+    const inbox = await this.rpc.call("mail.list", { to: this.addr, limit: 50 });
+    let unseen = 0;
+    let unread = 0;
+    const newMail: { from: string; subject: string }[] = [];
+    if (inbox.ok) {
+      for (const m of inbox.result.messages as { id: string; from: string; from_name?: string; subject: string }[]) {
+        if (m.from === this.addr) continue;
+        if (!this.readMail.has(m.id)) unread++;
+        if (!this.discoveredMail.has(m.id)) {
+          this.discoveredMail.add(m.id);
+          ctx.log.fact(now, "mail_received", { actor: this.id, mail_id: m.id, from: m.from, subject: m.subject });
+        }
+        if (!this.listedMail.has(m.id)) {
+          unseen++;
+          if (newMail.length < 5) newMail.push({ from: m.from_name ? `${m.from_name} <${m.from}>` : m.from, subject: m.subject });
+        }
+      }
+    }
+    const heard = ctx.heard.get(this.id)?.splice(0) ?? [];
+    // 返事をするだけの人（reactive）: 読んでいないメールも声かけも無ければ、考えずに寝る。届いたら起きて、finish するまで対応する
+    if (this.actor.behavior === "reactive" && !this.engaged) {
+      if (unread === 0 && heard.length === 0) return { durationMs: 0, idle: true };
+      this.engaged = true;
+      ctx.log.fact(now, "actor_woke", { actor: this.id, unread, heard: heard.length });
+    }
+    // 待ちから戻ったら、開いていた画面を見直す（look を何度も挟まなくても、変化に気づける）
+    let screenChanged = false;
+    if (this.waited && this.lastBrowser) {
+      const r = await this.rpc.call("browser.snapshot", {}, 45_000);
+      if (r.ok) {
+        const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string };
+        if (sha(res.snapshot) !== sha(this.lastBrowser.snapshot) || res.url !== this.lastBrowser.url) {
+          screenChanged = true;
+          this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot };
+          this.lastWasBrowser = true;
+          let shot: string | undefined;
+          if (res.screenshot_b64) shot = ctx.log.saveScreenshot(`${String(ctx.counters.step + 1).padStart(3, "0")}-${this.id}-w.jpg`, res.screenshot_b64);
+          ctx.log.fact(now, "screen_changed_while_waiting", { actor: this.id, step: ctx.counters.step + 1, url: res.url, screenshot: shot });
+        }
+      }
+    }
+    this.waited = false;
+    const browser = this.lastBrowser
+      ? { url: this.lastBrowser.url, title: this.lastBrowser.title, snapshot: this.lastWasBrowser ? this.lastBrowser.snapshot : null }
+      : null;
+    const obsInput = {
+      now,
+      history: this.history.slice(-12),
+      newMailCount: unseen,
+      newMail,
+      heard,
+      lastResult: this.lastResult,
+      browser,
+      screenChanged,
+      notes: this.notes,
+      readMemory: this.readMemory,
+    };
+
+    // ---- 考える（LLM。失敗や形式違いは 1 回だけやり直す） ----
+    const usage = { wall: 0, api: 0, inTok: 0, outTok: 0, cacheC: 0, cacheR: 0, cost: 0, calls: 0 };
+    let decision: Decision | null = null;
+    let blocked: string | undefined;
+    let blockedMsg = "";
+    let retryNote: string | undefined;
+    let observation = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (ctx.counters.llmCalls >= L.max_llm_calls) {
+        ctx.limitHit = "max_llm_calls";
+        break;
+      }
+      const built = buildPrompt(obsInput, retryNote);
+      if (attempt === 0) observation = built.observation;
+      ctx.counters.llmCalls++;
+      this.llmCalls++;
+      const r = await ctx.llm.complete({ actorId: this.id, system: this.system, prompt: built.prompt });
+      usage.calls++;
+      usage.wall += r.wallMs;
+      usage.api += r.apiMs ?? 0;
+      usage.inTok += r.usage.inputTokens;
+      usage.outTok += r.usage.outputTokens;
+      usage.cacheC += r.usage.cacheCreationTokens;
+      usage.cacheR += r.usage.cacheReadTokens;
+      usage.cost += r.costUsd;
+      ctx.counters.costUsd += r.costUsd;
+      ctx.counters.llmWallMs += r.wallMs;
+      this.llmWallMs += r.wallMs;
+      if (r.error) {
+        blocked = "llm_error";
+        blockedMsg = r.error;
+        retryNote = undefined;
+        ctx.log.fact(now, "llm_retry", { actor: this.id, reason: "llm_error", message: r.error.slice(0, 200) });
+        continue;
+      }
+      const p = parseDecision(r.text);
+      if (p.ok) {
+        decision = p.decision;
+        blocked = undefined;
+        break;
+      }
+      blocked = p.reason === "parse" ? "llm_parse" : "invalid_action";
+      blockedMsg = `${p.message} / 返事: ${r.text.slice(0, 200)}`;
+      retryNote = p.message;
+      ctx.log.fact(now, "llm_retry", { actor: this.id, reason: blocked, message: p.message.slice(0, 200) });
+    }
+    if (ctx.counters.costUsd >= L.max_cost_usd && !ctx.limitHit) ctx.limitHit = "max_cost_usd";
+    // 上限で考える前に止まった手は、詰まり（agent_blocked）ではない。手として数えず、止まるのは run の側が limit_exceeded で記録する
+    if (!decision && usage.calls === 0 && ctx.limitHit) return { durationMs: 0, idle: true };
+
+    this.steps++;
+    const step = ++ctx.counters.step;
+    const llm = {
+      wall_ms: usage.wall,
+      api_ms: usage.api || undefined,
+      input_tokens: usage.inTok,
+      output_tokens: usage.outTok,
+      cache_creation_tokens: usage.cacheC,
+      cache_read_tokens: usage.cacheR,
+      cost_usd: usage.cost,
+    };
+    const excerpt = observation.slice(0, 700);
+
+    if (!decision) {
+      this.consecutiveBlocked++;
+      const reason = blocked ?? "llm_error";
+      ctx.log.fact(now, "agent_blocked", { actor: this.id, step, reason, message: blockedMsg.slice(0, 300) });
+      ctx.log.step({ step, t: now, actor: this.id, observation_excerpt: excerpt, thought: "", action: null, result: `(決められなかった: ${reason})`, llm: usage.calls ? llm : null, blocked: reason });
+      this.lastWasBrowser = false;
+      if (this.consecutiveBlocked >= 6) {
+        this.capped = true;
+        ctx.log.fact(now, "actor_gave_up", { actor: this.id, step, reason: "consecutive_blocked" });
+        return { durationMs: 0, idle: true };
+      }
+      return { durationMs: 30_000 };
+    }
+
+    // ---- 動く ----
+    const action = decision.action;
+    const desc = describeAction(action);
+    const out = await this.execute(action, step, now);
+    const blockedNow = out.blocked;
+    if (blockedNow) {
+      this.consecutiveBlocked++;
+      ctx.log.fact(now, "agent_blocked", { actor: this.id, step, reason: blockedNow, message: out.text.slice(0, 300), action: desc });
+    } else this.consecutiveBlocked = 0;
+
+    ctx.log.fact(now, "action_result", {
+      actor: this.id,
+      step,
+      kind: out.kind,
+      action: action.type,
+      desc,
+      ok: out.ok,
+      error_code: out.errorCode,
+      error_detail: out.errorDetail,
+      ms: out.rpcMs,
+      rtt: out.rtt,
+    });
+
+    // 同じ操作の繰り返し
+    const key = JSON.stringify(action);
+    if (key === this.repeat.key) this.repeat.count++;
+    else this.repeat = { key, count: 1 };
+    if ([3, 5, 8].includes(this.repeat.count)) ctx.log.fact(now, "repeated_action", { actor: this.id, step, count: this.repeat.count, action: desc });
+
+    const shot = (out as ExecOutcome & { screenshot?: string; snapshot?: string }).screenshot;
+    const snap = (out as ExecOutcome & { snapshot?: string }).snapshot;
+    ctx.log.step({
+      step,
+      t: now,
+      actor: this.id,
+      observation_excerpt: excerpt,
+      thought: decision.thought,
+      action,
+      result: trunc(out.text, 400),
+      llm,
+      blocked: blockedNow,
+      screenshot: shot,
+      snapshot: snap,
+    });
+
+    this.lastResult = trunc(out.text, out.kind === "desktop" ? 6000 : 2500);
+    this.history.push({ t: now, line: `${desc} → ${out.ok ? "うまくいった" : "うまくいかなかった"}${decision.thought ? `（考え: ${decision.thought.slice(0, 80)}）` : ""}` });
+    if (this.consecutiveBlocked >= 6) {
+      this.capped = true;
+      ctx.log.fact(now, "actor_gave_up", { actor: this.id, step, reason: "consecutive_blocked" });
+      return { durationMs: 0, idle: true };
+    }
+    if (out.idle) return { durationMs: 0, idle: true };
+    // 返事をするだけの人は、待つ代わりに寝る（次のメールで起きる）。待ちで回り続けて LLM の呼び出しを使わない
+    if (this.actor.behavior === "reactive" && action.type === "wait") {
+      this.engaged = false;
+      return { durationMs: 0, idle: true };
+    }
+    return { durationMs: out.ok ? durationMs(action) : 3_000, interruptible: out.interruptible };
+  }
+
+  // ------------------------------------------------------------------
+  private async execute(a: Action, step: number, now: number): Promise<ExecOutcome & { screenshot?: string; snapshot?: string }> {
+    const { ctx } = this;
+    this.lastWasBrowser = isBrowserAction(a);
+
+    if (isBrowserAction(a)) return await this.browserStep(a, step, now);
+    if (isGuiAction(a)) return await this.guiStep(a, step, now);
+
+    switch (a.type) {
+      case "wait":
+        this.waited = true;
+        return { ok: true, kind: "wait", text: `${a.minutes} 分まで待つことにしました。`, interruptible: true };
+      case "note": {
+        this.notes.push(a.text.replace(/\s+/g, " ").trim());
+        if (this.notes.length > ActorRuntime.MAX_NOTES) this.notes.splice(0, this.notes.length - ActorRuntime.MAX_NOTES);
+        ctx.log.fact(now, "note_written", { actor: this.id, step, chars: a.text.length, notes: this.notes.length });
+        return { ok: true, kind: "note", text: "メモに書きました。" };
+      }
+      case "finish":
+        this.engaged = false;
+        ctx.log.fact(now, "actor_finished", { actor: this.id, step });
+        return { ok: true, kind: "finish", text: "作業を終えました。", idle: true };
+      case "say": {
+        const ls = ctx.listenersOf(this.id);
+        ctx.log.fact(now, "say", { actor: this.id, step, text: a.text, heard_by: ls.map((l) => l.id) });
+        if (!ls.length) return { ok: true, kind: "say", text: "（声が届く範囲に誰もいない）" };
+        for (const l of ls) {
+          const q = ctx.heard.get(l.id) ?? [];
+          q.push({ from: this.actor.name, text: a.text });
+          ctx.heard.set(l.id, q);
+          ctx.wake(l.id);
+        }
+        return { ok: true, kind: "say", text: `${ls.map((l) => l.name).join("、")}に伝えました。` };
+      }
+      default:
+    }
+
+    // ---- ファイル / メール（RPC） ----
+    let op: string;
+    let args: Record<string, unknown>;
+    let kind: "file" | "mail" = "file";
+    switch (a.type) {
+      case "ls": op = "fs.ls"; args = { path: a.path }; break;
+      case "read_file": op = "fs.read"; args = { path: a.path }; break;
+      case "write_file": op = "fs.write"; args = { path: a.path, content: a.content }; break;
+      case "copy_file": op = "fs.copy"; args = { src: a.src, dst: a.dst }; break;
+      case "move_file": op = "fs.move"; args = { src: a.src, dst: a.dst }; break;
+      case "inbox": op = "mail.list"; args = { to: this.addr, limit: 50 }; kind = "mail"; break;
+      case "read_mail": op = "mail.read"; args = { id: a.id }; kind = "mail"; break;
+      case "send_mail": {
+        const to = [a.to].flat().map((s) => s.trim()).filter(Boolean);
+        const bad = to.filter((t) => !MAIL_RE.test(t));
+        if (!to.length || bad.length) {
+          return { ok: false, kind: "mail", errorCode: "BAD_ADDRESS", text: `宛先がメールアドレスの形ではありません: ${(bad.length ? bad : to).join(", ") || "(空)"}` };
+        }
+        op = "mail.send";
+        args = { from: this.addr, from_name: this.actor.name, to, subject: a.subject, body: a.body };
+        kind = "mail";
+        break;
+      }
+      default:
+        return { ok: false, kind: "file", errorCode: "UNKNOWN_ACTION", text: "未対応の操作" };
+    }
+    const r = await this.rpc.call(op, args, 30_000);
+    this.recordEvents(r.events, step, now);
+    const base = { kind, rpcMs: r.ms, rtt: r.rtt };
+    if (!r.ok) {
+      const code = r.error?.code ?? "ERROR";
+      const driverSide = code === "RPC_TIMEOUT" || code === "RPC_CLOSED";
+      return { ...base, ok: false, errorCode: code, blocked: driverSide ? "driver_error" : undefined, text: `失敗: ${r.error?.message ?? code}` };
+    }
+    const res = r.result;
+    switch (a.type) {
+      case "ls": {
+        const e = res.entries as { name: string; type: string; size: number }[];
+        return { ...base, ok: true, text: `${res.path} の中身:\n` + (e.length ? e.map((x) => (x.type === "dir" ? `- ${x.name}/（フォルダー）` : `- ${x.name}（${x.size} バイト）`)).join("\n") : "（空）") };
+      }
+      case "read_file":
+        if (!res.binary) this.readMemory = upsertReadMemory(this.readMemory, { kind: "file", key: String(res.path), label: String(res.path), content: String(res.text ?? ""), truncated: Boolean(res.truncated), step, t: now });
+        return { ...base, ok: true, text: res.binary ? `${res.path} は文字のファイルではありません（${res.size} バイト）` : `${res.path}:\n${res.text}${res.truncated ? "\n…(以降は省略)" : ""}` };
+      case "write_file":
+        ctx.log.fact(now, res.created ? "file_created" : "file_modified", { actor: this.id, step, path: res.path, bytes: res.bytes });
+        // 読んで控えにあるファイルを自分で書き換えたなら、控えは自分が書いた中身に替える（古い中身を見せない）
+        if (this.readMemory.some((e) => e.kind === "file" && e.key === String(res.path))) {
+          this.readMemory = upsertReadMemory(this.readMemory, { kind: "file", key: String(res.path), label: String(res.path), content: a.content, step, t: now });
+        }
+        ctx.markDirty();
+        return { ...base, ok: true, text: `${res.path} に書きました（${res.bytes} バイト）` };
+      case "copy_file":
+      case "move_file":
+        ctx.log.fact(now, res.created === false ? "file_modified" : "file_created", { actor: this.id, step, path: res.dst, from: res.src, op: a.type });
+        // 動かしたファイルの元の場所の控えは、もう当てにならない
+        if (a.type === "move_file") this.readMemory = this.readMemory.filter((e) => !(e.kind === "file" && e.key === String(res.src)));
+        ctx.markDirty();
+        return { ...base, ok: true, text: `${res.src} → ${res.dst}` };
+      case "inbox": {
+        const ms = res.messages as { id: string; from: string; from_name: string; subject: string }[];
+        for (const m of ms) this.listedMail.add(m.id);
+        const lines = ms.map((m) => `- [${m.id}] ${this.readMail.has(m.id) ? "" : "（未読）"}差出人: ${m.from_name || m.from} <${m.from}> / 件名: ${m.subject}`);
+        return { ...base, ok: true, text: ms.length ? `受信メール ${ms.length} 通:\n${lines.join("\n")}` : "受信メールはありません。" };
+      }
+      case "read_mail": {
+        this.readMail.add(res.id);
+        this.listedMail.add(res.id);
+        this.readMemory = upsertReadMemory(this.readMemory, {
+          kind: "mail",
+          key: String(res.id),
+          label: `差出人: ${res.from} / 宛先: ${(res.to as string[]).join(", ")} / 件名: ${res.subject}`,
+          content: String(res.text ?? ""),
+          truncated: String(res.text ?? "").length >= 6000,
+          step,
+          t: now,
+        });
+        return { ...base, ok: true, text: `差出人: ${res.from}\n宛先: ${res.to.join(", ")}\n件名: ${res.subject}\n\n${res.text}` };
+      }
+      case "send_mail": {
+        const to = args.to as string[];
+        ctx.log.fact(now, "mail_sent", { actor: this.id, step, from: this.addr, to, subject: a.subject, mail_id: res.id });
+        for (const t of to) {
+          const id = ctx.actorByAddress(t);
+          if (id && id !== this.id) ctx.wake(id);
+        }
+        ctx.markDirty();
+        return { ...base, ok: true, text: `送りました（宛先: ${to.join(", ")}）` };
+      }
+      default:
+        return { ...base, ok: true, text: "ok" };
+    }
+  }
+
+  private async browserStep(a: Action, step: number, now: number): Promise<ExecOutcome & { screenshot?: string; snapshot?: string }> {
+    const { ctx } = this;
+    let op: string;
+    let args: Record<string, unknown> = {};
+    switch (a.type) {
+      case "goto": op = "browser.goto"; args = { url: a.url }; break;
+      case "click": op = "browser.click"; args = { ref: a.ref }; break;
+      case "fill": op = "browser.fill"; args = { ref: a.ref, text: a.text }; break;
+      case "press": op = "browser.press"; args = { key: a.key }; break;
+      default: op = "browser.snapshot";
+    }
+    // ref が今の画面の一覧に無いなら、ブラウザーには渡さない（Actor が番号を取り違えている）
+    if ((a.type === "click" || a.type === "fill") && !(this.lastBrowser && new RegExp(`\\[ref=${a.ref}\\]`).test(this.lastBrowser.snapshot))) {
+      return { ok: false, kind: "browser", errorCode: "BAD_REF", blocked: "bad_ref", text: `ref「${a.ref}」は今の画面にありません。画面にある [ref=…] の番号で指定してください。` };
+    }
+    const r: RpcResponse = await this.rpc.call(op, args, 45_000);
+    if (a.type === "click" || a.type === "press") ctx.noteBrowserAction?.();
+    this.recordEvents(r.events, step, now);
+    const base = { kind: "browser" as const, rpcMs: r.ms, rtt: r.rtt };
+    if (!r.ok) {
+      const code = r.error?.code ?? "ERROR";
+      const driverSide = code === "RPC_TIMEOUT" || code === "RPC_CLOSED" || code === "BAD_REF";
+      return { ...base, ok: false, errorCode: code, errorDetail: r.error?.detail, blocked: driverSide ? (code === "BAD_REF" ? "bad_ref" : "driver_error") : undefined, text: `うまくいきませんでした: ${r.error?.message ?? code}` };
+    }
+    // action_note: Workstation が確かめた、その 1 手の結果（「「メッセージ」の欄に入れました。」など）。無ければ一般の言葉
+    const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string; action_note?: string };
+    this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot };
+    let shotPath: string | undefined;
+    if (res.screenshot_b64) {
+      shotPath = ctx.log.saveScreenshot(`${String(step).padStart(3, "0")}-${this.id}.jpg`, res.screenshot_b64);
+      ctx.log.fact(now, "screenshot", { actor: this.id, step, path: shotPath, url: res.url });
+    }
+    // 見た目が変わらなかった / 同じ画面に居続けている
+    const hash = sha(res.snapshot);
+    if (a.type !== "look" && a.type !== "goto") {
+      if (hash === this.still.hash) this.still.count++;
+      else this.still.count = 1;
+      if (this.still.count >= 2) ctx.log.fact(now, "no_visible_change", { actor: this.id, step, count: this.still.count, action: describeAction(a), url: res.url });
+    } else if (hash !== this.still.hash) this.still.count = 1;
+    this.still.hash = hash;
+    const sig = screenSignature(res.url, res.snapshot);
+    if (sig === this.dwell.sig) this.dwell.count++;
+    else this.dwell = { sig, count: 1, first: step };
+    if ([5, 8, 12].includes(this.dwell.count)) {
+      ctx.log.fact(now, "same_screen_dwell", { actor: this.id, step, count: this.dwell.count, first_step: this.dwell.first, url: res.url, title: res.title, screenshot: shotPath });
+    }
+    const snapPath = ctx.log.saveSnapshot(`${String(step).padStart(3, "0")}-${this.id}.txt`, `${res.title}\n${res.url}\n\n${res.snapshot}`);
+    const nav = a.type === "goto" ? `開きました（HTTP ${(res as any).status ?? "?"}）。` : a.type === "look" ? "画面を見ました。" : (res.action_note ?? "操作しました。");
+    return { ...base, ok: true, text: nav, screenshot: shotPath, snapshot: snapPath };
+  }
+
+  // ------------------------------------------------------------------
+  // デスクトップ（LibreOffice など）。Workstation の gui.* RPC を呼び、窓の一覧・画面の部品・スクリーンショットを返す。
+  private async sharedIndex(): Promise<Map<string, string> | null> {
+    const r = await this.rpc.call("sys.files_list", { dir: "/mnt/shared" }, 15_000);
+    if (!r.ok) return null;
+    return new Map((r.result.files as { path: string; size: number; mtime: string }[]).map((f) => [f.path, `${f.size}:${f.mtime}`]));
+  }
+
+  private async guiStep(a: Action, step: number, now: number): Promise<ExecOutcome & { screenshot?: string; snapshot?: string }> {
+    const { ctx } = this;
+    let op: string;
+    let args: Record<string, unknown> = {};
+    switch (a.type) {
+      case "gui_open": op = "gui.open"; args = { target: a.target }; break;
+      case "gui_windows": op = "gui.windows"; break;
+      case "gui_look": op = "gui.look"; args = { query: a.query, max_nodes: a.max_nodes }; break;
+      case "gui_click": op = "gui.click"; args = { ref: a.ref }; break;
+      case "gui_type": op = "gui.type"; args = { text: a.text }; break;
+      case "gui_key": op = "gui.key"; args = { key: a.key }; break;
+      case "gui_save": op = "gui.save"; break;
+      default: op = "gui.shot";
+    }
+    if (a.type === "gui_click" && this.lastGui !== null && !new RegExp(`\\[ref=${a.ref}\\]`).test(this.lastGui)) {
+      return { ok: false, kind: "desktop", errorCode: "BAD_REF", blocked: "bad_ref", text: `ref「${a.ref}」は今の画面の一覧にありません。gui_look の結果にある [ref=…] の番号で指定してください。` };
+    }
+    // 共有フォルダーのファイルの変化は、この 1 手の前後の差で拾う（保存・名前を付けて保存・ダイアログのボタンのどれでも）
+    const mayWrite = a.type === "gui_save" || a.type === "gui_key" || a.type === "gui_click" || a.type === "gui_type";
+    const before = mayWrite ? await this.sharedIndex() : null;
+    const r: RpcResponse = await this.rpc.call(op, args, op === "gui.open" ? 110_000 : 100_000);
+    this.recordEvents(r.events, step, now);
+    const base = { kind: "desktop" as const, rpcMs: r.ms, rtt: r.rtt };
+    if (!r.ok) {
+      const code = r.error?.code ?? "ERROR";
+      const driverSide = code === "RPC_TIMEOUT" || code === "RPC_CLOSED" || code === "BAD_REF" || code === "NO_DESKTOP" || code === "ATSPI_ERROR";
+      const blocked = code === "BAD_REF" ? "bad_ref" : code === "NO_DESKTOP" ? "invalid_action" : driverSide ? "driver_error" : undefined;
+      return { ...base, ok: false, errorCode: code, errorDetail: r.error?.detail, blocked, text: `うまくいきませんでした: ${r.error?.message ?? code}` };
+    }
+    const res = r.result as { windows?: { id: string; title: string }[]; snapshot?: string; screenshot_b64?: string; opened?: string; count?: number; truncated?: boolean; action_note?: string };
+    const windows = res.windows ?? [];
+    let shotPath: string | undefined;
+    if (res.screenshot_b64) {
+      shotPath = ctx.log.saveScreenshot(`${String(step).padStart(3, "0")}-${this.id}.jpg`, res.screenshot_b64);
+      ctx.log.fact(now, "screenshot", { actor: this.id, step, path: shotPath, kind: "desktop", windows: windows.map((w) => w.title) });
+    }
+    const changed: string[] = [];
+    if (before) {
+      const after = await this.sharedIndex();
+      if (after) {
+        for (const [p, sig] of after) {
+          const prev = before.get(p);
+          if (prev === sig) continue;
+          ctx.log.fact(now, prev === undefined ? "file_created" : "file_modified", { actor: this.id, step, path: p, via: "gui", bytes: Number(sig.split(":")[0]) });
+          changed.push(p);
+        }
+        if (changed.length) ctx.markDirty();
+      }
+    }
+    const winLines = windows.length ? `開いている窓:\n${windows.map((w) => `- ${w.title || "(無題)"}`).join("\n")}` : "開いている窓はありません。";
+    let text: string;
+    let snapPath: string | undefined;
+    if (a.type === "gui_look") {
+      this.lastGui = res.snapshot ?? "";
+      text = `${winLines}\n\n画面の部品（[ref=…] の番号で gui_click できます）:\n${res.snapshot || "(見える部品がありません)"}`;
+      snapPath = ctx.log.saveSnapshot(`${String(step).padStart(3, "0")}-${this.id}.txt`, text);
+    } else if (a.type === "gui_open") {
+      this.lastGui = null;
+      text = `開きました: ${res.opened ?? a.target}\n${winLines}`;
+    } else if (a.type === "gui_windows" || a.type === "gui_shot") {
+      text = winLines;
+    } else {
+      text = `${res.action_note ?? "操作しました。"}\n${winLines}${changed.length ? `\nファイルが書き換わりました: ${changed.join(", ")}` : ""}`;
+    }
+    return { ...base, ok: true, text, screenshot: shotPath, snapshot: snapPath };
+  }
+
+  // ------------------------------------------------------------------
+  // Checkpoint: Actor の記憶と状態（メモ・会話の履歴・次に動ける時刻の元になるもの）を JSON にして出し入れする。
+  exportState(): ActorState {
+    return {
+      history: this.history.map((h) => ({ ...h })),
+      listedMail: [...this.listedMail],
+      readMail: [...this.readMail],
+      discoveredMail: [...this.discoveredMail],
+      lastBrowser: this.lastBrowser ? { ...this.lastBrowser } : null,
+      lastWasBrowser: this.lastWasBrowser,
+      lastResult: this.lastResult,
+      lastGui: this.lastGui,
+      steps: this.steps,
+      consecutiveBlocked: this.consecutiveBlocked,
+      dwell: { ...this.dwell },
+      still: { ...this.still },
+      repeat: { ...this.repeat },
+      capped: this.capped,
+      waited: this.waited,
+      notes: [...this.notes],
+      // 2c の状態。既定の値（空・false）のときは出さず、2b の Checkpoint とキーの並びも digest も変えない
+      ...(this.readMemory.length ? { readMemory: this.readMemory.map((e) => ({ ...e })) } : {}),
+      ...(this.engaged ? { engaged: true } : {}),
+    };
+  }
+
+  importState(s: ActorState): void {
+    this.history = s.history.map((h) => ({ ...h }));
+    this.listedMail = new Set(s.listedMail);
+    this.readMail = new Set(s.readMail);
+    this.discoveredMail = new Set(s.discoveredMail);
+    this.lastBrowser = s.lastBrowser ? { ...s.lastBrowser } : null;
+    this.lastWasBrowser = s.lastWasBrowser;
+    this.lastResult = s.lastResult;
+    this.lastGui = s.lastGui;
+    this.steps = s.steps;
+    this.consecutiveBlocked = s.consecutiveBlocked;
+    this.dwell = { ...s.dwell };
+    this.still = { ...s.still };
+    this.repeat = { ...s.repeat };
+    this.capped = s.capped;
+    this.waited = s.waited;
+    this.notes = [...s.notes];
+    this.readMemory = (s.readMemory ?? []).map((e) => ({ ...e }));
+    this.engaged = Boolean(s.engaged);
+  }
+
+  /** 戻した直後、開いていたページを新しいブラウザーで開き直し、画面の一覧（ref）を今のものに揃える。 */
+  async rehydrateBrowser(): Promise<{ url: string; ok: boolean } | null> {
+    const lb = this.lastBrowser;
+    if (!lb || !/^https?:/.test(lb.url)) return null;
+    const r = await this.rpc.call("browser.goto", { url: lb.url, screenshot: false }, 60_000);
+    if (!r.ok) return { url: lb.url, ok: false };
+    const res = r.result as { url: string; title: string; snapshot: string };
+    this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot };
+    return { url: res.url, ok: true };
+  }
+
+  /** Workstation のブラウザーが拾った出来事（HTTP エラー・JS エラー・対象外への移動など）を facts にする。 */
+  private recordEvents(events: RpcEvent[], step: number, now: number): void {
+    for (const e of events) {
+      const { ts, type, ...rest } = e;
+      this.ctx.log.fact(now, type, { actor: this.id, step, browser_ts: ts, ...rest });
+    }
+  }
+}

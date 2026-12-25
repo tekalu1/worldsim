@@ -1,0 +1,397 @@
+// workstation/screen.mjs（画面の見え方の組み直しと、操作の結果の正直さ）の試験。
+// 純粋な部分は文字だけで、ブラウザーに触る部分はホストに入っている Chrome（scripts/ui-lib.mjs と同じ探し方）で確かめる。
+// Chrome が無い環境では、ブラウザーの試験だけ飛ばす。
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { chromium, type Browser, type Page } from "playwright-core";
+
+const screenPath = path.resolve(import.meta.dirname, "..", "..", "workstation", "screen.mjs");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const S = (await import(pathToFileURL(screenPath).href)) as any;
+
+// Phase 2c B trial-05 の 17 手目の画面（Pleiad の最初の画面）を縮めたもの
+const BEFORE = [
+  "- generic [ref=e1]:",
+  "  - complementary [ref=e2]:",
+  '    - button "設定" [ref=e80]',
+  '  - dialog "Pleiad へようこそ" [ref=e84]:',
+  '    - heading "Pleiad へようこそ" [active] [level=2] [ref=e87]',
+  '    - button "会話を始める" [ref=e112]',
+  "  - main [ref=e113]:",
+  '    - textbox "メッセージ" [ref=e141]:',
+  "      - /placeholder: Ctrl+Enter で送信",
+  "      - text: Ctrl+Enter で送信",
+  '    - button "送信（Ctrl+Enter）" [ref=e160]',
+].join("\n");
+
+describe("composeScreen（文字だけ）", () => {
+  test("手前の窓を先に出し、後ろの画面は番号を外して後ろに置く", () => {
+    const echoes = S.placeholderEchoes(BEFORE.split("\n"));
+    assert.equal(echoes.length, 1);
+    assert.equal(echoes[0].ref, "e141");
+    const out: string = S.composeScreen(BEFORE, { top: { name: "Pleiad へようこそ", alpha: 0.5, light: false, blur: false, line: 3 }, emptyFields: echoes });
+    const lines = out.split("\n");
+    assert.match(lines[0], /画面の手前に「Pleiad へようこそ」の窓が開いています。後ろの画面は暗くなっていて、押したり入力したりできません/);
+    assert.equal(lines[1], '- dialog "Pleiad へようこそ" [ref=e84]:');
+    assert.equal(lines[3], '  - button "会話を始める" [ref=e112]');
+    const back = out.slice(out.indexOf("［ここから後ろの画面"));
+    assert.ok(back.includes('textbox "メッセージ"'));
+    assert.ok(!/\[ref=/.test(back), "後ろの画面に番号が残っている");
+    // 空の欄の薄い字は、中身の text として出さない。欄の行に「空」と、薄い字の案内を書く（Phase 3e）
+    assert.ok(!/- text: Ctrl\+Enter で送信/.test(out));
+    assert.ok(out.includes('- textbox "メッセージ" （空。薄い字で「Ctrl+Enter で送信」と表示）'), out);
+    assert.ok(!/\/placeholder/.test(out), "案内の行が二重に残っている");
+    // 答え・ヒントは書かない
+    assert.ok(!/閉じて|閉じる|から入力|押してください/.test(lines[0]));
+  });
+
+  test("後ろの見た目を確かめられないときは、暗さや白さを書かない", () => {
+    const out: string = S.composeScreen(BEFORE, { top: { name: "確認", alpha: 0, light: false, blur: false, line: 3 } });
+    const first = out.split("\n")[0];
+    assert.equal(first, "［画面の手前に「確認」の窓が開いています。後ろの画面は押したり入力したりできません］");
+    assert.ok(!/暗く|白っぽく|ぼやけ|見えていますが/.test(first), first);
+  });
+
+  test("手前の窓が無ければ、並びはそのまま", () => {
+    assert.equal(S.composeScreen(BEFORE, {}), BEFORE);
+  });
+
+  test("inert の部分は根に印を付け、中の番号を外す", () => {
+    const out: string = S.composeScreen(BEFORE, { inertLines: [6] });
+    assert.ok(out.includes("  - main [反応しない]:"));
+    assert.ok(out.includes('    - textbox "メッセージ":'));
+    assert.ok(out.includes('[ref=e112]'), "inert の外の番号は残る");
+  });
+
+  test("空の印の文言: 案内が無ければ（空）、あれば薄い字の案内を添える（長い案内は詰める）", () => {
+    assert.equal(S.emptyMark(""), "（空）");
+    assert.equal(S.emptyMark(null), "（空）");
+    assert.equal(S.emptyMark("  例:  ノートPC 1台 "), "（空。薄い字で「例: ノートPC 1台」と表示）");
+    const long = S.emptyMark("あ".repeat(80));
+    assert.ok(long.includes(`「${"あ".repeat(60)}…」`), long);
+  });
+
+  test("値の無い欄の行に（空）。値のある欄・パスワードの欄には付けない", () => {
+    const snap = [
+      "- main [ref=e1]:",
+      '  - textbox "件名" [ref=e2]',
+      '  - textbox "品目" [ref=e3]:',
+      "    - /placeholder: 例: ノートPC 1台",
+      '  - textbox "申請者" [ref=e4]: 遠藤 沙織',
+      '  - textbox "暗証" [ref=e5]: abc123',
+    ].join("\n");
+    // readScreen と同じ組み方: 木の欄の行に、ページで読んだ値（パスワードは伏せ字）を足す
+    const read: Record<string, { value: string; secret: boolean; phAttr: string | null }> = {
+      e2: { value: "", secret: false, phAttr: null },
+      e3: { value: "", secret: false, phAttr: "例: ノートPC 1台" },
+      e4: { value: "遠藤 沙織", secret: false, phAttr: null },
+      e5: { value: "••••••", secret: true, phAttr: null },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const fields = S.fieldLines(snap.split("\n")).map((f: any) => ({ ...f, ...read[f.ref] }));
+    assert.equal(fields.length, 4);
+    const out: string = S.composeScreen(snap, { fields });
+    assert.ok(out.includes('  - textbox "件名" [ref=e2] （空）'), out);
+    assert.ok(out.includes('  - textbox "品目" [ref=e3] （空。薄い字で「例: ノートPC 1台」と表示）'), out);
+    assert.ok(!/\/placeholder/.test(out), out);
+    assert.ok(out.includes('  - textbox "申請者" [ref=e4]: 遠藤 沙織'), out);
+    assert.ok(!/申請者.*（空/.test(out), out);
+    assert.ok(!/暗証.*（空/.test(out), out);
+    assert.ok(!out.includes("abc123"), "パスワードの値が出ている");
+    assert.ok(out.includes('  - textbox "暗証" [ref=e5]: ••••••'), out);
+  });
+
+  test("消えた知らせを頭に出す", () => {
+    const out: string = S.composeScreen("- main [ref=e1]", { faded: ["保存しました"] });
+    assert.equal(out.split("\n")[0], "［少し前に画面に出て、今は消えている知らせ:「保存しました」］");
+  });
+});
+
+const EXE = [
+  process.env.WORLDSIM_CHROME,
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+].find((p) => p && fs.existsSync(p));
+
+describe("ブラウザーで（ホストの Chrome）", { skip: EXE ? false : "Chrome が見つからない" }, () => {
+  let browser: Browser;
+  let page: Page;
+  before(async () => {
+    browser = await chromium.launch({ executablePath: EXE, headless: true });
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "ja-JP" });
+    await ctx.addInitScript(S.liveRegionWatcher);
+    page = await ctx.newPage();
+  });
+  after(async () => {
+    await browser?.close();
+  });
+
+  const open = async (body: string) => {
+    await page.goto(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html lang="ja"><body>${body}</body></html>`)}`);
+    await page.waitForTimeout(100);
+  };
+  const refOf = (snap: string, re: RegExp) => {
+    const line = snap.split("\n").find((l) => re.test(l));
+    assert.ok(line, `${re} の行が無い:\n${snap}`);
+    return /\[ref=((?:f\d+)?e\d+)\]/.exec(line)![1];
+  };
+  const loc = (ref: string) => page.locator(`aria-ref=${ref}`);
+  const code = async (p: Promise<unknown>) => {
+    try {
+      await p;
+      return "OK";
+    } catch (e) {
+      return (e as { code?: string }).code ?? String(e);
+    }
+  };
+
+  test("showModal の窓: 手前に窓・後ろは番号なし。後ろの欄への fill と click は INERT で断る", async () => {
+    await open(`
+      <main><h1>受信箱</h1><textarea aria-label="メッセージ"></textarea><button>送信</button></main>
+      <dialog id="d" aria-labelledby="t"><h2 id="t">ようこそ</h2><p>はじめに設定を選びます。</p><button>始める</button></dialog>
+      <script>document.getElementById("d").showModal()</script>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    // 生の snapshot は、窓と後ろの欄を同じ並びで出す（直す前の歪み）
+    assert.match(raw, /textbox "メッセージ" \[ref=(f\d+)?e\d+\]/);
+    const { text, layers } = await S.readScreen(page, raw);
+    assert.equal(layers.top.kind, "native");
+    assert.equal(layers.top.name, "ようこそ");
+    const lines = text.split("\n");
+    assert.match(lines[0], /^［画面の手前に「ようこそ」の窓が開いています。後ろの画面は少し暗くなっていて、押したり入力したりできません］$/);
+    assert.match(lines[1], /^- dialog "ようこそ" \[ref=(f\d+)?e\d+\]/);
+    assert.match(text, /button "始める".* \[ref=(f\d+)?e\d+\]/);
+    const back = text.slice(text.indexOf("［ここから後ろの画面"));
+    assert.match(back, /textbox "メッセージ"/);
+    assert.ok(!/\[ref=/.test(back));
+
+    const box = refOf(raw, /textbox "メッセージ"/);
+    // Playwright だけでは、inert の欄への fill が成功で返る（文字はどこにも入らない）
+    assert.equal(await code(loc(box).fill("テスト", { timeout: 3000 })), "OK");
+    assert.equal(await loc(box).inputValue(), "");
+    // 直した後は、押す前に断る
+    const err = await S.preflight(loc(box), "fill").catch((e: Error) => e);
+    assert.equal((err as { code: string }).code, "INERT");
+    assert.equal((err as Error).message, "入力できませんでした（画面の手前に「ようこそ」の窓が開いていて、後ろの画面は反応しません）");
+    assert.equal(await code(S.preflight(loc(refOf(raw, /button "送信"/)), "click")), "INERT");
+    // 窓の中のボタンは押せる
+    assert.equal(await code(S.preflight(loc(refOf(raw, /button "始める"/)), "click")), "OK");
+  });
+
+  test("透明な ::backdrop の窓: 暗いとは書かず、押せないことだけを書く", async () => {
+    await open(`
+      <style>dialog::backdrop{background:transparent}</style>
+      <main><h1>受信箱</h1><button>送信</button></main>
+      <dialog id="d" aria-labelledby="t"><h2 id="t">確認</h2><button>はい</button></dialog>
+      <script>document.getElementById("d").showModal()</script>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const { text, layers } = await S.readScreen(page, raw);
+    assert.equal(layers.top.kind, "native");
+    assert.equal(text.split("\n")[0], "［画面の手前に「確認」の窓が開いています。後ろの画面は押したり入力したりできません］");
+  });
+
+  test("覆われたボタン: 押す前に CLICK_INTERCEPTED と、覆っている物の名前を返す", async () => {
+    await open(`
+      <button id="b" style="position:absolute;left:40px;top:40px;width:120px;height:40px">保存</button>
+      <div style="position:fixed;left:0;top:0;width:400px;height:200px;background:#fff">
+        <p>お知らせ: 明日は点検のため止まります</p></div>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const t0 = Date.now();
+    const err = await S.preflight(loc(refOf(raw, /button "保存"/)), "click").catch((e: Error) => e);
+    assert.equal((err as { code: string }).code, "CLICK_INTERCEPTED");
+    assert.match((err as Error).message, /^押せませんでした（手前に「お知らせ: 明日は点検のため止まります」の部品が重なっています）$/);
+    assert.ok(Date.now() - t0 < 4500, "5 秒の待ちより先に断る");
+  });
+
+  test("inert の部分: 印が付き、fill は INERT で断る", async () => {
+    await open(`<section aria-label="入力"><input aria-label="名前"></section><div inert><label>電話<input aria-label="電話"></label></div>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const { text } = await S.readScreen(page, raw);
+    assert.match(text, /\[反応しない\]/);
+    assert.match(text, /textbox "名前" \[ref=(f\d+)?e\d+\]/);
+    assert.ok(!/textbox "電話" \[ref=/.test(text), `inert の中に番号が残っている:\n${text}`);
+    const err = await S.preflight(loc(refOf(raw, /textbox "電話"/)), "fill").catch((e: Error) => e);
+    assert.equal((err as { code: string }).code, "INERT");
+    assert.equal((err as Error).message, "入力できませんでした（その部分は押しても入力しても反応しません）");
+  });
+
+  test("入れた文字が入らない欄: VALUE_NOT_SET。違う中身になる欄は一言を返す", async () => {
+    await open(`<input aria-label="消える" oninput="this.value=''"><input aria-label="大文字" oninput="this.value=this.value.toUpperCase()">`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const a = loc(refOf(raw, /textbox "消える"/));
+    const pre = await S.preflight(a, "fill");
+    await a.fill("abc");
+    const err = await S.verifyFill(a, "abc", pre.value, null).catch((e: Error) => e);
+    assert.equal((err as { code: string }).code, "VALUE_NOT_SET");
+    assert.equal((err as Error).message, "入力できませんでした（欄は空のままです）");
+    const b = loc(refOf(raw, /textbox "大文字"/));
+    await b.fill("abc");
+    assert.equal(await S.verifyFill(b, "abc", "", null), "欄には「ABC」と入っています（入れた文字と違います）。");
+  });
+
+  test("contenteditable の空の欄: 薄い字の案内を中身として出さない。入れたら中身が出る", async () => {
+    await open(`
+      <style>[data-empty=true]::before{content:attr(placeholder);position:absolute;left:12px;top:9px;color:#999;pointer-events:none}</style>
+      <div role="textbox" aria-label="メッセージ" contenteditable="true" data-empty="true" placeholder="Ctrl+Enter で送信"
+        oninput="this.dataset.empty = this.textContent.trim() ? 'false' : 'true'"></div>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    // 生の snapshot は、::before の薄い字を中身の text として出す（直す前の歪み）
+    assert.match(raw, /- text: Ctrl\+Enter で送信/);
+    const { text } = await S.readScreen(page, raw);
+    assert.ok(!/- text: Ctrl\+Enter で送信/.test(text), `空の欄に案内が中身として出ている:\n${text}`);
+    assert.match(text, /textbox "メッセージ" \[ref=(?:f\d+)?e\d+\] （空。薄い字で「Ctrl\+Enter で送信」と表示）/);
+    const box = loc(refOf(raw, /textbox "メッセージ"/));
+    await box.fill("会議の案内です");
+    assert.equal(await S.verifyFill(box, "会議の案内です", "", null), null);
+    const raw2 = await page.ariaSnapshot({ mode: "ai" });
+    // 生の snapshot には、入れた文字が出ない（role=textbox の contenteditable の中の文字は出さない）
+    assert.ok(!raw2.includes("会議の案内です"));
+    const after = await S.readScreen(page, raw2);
+    assert.match(after.text, /- text: "会議の案内です"/);
+    assert.ok(!/placeholder|薄い字|（空/.test(after.text), `中身のある欄に薄い字の案内か空の印が出ている:\n${after.text}`);
+  });
+
+  test("行頭の「- 」を箇条書きに変える欄: 書式だけの違いは「入れた文字と違います」と言わない。中身が違えば言う", async () => {
+    // Markdown のエディターの真似: 入った文字の行頭の「- 」「# 」を、箇条書き・見出しとして描き直す（innerText から記号が消える）
+    await open(`
+      <div role="textbox" aria-label="メッセージ" contenteditable="true" id="md"></div>
+      <script>
+        window.render = (s) => {
+          const md = document.getElementById("md");
+          md.innerHTML = "";
+          for (const l of s.split("\\n")) {
+            const m = /^- (.*)$/.exec(l), h = /^# (.*)$/.exec(l);
+            const el = document.createElement(m ? "li" : h ? "h3" : "p");
+            el.textContent = m ? m[1] : h ? h[1] : l;
+            md.appendChild(el);
+          }
+        };
+      </script>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const box = loc(refOf(raw, /textbox "メッセージ"/));
+    const text = "# 定例会議\n条件:\n- 日時: 来週月曜 10:00〜11:00\n- 場所: **大会議室**";
+    await page.evaluate((t) => (window as unknown as { render: (s: string) => void }).render(t), text);
+    assert.equal(await S.verifyFill(box, text, "", null), null);
+    await page.evaluate(() => (window as unknown as { render: (s: string) => void }).render("- 日時: 来週火曜"));
+    assert.match(String(await S.verifyFill(box, "- 日時: 来週月曜", "", null)), /入れた文字と違います/);
+  });
+
+  test("パスワードの欄は伏せ字のまま。select は選ばれている項目", async () => {
+    await open(`<input type="password" aria-label="合言葉"><select aria-label="部署"><option value="1">総務部</option><option value="2" selected>事業企画部</option></select>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const pw = loc(refOf(raw, /textbox "合言葉"/));
+    await pw.fill("abc123");
+    assert.equal(await S.verifyFill(pw, "abc123", "", null), null);
+    const { text } = await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }));
+    assert.ok(!text.includes("abc123"), text);
+    assert.ok(!/- text: "2"/.test(text), text);
+  });
+
+  test("値の無い欄に（空）。薄い字だけの欄は案内を添える。値のある欄・パスワードの値は出さない（Phase 3e）", async () => {
+    await open(`<form>
+      <label>件名 <input name="t"></label>
+      <label>品目 <input name="i" placeholder="例: ノートPC 1台"></label>
+      <input name="q" type="search" placeholder="検索するキーワード">
+      <label>申請者 <input name="a" value="遠藤 沙織"></label>
+      <label>理由 <textarea name="r"></textarea></label>
+      <label>メモ <textarea name="m">持ち込み用</textarea></label>
+      <label>合言葉 <input type="password" name="pw"></label>
+      <label>暗証 <input type="password" name="pw2" value="abc123"></label>
+      <div role="textbox" aria-label="本文" contenteditable="true"></div>
+      <label>空白だけ <input name="w" value="   "></label>
+    </form>`);
+    const { text } = await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }));
+    const line = (re: RegExp) => text.split("\n").find((l: string) => re.test(l)) ?? "";
+    assert.match(line(/textbox "件名"/), /\] （空）$/, text);
+    assert.match(line(/textbox "品目"/), /\] （空。薄い字で「例: ノートPC 1台」と表示）$/, text);
+    assert.match(line(/searchbox/), /（空。薄い字で「検索するキーワード」と表示）$/, text);
+    assert.match(line(/textbox "理由"/), /\] （空）$/, text);
+    assert.match(line(/textbox "合言葉"/), /\] （空）$/, text);
+    assert.match(line(/textbox "本文"/), /\] （空）$/, text);
+    assert.match(line(/textbox "空白だけ"/), /\] （空）/, text);
+    assert.ok(!/申請者.*（空|メモ.*（空|暗証.*（空/.test(text), text);
+    assert.match(text, /遠藤 沙織/);
+    assert.match(text, /持ち込み用/);
+    assert.ok(!text.includes("abc123"), "パスワードの値が出ている");
+    assert.match(line(/textbox "暗証"/), /••••••/, text);
+    assert.ok(!/\/placeholder|- text: 例: ノートPC/.test(text), `案内が中身として残っている:\n${text}`);
+    // 入れると印が消える
+    await loc(refOf(await page.ariaSnapshot({ mode: "ai" }), /textbox "件名"/)).fill("ノートPC の申請");
+    const after = (await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }))).text;
+    assert.ok(!/textbox "件名".*（空/.test(after), after);
+  });
+
+  test("aria-modal の窓と後ろの幕: 手前の窓として扱い、幕に覆われたボタンは CLICK_INTERCEPTED", async () => {
+    await open(`
+      <main><button id="m">メニュー</button><p>本文</p></main>
+      <div style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div>
+      <div role="dialog" aria-modal="true" aria-label="確認" style="position:fixed;left:400px;top:200px;width:300px;height:200px;background:#fff">
+        <p>本当に消しますか</p><button>はい</button></div>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const { text, layers } = await S.readScreen(page, raw);
+    assert.equal(layers.top.kind, "aria");
+    assert.match(text.split("\n")[0], /^［画面の手前に「確認」の窓が開いています。後ろの画面は暗くなっていて/);
+    assert.equal(await code(S.preflight(loc(refOf(raw, /button "メニュー"/)), "click")), "CLICK_INTERCEPTED");
+    assert.equal(await code(S.preflight(loc(refOf(raw, /button "はい"/)), "click")), "OK");
+  });
+
+  test("アプリ全体を包む固定の枠は、幕と見なさない", async () => {
+    await open(`
+      <div style="position:fixed;inset:0;display:flex">
+        <nav style="width:200px"><button>受信箱</button></nav>
+        <main style="flex:1"><button>作成</button></main>
+        <div role="dialog" aria-modal="true" aria-label="小窓" style="position:absolute;right:10px;bottom:10px;width:200px;height:100px">x</div>
+      </div>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const { layers } = await S.readScreen(page, raw);
+    assert.equal(layers.top, null);
+    assert.equal(await code(S.preflight(loc(refOf(raw, /button "作成"/)), "click")), "OK");
+  });
+
+  test("使えない状態のボタン: DISABLED（5 秒待たない）", async () => {
+    await open(`<button disabled>送信</button>`);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    assert.equal(await code(S.preflight(loc(refOf(raw, /button "送信"/)), "click")), "DISABLED");
+  });
+
+  test("出て消えた知らせ: 次に見たときに頭に出る", async () => {
+    await open(`<div role="status" id="s"></div><button onclick="s.textContent='保存しました';setTimeout(()=>s.textContent='',300)">保存</button>`);
+    await page.getByRole("button", { name: "保存" }).click();
+    await page.waitForTimeout(600);
+    const { text } = await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }));
+    assert.equal(text.split("\n")[0], "［少し前に画面に出て、今は消えている知らせ:「保存しました」］");
+    // 一度伝えたら、次は出さない
+    const again = await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }));
+    assert.ok(!again.text.includes("保存しました"));
+  });
+
+  test("読み上げ専用（sr-only）の知らせは、人の目に見えないので出さない", async () => {
+    const sr = "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap";
+    await open(`<div role="status" id="s" style="${sr}"></div><button onclick="s.textContent='今は 日本語 で表示しています';setTimeout(()=>s.textContent='',300)">切り替え</button>`);
+    await page.getByRole("button", { name: "切り替え" }).click();
+    await page.waitForTimeout(1400);
+    const { text } = await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }));
+    assert.ok(!text.includes("消えている知らせ"), text);
+  });
+
+  test("透明から現れる知らせは、見えた後に消えれば出す", async () => {
+    await open(`<style>#s{opacity:0;transition:opacity .2s}#s.on{opacity:1}</style><div role="status" id="s"></div>
+      <button onclick="s.textContent='送りました';requestAnimationFrame(()=>s.classList.add('on'));setTimeout(()=>{s.classList.remove('on');s.textContent=''},900)">送る</button>`);
+    await page.getByRole("button", { name: "送る" }).click();
+    await page.waitForTimeout(1500);
+    const { text } = await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }));
+    assert.equal(text.split("\n")[0], "［少し前に画面に出て、今は消えている知らせ:「送りました」］");
+  });
+
+  test("キーを押す前の、選ばれている所", async () => {
+    await open(`<input aria-label="件名"><button>送る</button>`);
+    assert.equal(await S.focusWords(page), "どの欄もボタンも選ばれていない状態で");
+    await page.getByRole("textbox", { name: "件名" }).focus();
+    assert.equal(await S.focusWords(page), "「件名」の欄で");
+  });
+});

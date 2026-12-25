@@ -1,0 +1,314 @@
+# WorldSim — 構成と使い方
+
+World（職場）に LLM の Actor を置き、Scenario どおりに業務をさせて、対象アプリ（今回は Pleiad）の摩擦を観測する。
+Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直スライス。Phase 1 で Run×N（並列）・後付けの Judge と再現率 k/N・摩擦の spec の自動生成と実行・Compare・MCP サーバーを足した。
+成果物のファイルの形は [`artifact-schema.md`](artifact-schema.md)。
+
+## 1. モデルとコードの対応
+
+| 仕様の概念 | 置き場所 | 中身 |
+|---|---|---|
+| World | `worlds/*.yaml` → `src/schema.ts`（zod）/ `src/load.ts` | Infrastructure（Services・Workstations）+ Actors + Topology（Locations）。Docker Compose が状態の唯一の正 |
+| Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ StopCondition |
+| Run(World, Scenario) | `src/run.ts`（1 試行）/ `src/trials.ts`（×N） | インフラを上げる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
+| Analyze(Run) | `src/analyze.ts`（試行の規則）/ `src/judge.ts`（Judge・まとまり）/ `src/specs.ts`（spec）/ `src/run-analysis.ts`（Run の集計） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦の Playwright spec を作り、まっさらな世界で走らせる → `analysis.json`・`digest.md` |
+| Compare(RunA, RunB) | `src/compare.ts` | 完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続（再現率の変化）。同じ Run の中では比べない |
+| AI の代役 | `src/standin.ts` | World の `ai_stand_in` で宣言。`.cache/` の Pleiad の写しの fake バックエンドに、名前の表示と返事の出どころだけを当てる（元のリポジトリは触らない）。返事は中継（下の §2.1）で LLM が作る |
+| MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `compare` / `list` |
+| Actor | `src/actor.ts` / `src/prompt.ts` / `src/actions.ts` | 観察 → LLM が JSON で 1 手選ぶ → Driver が実行 → 記録 → 時計を進める |
+| Driver | `workstation/agent.mjs`（Workstation の中）/ `src/infra/rpc.ts`（ホスト側） | Browser（Playwright）・File・Mail。`say`（発話）はホスト側で同室の Actor に届ける |
+| LLM | `src/llm/*` | 差し替え可能な口（`LlmProvider`）。`claude`（Claude Code CLI の headless）と `scripted` |
+
+仕様どおり **Rules 層・Preconditions 層は作っていない**。硬い制約は Docker / OS / アプリの現実に、業務上の決まりは世界の中の情報（メール・共有フォルダーの手順書）に置く。
+Actor の prompt・World の YAML・手順書には、起きてほしい摩擦や逃げ道を書かない。「テストだ」「シミュレーションだ」とも伝えない（`test/load.test.ts` が答え合わせの摩擦の語を禁じている）。
+
+## 2. 実行の流れ
+
+```
+cli.ts  worldsim run --world W --scenario S --out runs/<id>
+  └ run.ts
+      1. load.ts        YAML を読み zod で検証。resolveWorld が Pleiad の ref を commit に固定 → resolved_world.json
+      2. infra.ts       prepareImages  Pleiad: git archive → .cache/ → docker/pleiad.Dockerfile
+                                       Workstation: workstation/ の内容ハッシュのタグ（変わった時だけ build）
+                        writeCompose   compose.ts が docker-compose.yaml を生成
+                        up             docker compose up -d --wait（project = worldsim-<run_id>）
+      3. engine.ts      離散イベントループ（1 本の優先度つきキュー）
+      4. actor.ts       Actor の 1 手 = observe → LLM → execute → facts/actors を書く → 仮想時間を進める
+      5. collectEvidence  共有フォルダーの新ファイル・全メールの控えを runs/<id>/ に写す
+      6. down -v        名前付きボリュームごと消す（= 次の Run は必ず初期状態）
+      7. analyze.ts     metrics.json / digest.md
+
+cli.ts  worldsim run ... --runs N [--concurrency K]
+  └ trials.ts   イメージを 1 回だけ用意 → 空きメモリから並列の数を決める（1 試行 1500 MB 見当、上限 6）
+                → 試行ごとに run.ts（project worldsim-<run_id>-tNN、出力 trial-NN/）→ summary.json
+
+cli.ts  worldsim analyze runs/<id>
+  └ run-analysis.ts  試行ごとに analyze.ts → judge.ts（Judge・まとまり・k/N。judge.json があれば再利用、--rejudge で作り直す）
+                     → specs.ts（k/N の高い app_ux / system_error の摩擦を spec に → まっさらな世界で実行）→ analysis.json / digest.md
+```
+
+### 2.1 AI の代役と中継
+
+World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは `.cache/` の写しに差し替えを当てて作る（タグ `…-si<hash>`）。当てるのは fake バックエンドの名前・説明・アカウント名の表示と、利用者の発言への返事の出どころだけ（当て所の数が違えば止める）。
+返事は Pleiad の中の小さな中継（127.0.0.1 だけで待つ。Workstation からは届かない）が受け、`docker exec` の標準入出力でホストの `AiRelay` へ渡し、ホストが LLM（既定 haiku、isolated）で作って返す。Engine は中継の返事が落ち着くまで仮想時計を進めない。
+代役は文を返すだけで、ファイルを作る・コマンドを実行するといった本物の AI の道具は持たない。記録と digest には「AI は代役」と書く。
+
+### 2.2 事前設定（Scenario の `pleiad_config`）
+
+管理者が前もって済ませた設定（ログイン・作業フォルダーと会話の用意・最初の 1 通）を、世界の状態として置く Event。Pleiad の中から自分の WS に命令を送る（`core/worldsim-setup.mjs`）。Actor への手がかりは足さない。
+
+### 仮想時計
+
+`engine.ts` は (時刻, 種別[イベント < Actor], 連番) の順に取り出す。仮想時計は「各 Actor の `next_available_at` と Scenario event の `at` の早い方」へ飛ぶ。
+1 手の仮想所要時間は `actions.ts` の `durationMs`（click 3 秒、read_mail 20 秒、wait は指定分…）。**LLM の待ち時間は仮想時間に入れない**（実時間でだけ計る）。
+メールが届く・同室の Actor が `say` するなど、他の Actor に影響する出来事は `wake()` で待機中（idle / `wait`）の Actor を起こす。手の途中の Actor は邪魔しない。
+停止は `stop.at` の到達、StopCondition（`message_exists` / `mail_exists` / `new_files`。`message_exists` はメールでもその場の発言でも「X から Y へ〜を伝えた」を数える。判定は facts と世界の中身だけで、`actors.jsonl` は見ない）、全員が finish して静止、Run ごとの上限（`limits`）のどれか。上限を超えたら `limit_exceeded` を記録して止める。
+
+### Docker の構成（`compose.ts`）
+
+- ネットワークは `internal: true`（Pleiad・Workstation はインターネットに出られない）。`ports:` は 1 つも書かない。制御は `docker exec -i <ws> node /opt/ws/agent.mjs` の標準入出力（ホストに開くポートは 0 個）。
+- 状態は名前付きボリュームだけ: `pleiad-data` / `mailpit-data` / `shared` / `home-<ws>`。`down -v` で全部が初期状態に戻る。
+- `shared-init`（一度だけ走る）が共有フォルダーに初期ファイル（Pleiad 利用ガイド）を置く。Workstation は Pleiad・Mailpit（web_app があればそれも）が healthy になってから起動する。
+- `kind: web_app` は Workstation と同じイメージで `node /opt/control-app/server.js` を動かす小さな Service。アプリの置き場は読み取り専用で mount し、状態が要るときは共有フォルダーなどの名前付きボリュームに書く。Workstation の対象 host（`outside_target` の判定）には Pleiad と web_app が入る。
+- Pleiad は `AGENT_HOST_BACKENDS=fake`（本物の AI を呼ばない）。起動ログのトークン付き URL は、Deploy イベントの「お知らせメール」で Actor に渡る（`{{service.pleiad.url}}`）。
+- Workstation = `mcr.microsoft.com/playwright:v1.65.1-noble` + 小さな RPC エージェント。自分の home と共有フォルダー `/mnt/shared`、メール（Mailpit）を持つ。
+
+### Driver の RPC
+
+JSON Lines。要求 `{id, op, args}` → 応答 `{id, ok, result | error{code, message, detail?}, events, ms}`。`events` は事実（facts）になる。
+
+| op | 内容 |
+|---|---|
+| `browser.goto / click / fill / press / snapshot` | 観察は `page.ariaSnapshot({mode:"ai"})` を 450 行 / 9000 文字に刈ったもの。操作は snapshot の ref（`eN`）を指す |
+| `fs.ls / read / write / copy / move` | home と `/mnt/shared` |
+| `mail.list / read / send` | Mailpit（Actor は自分の宛先だけ見える） |
+| `sys.*` | ホスト専用（Actor は使えない）: メール投入（Scenario のイベント）、メール・ファイルの問い合わせ（StopCondition）、ready 確認 |
+
+ブラウザー操作で出る events（`facts.jsonl` の元）: `http_error`、`request_failed`、`js_console_error`、`js_page_error`、`js_dialog`、`outside_target`（対象アプリの外へ出た）、`nav_failed`、`ref_recovered` / `ref_gone`（後述）、`front_window` / `front_window_gone`（手前の窓が開いた・閉じた。後述）。
+
+#### ref の探し直し（`workstation/refs.mjs`）
+
+aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作り直すと古い番号は何にも解決しない。Actor は snapshot を見てから LLM の返事（約 4.5 秒）を待って押すので、Pleiad のように定期的に再描画するアプリでは、見えていたボタンを押せなかった（5 秒待って ELEMENT_TIMEOUT）。
+そこで、ref が解決しないときだけ、snapshot のときの役割 + 名前（同名が複数ある場合は出てきた順）で今の画面から探し直す（`ref_recovered`）。探し直せなければ `ELEMENT_GONE`（`ref_gone`）。
+名前の無い要素は探し直さない（別の要素を押す事故を避ける）。手前に別の要素が重なって押せない場合は `CLICK_INTERCEPTED`（アプリの現実なので Driver の失敗には数えない）。
+
+#### 人に見える画面に寄せる（Phase 3a、`workstation/screen.mjs`）
+
+アクセシビリティの木は「手前と後ろ」「反応しない部分」「消えた知らせ」を持たないので、そのままでは人の見え方とずれる。`readScreen` が snapshot の上に、どのアプリにも同じ規則で次を足す（Pleiad 用の分岐は無い）。書くのは目で見て分かる事実だけで、どうすればよいかは書かない。
+
+| 画面の状態 | 調べ方（ページの中） | snapshot での見え方 |
+|---|---|---|
+| 手前の窓（`<dialog>.showModal()` などトップレイヤー、`aria-modal`） | `:modal`。`aria-modal` は、窓の外を 5×5 の点で当てて、窓の外の部品が押せないか（85% 以上を覆う幕があり、外に押せる部品が無いか）で見る | 先頭に `［画面の手前に「題」の窓が開いています。後ろの画面は…押したり入力したりできません］`、続けて手前の窓、`［ここから後ろの画面…］` の下に後ろの画面（ref を外す）。幕の色・ぼかしが分かるときだけ「暗く / 白っぽく / ぼやけて」を言い分け、分からなければ見た目は書かない |
+| `inert` の部分 | `closest('[inert]')` | その行に ` [反応しない]`、中の ref を外す |
+| 値の無い入力欄（textbox・textarea・searchbox・contenteditable。Phase 3e） | 欄の値（空白だけも空）と `placeholder` / `aria-placeholder` | 欄の行に ` （空）`、薄い字の案内があれば ` （空。薄い字で「…」と表示）`。木に出ていた案内の行（`/placeholder`・`::before` の写し）は消す。以前は空の欄が `- textbox "件名"` とだけ出て、空なのか中身が読めないだけなのかが分からなかった（Phase 3c・3e の holdout で Actor が「入力欄の中身が見えない」と迷った） |
+| 入力済みの欄 | 欄の値（password は伏せ字、select は選んだ項目） | 案内の行を消し、木に出ない中身（contenteditable など）を `- text: "…"` で足す |
+| 出て消えた知らせ（`role=status`・`alert`・`aria-live`・`output`） | 初期化スクリプトの MutationObserver が文を覚える。人の目に見えていた物（大きさがあり、画面の中にあり、透明・`visibility:hidden`・`clip` で隠れていない。出た直後・0.3 秒・1 秒の時点で確かめる）だけを残し、読み上げ専用（sr-only）の知らせは出さない | 次の画面の先頭に 1 回だけ `［少し前に画面に出て、今は消えている知らせ:「…」］` |
+
+手前の窓が変わったときは facts に `front_window`（`name`・`kind`・`found_line`）/ `front_window_gone` を出す。
+
+操作の返事は、実際に起きたことに合わせる（以前はどれも「操作しました。」だった）。
+
+- 押す・入れる前に確かめる（`preflight`）: 後ろの画面や `inert` の部分 → `INERT`、使えない部品 → `DISABLED`、読み取り専用の欄 → `READONLY`、中心に別の部品が重なっていて、`click({trial:true})` でも押せない → `CLICK_INTERCEPTED`（重なっている部品の名前を言う）。
+- 入れた後に確かめる（`verifyFill`）: 欄が空のまま・前のままなら `VALUE_NOT_SET`。違う中身になったときと、入れた直後に消えたときは、成功のまま、その事実を書き添える。行頭の `- `・`1. `・`# `・`> `、`**`・`` ` `` などの記号と空白だけの違い（Markdown のエディターが箇条書き・見出しに描き直す）は、人の目には同じ中身なので「違う」と言わない。
+- 成功のときは `action_note`（「「送信」を押しました。」「「メッセージ」の欄に入れました。」「「メッセージ」の欄で Enter を押しました。」）。デスクトップは押した所・キーが届いた窓の題を書く。
+- これらのコードはアプリの現実なので、`agent_blocked` には数えない。
+
+デスクトップ（`atspi_dump.py`）も同じ考え方にする。`STATE_MODAL` の窓があれば先頭に `［「題」の窓が手前に開いています。同じアプリの後ろの窓は、押したり入力したりできません］` と書き、手前の窓 → ほかのアプリの窓 → `［ここから後ろの窓…］` の順に出す。後ろの窓の部品には番号を付けない（押せないので）。値の無い、入力できる欄（`text`・`entry`・`password text` で `STATE_EDITABLE`）には、ブラウザーと同じ言葉で ` （空）` / ` （空。薄い字で「…」と表示）` を付ける（薄い字は GTK の属性 `placeholder-text`。出さないツールキットでは「（空）」だけ）。パスワードの欄は、中身を名前の代わりに出さない。
+
+### Actor の 1 手（`actor.ts`）
+
+- 観察: 新着メール数、聞こえた `say`、直前の結果（2500 文字まで）、ブラウザー操作の直後だけ画面（snapshot）、自分のメモ。メール・ファイルの本文は読んだ直後の 1 手でしか見えないので、覚えておきたいことは `note` で自分のメモに書く（Phase 1。書いたメモはずっと見える）。
+- 履歴: 直近 12 手の `手 → 結果（考え 80 字）`。
+- 選べる手（`actions.ts`）: `goto click fill press look ls read_file write_file copy_file move_file inbox read_mail send_mail say note wait finish`。
+- ブラウザーの手の後の snapshot は `snapshots/NNN-<actor>.txt` に残す（spec を書くときの画面の手がかり）。
+- `agent_blocked`（Driver / LLM 側の詰まり。アプリの摩擦ではない）: `llm_error` / `llm_parse` / `invalid_action` / `bad_ref` / `driver_error`（RPC_TIMEOUT / RPC_CLOSED）。6 手続けて詰まったら、その Actor は止める。
+- 摩擦の事実（規則）: `no_visible_change`、`same_screen_dwell`（5/8/12 手）、`repeated_action`（3/5/8 回）、`screenshot`（手ごと）など。
+
+### LLM（`src/llm/`）
+
+- `claude`: `claude -p --output-format json --model haiku` を、シェルを介さず `claude.exe` として直接起動。prompt は標準入力、cwd は使い捨てのフォルダー、親の環境変数（Claude Code / Pleiad のもの）は渡さない。ツール無し・MCP 無し・セッションを残さない。120 秒で打ち切り。usage と cost を毎回記録する。
+  - プロファイル `isolated`（Phase 1 から既定。`--safe-mode --system-prompt`。Actor の演技に外の文脈が混ざらない）と `inherit`（ユーザーの CLAUDE.md / skills が読まれる。`--profile inherit` で明示したときだけ）。
+  - 起動を速くするため、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`（更新確認などの通信を止める）を付けて起動する（1 回の CLI の待ち 約 1.2 秒 → 約 0.5 秒）。`WORLDSIM_CLAUDE_NONESSENTIAL=on` で外せる。
+- Judge・spec の書き手・Compare の突き合わせ: 同じ `claude` の口で sonnet（`WORLDSIM_JUDGE_MODEL` で変えられる）、isolated。
+- `scripted`: Actor ごとの台本を順に返す（インフラと記録の確認用。`src/llm/demo.ts`）。
+
+## 3. 出力（1 試行のフォルダー。`--runs N` なら `runs/<run_id>/trial-NN/`。全体は [`artifact-schema.md`](artifact-schema.md)）
+
+| ファイル | 内容 |
+|---|---|
+| `resolved_world.json` | 検証済み World + 解決結果（Pleiad の commit、Actor の居場所など） |
+| `facts.jsonl` | 客観の記録。HTTP 4xx/5xx、JS エラー、ファイル作成・更新、メール送受信、同じ画面の滞在、操作の繰り返し、対象アプリの外への逸脱、スクリーンショットの印、Driver の事実 |
+| `actors.jsonl` | 主観の記録。手ごとの観察の冒頭・考え・選んだ手・結果・LLM の usage |
+| `screenshots/` | ブラウザー操作ごとの画面（JPEG） |
+| `digest.md` | 規則だけの Friction Digest（摩擦の候補を重みの大きい順に。Actor の考えと画面つき）。Judge は Phase 1 |
+| `metrics.json` | 指標（下の「指標」） |
+| `run_meta.json` / `mails.json` / `shared_files.json` / `outputs/` / `pleiad.log` | Run の要約、メールの控え、共有フォルダーの新ファイル、Pleiad のログ（token は伏せる） |
+
+### 指標（`metrics.json`）
+
+`wall`（実時間と LLM 待ちの割合）、`llm`（呼び出し数・トークン・コスト）、`browser_ops`（成功率・失敗コード別・平均 rtt）、`agent_blocked`（件数・率・理由別）、`app_signals`、`friction_signals`、`driver_signals`（`ref_recovered` / `ref_gone`）、`mails`、`files`、`infra`（`up_to_ready_ms`・`teardown_ms` など）。
+
+## 4. 使い方
+
+前提: Docker（Compose v2）、Node ≥ 22.16（開発は 24）、`claude` CLI（本物の LLM を使うとき）。Pleiad は World の `repo` / `ref` で指す（読み取りだけ。`git archive` で `.cache/` に展開する）。
+
+```bash
+npm install
+npm test                          # tsc でビルド → dist/ の単体テスト
+
+# 検証だけ（Docker は使わない）
+node dist/src/cli.js validate --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/validate1
+
+# 起動・初期化の時間だけ測る（Actor は走らせない）
+node dist/src/cli.js infra --world worlds/pleiad_team.yaml --out runs/infra-check1
+
+# 台本どおりに端から端まで（LLM を使わない）
+node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/scripted1 --llm scripted
+
+# 本物の LLM（Claude Code CLI、haiku）
+node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/real1 --llm claude --model haiku
+#   --profile isolated    外の文脈を混ぜない
+#   --keep                終わっても down しない（画面を見に行くとき。後で docker compose -p worldsim-<id> down -v）
+#   --max-llm-calls N / --max-wall-minutes N    上限を絞る
+
+#   --max-cost-usd X     試行ごとの費用の上限
+# 1 試行の記録から metrics.json / digest.md を作り直す
+node dist/src/cli.js analyze runs/real1
+
+# Phase 1: N 試行（並列）→ Judge・k/N・spec → 比べる
+node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/A --runs 3
+node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task_preconfigured.yaml --out runs/B --runs 3
+node dist/src/cli.js analyze runs/A          # --specs write（作るだけ）/ none、--rejudge、--min-k k
+node dist/src/cli.js analyze runs/B
+node dist/src/cli.js compare runs/A runs/B   # → runs/compare-A-vs-B/compare.md
+node dist/src/cli.js list
+node dist/src/cli.js mcp                     # stdio の MCP サーバー（MCP のクライアントの設定に command: node, args: [dist/src/cli.js, mcp]）
+node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出た URL のトークンで開く。下の「Studio」）
+```
+
+初回はイメージのビルド（Pleiad・Workstation）で時間がかかる。内容が同じなら 2 回目からはキャッシュを使う。
+
+### 計測・診断のスクリプト（`scripts/`、先に `npm run build`）
+
+| スクリプト | 用途 |
+|---|---|
+| `llm-breakdown.mjs <run>...` | LLM 1 呼び出しの内訳（API 時間・CLI の起動時間・トークン・コスト）と、待ち・見直しの手の割合 |
+| `reread-stats.mjs <run>...` | 同じメール・ファイルの読み直しの数（作業記憶が足りない目安） |
+| `probe-refs.mjs <out> [待ち秒] [N] [LLM 想定ms]` | LLM を使わずに、古い ref の押せる率を「探し直しなし / あり」で比べる（Driver の診断） |
+| `profile-check.mjs` | isolated と inherit で、Actor の LLM に入る外の文脈（トークン）を比べる |
+| `standin-check.mjs` | AI の代役の差し替えと中継を、Actor を走らせずに確かめる（画面の表示・返事・事前設定） |
+| `mcp-check.mjs [A] [B] [--run-scripted id]` | MCP の公式クライアントから `worldsim mcp` につないで、道具を呼んで確かめる |
+
+### Studio（`worldsim studio`、Phase 2a）
+
+Run Artifact を**読んで描く**だけの Web UI。エンジン・Judge には手を入れていない。描く元は [`artifact-schema.md`](artifact-schema.md) に書いたファイルだけ。
+
+```bash
+npm run build
+node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?token=…）を Chrome で開く。トークンは起動のたびに変わる
+```
+
+| 場所 | 中身 |
+|---|---|
+| `src/studio.ts` | HTTP サーバー（依存なし）。`serveStudio({port, root, runsDir, worldsDir, scenariosDir, token})` が `{url, origin, token, port, close()}` を返す |
+| `studio/` | `index.html`・`studio.css`・`studio.js`。tsc の外。サーバーがディスクから返す（直したらリロードだけ） |
+| `scripts/ui-smoke.mjs` | Playwright の smoke（試験用データで 3 画面を一通り操作。Dark / Light） |
+| `scripts/check-studio-css.mjs` | CSS の規則の検査（`border`・グラデーション・色付き `rgba`・丸い点・未定義トークン） |
+| `test/studio.test.ts` / `test/studio-fixture.ts` | API の試験と、試験用の Run Artifact（`fx-a`・`fx-b`。2b 用に `addPhase2bFixture` が `fx-cp`・`fx-br`・`fx-gui` を足す） |
+| `test/studio-phase2b.test.ts` | 2b の API の試験（親子の目録・`restore_check` の既知の欄だけ・**`checkpoints/` の中身をどの経路でも配らない**こと） |
+
+**画面**（上のタブ Studio / Analyze / Compare。右下の Inspector は Screen・Detail・JSONL）
+
+- Studio: 横軸は仮想時刻。行は Environment（Scenario の Event）と Actor ごと。クリップは 1 手か 1 つの Event。エラー・警告は丸い点ではなく線画アイコンの色で出す（`facts.jsonl` の `ok:false`・`http_error`・`limit_exceeded` と、Judge の所見の重さ）。試行 #1..#N の切り替え・再生・前後の手への移動
+- Analyze: 摩擦のまとまり（原因・重さ・k/N）、digest、`.spec.ts` とその結果。行を押すと根拠（写真・Detail・JSONL）を引き出しに出し、「Studio で開く」でその時刻へ飛ぶ
+- Compare: Run A・B を選ぶ。指標 4 つと、摩擦の解消 / 新規 / 継続。無い組は `--match title`（LLM なし・$0）で作る
+- Run: World × Scenario × N（1〜5）× `scripted` / `claude` で `worldsim run` を起動し、進み具合を出す。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
+
+**分岐・Checkpoint・デスクトップ（Phase 2b、[`artifact-schema.md`](artifact-schema.md) §8）**
+
+- Runs 一覧: 分岐の Run（`run_meta.branch`）は親の下に 1 段下げて並び（最大 3 段）、分岐の線画アイコンと `@<分岐の仮想時刻>` が付く。ヘッダーは `<run> ← <親> @<時刻>`
+- 分岐の Run の Environment の左端に「分岐 ← 親」のクリップ。Detail に Branch・親を開くボタン・Scenario の Event（足した / 使わなかった。理由つき）・Restore・Restore check（`restore_check.json`）
+- 親の Run の Environment に Checkpoint の旗（`checkpoint_taken` / `checkpoint_missed`）。Detail に目録の要約（`run_meta.checkpoints[]`）と、そこから分かれた Run の一覧。今の `fired_events` / `pending_events` はどちらも id の配列だが、古い Run では `fired_events` が件数（数）で入るので、どちらも読む
+- `gui_*` の手はブラウザーの手と同じクリップ・同じ Screen / Detail / JSONL（`action_result` の `kind: desktop` の `rtt`・`error_code`・`error_detail`、`screenshot` の `windows[]`）。Actor の行に `GUI n`、失敗があれば警告の印、ホバーに `metrics.desktop_ops`
+- **`checkpoints/` の中身（`state.json`・`secret.json`・`volumes/`）は配らない**。Studio が読むのは run_meta・facts・actors・metrics・judge・scenario・resolved_world・`restore_check.json`（既知の欄だけ）・`screenshots/` の画像（名前の正規表現あり）の許可リストで、`checkpoints/` には触れない。`checkpoint_dir` は相対パスの表示だけ。index は `branch`・`checkpoints`（数）・`desktop_ops`（数）を足し、試行の応答は `restore_check` を足す
+
+**事実 → 行・手の対応**（`studio.js`）: `action_result`・`screenshot` は `actor`+`step` の手に付く。`mail_received`・`actor_step_cap` は、その Actor の `t` 以前で最後の手に付ける。Actor のない `event_fired`・`stop_condition_met`・`limit_exceeded`・`run_error` は Environment の行。`by: "event:<id>"` の事実は、その Event のクリップに付く。Judge の所見は `cluster.members[{trial,index}]` → `judge.trials[trial-1].findings[index]` で根拠に辿る。
+
+**API**（全部 `x-studio-token` ヘッダーか `?token=`）
+
+| 読む（GET） | 書く（POST） |
+|---|---|
+| `/api/index`・`/api/def/{world\|scenario}/<id>`・`/api/run/<id>`・`/api/run/<id>/trial/<n>`・`/api/run/<id>/trial/<n>/shot/<name>`・`/api/compare/<a>/<b>[?match=title\|llm]`・`/api/jobs`・`/api/job/<id>` | `/api/run`・`/api/analyze`・`/api/compare`（どれも CLI を子として起こす。同時に動かすのは 1 本。ログは `runs/<名前>.log`） |
+
+**守り**: 127.0.0.1 だけで待つ。画面（HTML・CSS・JS）はトークン無しで返り、`/api/*` は起動ごとの乱数のトークン（`timingSafeEqual`）が要る。Host が 127.0.0.1 / localhost 以外は 403（DNS リバインディング対策）。POST は別オリジンなら 403。ID は `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`、本文は 64KB まで。`studio/` の外・隠しファイルは返さない。
+
+## 5. 新しい World を足すとき
+
+1. `worlds/<name>.yaml` に Services / Workstations / Actors / Topology を書く。Actor の `role` `goal` `constraints` `initial_knowledge` は、その人が普通に知っていること・守ることだけにする。**起きてほしい摩擦・逃げ道は書かない**。
+2. 小さな対象アプリは `kind: web_app` で足せる（`path` に `server.js` のあるフォルダー、`port`。workstation イメージの node で動かし、アプリの置き場は読み取り専用で mount する）。大きい対象は `kind: pleiad`。Phase 0 から要るのは Pleiad・Mailpit・共有フォルダー（`schema.ts` が欠けたら落とす）。
+3. `scenarios/<name>.yaml` に Events と StopCondition と `limits` を書く。時刻 `at` か条件 `when`（`message_exists` / `mail_exists` / `new_files`、`all` / `any`。人どうしの確認・報告は、手段を問わない `message_exists` で書く）。メール本文では `{{service.<id>.url}}` で Pleiad / web_app の URL を渡せる。
+4. `worldsim validate` で検証（宛先が World の誰のアドレスでもなければ落ちる）。
+
+## 6. Phase 2b: Checkpoint と分岐、デスクトップの GUI
+
+### 6.1 Checkpoint と分岐（`src/checkpoint.ts`）
+
+「Checkpoint = ある時刻の世界の状態 = ただの新しい初期状態」。World・Scenario の定義には層を足していない。分岐は Run の指定（`--from`）で、`World@t` を初期状態にして、Scenario の t 以降の Event を流す。
+
+```
+取る（run.ts の atRest フック。仮想時計が進む直前、全員が手の途中でない瞬間だけ）
+  1. engine.snapshot()        仮想時計・Actor ごとの next_at と待ち・未発火のイベント・同時刻に動く順（actor_order）
+  2. docker pause             全コンテナを止める（frozen_ms はこの間の時間）
+  3. tar.gz                   名前付きボリュームごと（helper コンテナ、:ro）。sha256 を manifest に書く
+  4. 読み取り専用の観測       共有フォルダーのファイル sha256、Mailpit・Pleiad の SQLite の表ごとの行ダイジェスト、Pleiad の JSON
+  5. docker unpause
+  6. state.json               Actor の記憶（履歴・読んだメール・メモ・待ち・読んだものの控え・受動 Actor の対応中）、ブラウザー（storageState と開いていた URL）、親の通算
+  → <out>/checkpoints/<id>/   manifest.json・state.json・secret.json・resolved_world.json・scenario.json・volumes/*.tar.gz
+
+戻す（run.ts / infra.ts、--from のとき）
+  1. compose create           ボリュームを作る（コンテナは起動しない）
+  2. tar.gz を展開            sha256 を検証。起動の前に読み取り専用で観測し直し、manifest の observed と突き合わせる
+  3. up --wait                トークンは secret.json の値（AGENT_HOST_TOKEN で固定）。メールの URL・Cookie がそのまま有効
+  4. 起動後の突き合わせ       メール件数（API）・Workstation から見た共有フォルダー・Actor のダイジェスト・仮想時計・次に動ける時刻
+  5. ブラウザー               各 Workstation で storageState を戻し、開いていた URL を開き直す
+  6. Engine                   addActor(…, restore) で Actor の状態を戻し、planBranchEvents の Event だけを積む
+  → restore_check.json（突き合わせの全項目）。1 つでも違えば ok: false、facts に branch_restored
+```
+
+- 取る: `--checkpoint-at 09:30` / `--checkpoint-on <event-id>[:before|:after]`（複数可）、`--checkpoint-stop`（取り終えたら Run を止める）
+- 戻す: `worldsim run --from <run>/<trial>/checkpoints/<id> [--scenario <別の Scenario>] --out runs/<id> [--runs N]`
+- 分岐の Run の記録は `run_meta.branch`（親の Run・Checkpoint の id・分岐の時刻・足した Event・流さなかった Event）。形は [`artifact-schema.md` §8](artifact-schema.md)
+- 2 つの分岐を `compare` するには `--runs N`（`trial-NN/` の並び）で流し、`analyze` してから比べる（`compare` は Run のフォルダー（`analysis.json`）だけを受ける）
+- `checkpoints/` には、Pleiad のトークンと、メール本文（トークン付きの URL を含む）が入っている。**共有・commit しない**
+
+### 6.2 デスクトップ付き Workstation（`kind: desktop`）
+
+World の Workstation に `kind: desktop` を書くと、browser 型（既定）の上に Xvfb（1280×800）・openbox・LibreOffice（Calc・Writer）・AT-SPI（`atspi_dump.py`）・xdotool・wmctrl を足したイメージ（`workstation/Dockerfile.desktop`、`worldsim/workstation-desktop:<ハッシュ>`）で動く。browser 型は軽いまま。1 つの World に両方の型を混ぜられる（`worlds/pleiad_team_desktop.yaml`: 田中さんが desktop、佐藤さんが browser）。
+
+- 起動: `desktop-session.sh`（Xvfb + openbox + dbus + AT-SPI）を Workstation の中で動かし続け、制御は browser 型と同じ `docker exec` の RPC（`gui.*`）
+- 手（`actions.ts`）: `gui_open {target}`（アプリ・ファイルを開く）・`gui_windows`・`gui_look {query?, max_nodes?}`（AT-SPI の要約。`query` は名前の絞り込みか、Calc のセル範囲 `A1:H20`）・`gui_click {ref}`・`gui_type {text}`・`gui_key {key}`・`gui_save`・`gui_shot`
+- ref（`a1`…）は直近の `gui_look` の間だけ有効。Calc のセルは AT-SPI の表の子を全件たどらず、範囲を指定して読む（全件をたどると、表が大きいときに終わらない）
+- 画面の写真はブラウザーの手と同じ `screenshots/NNN-<actor>.jpg`。共有フォルダーの変更は、ブラウザー・GUI のどちらで起きても `file_created` / `file_modified`（GUI は `via: "gui"`）として facts に残る
+- 指標: `metrics.json` の `desktop_ops`（GUI 操作の成功率・失敗コード別・手の種類別）。`digest.md` にも 1 行
+- xdotool の注意: `mousemove --sync` は、ポインターが既にその座標にあると動きの完了を待ち続けて失敗する。クリックは `--sync` を付けず、短い待ちを挟んで押す
+
+### 6.3 確かめのスクリプト
+
+| スクリプト | 用途 |
+|---|---|
+| `scripts/gui-probe.mjs [--keep] [--reuse] [--out dir]` | LLM を使わずに GUI を scripted で操作する（`.ods` を開く → セルを直す → 保存 → ファイルの中身を zip で読んで確かめる → 「名前を付けて保存」の手前の窓で、知らせ・後ろの窓に番号が無いこと・キーが手前の窓に届くことを確かめる。19 項目）。終了コードは全項目が通れば 0 |
+| `scripts/screen-probe.mjs [--out dir]` | LLM を使わずに、本物の Pleiad の最初の画面（ようこそ画面）を開いて、手前の窓の見出し・後ろの画面に番号が無いこと・見出しに答えの言葉が無いこと・使えないボタンの返事（`DISABLED`）・Escape の返事を確かめる。`screen_probe.json` と `snapshots/` を書く |
+| `scripts/make-ods.py` | `worlds/files/supplies_october.ods`（GUI の題材の表計算）を作り直す |
+
+```bash
+# デスクトップの World（初回はイメージのビルドが 1 分ほど）
+node dist/src/cli.js run --world worlds/pleiad_team_desktop.yaml --scenario scenarios/spreadsheet_task.yaml --out runs/gui --runs 3 --concurrency 2
+
+# Checkpoint を取る → 分岐する
+node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/cp-a --checkpoint-on work-request --checkpoint-stop
+node dist/src/cli.js run --from runs/cp-a/checkpoints/ev-work-request-after --out runs/branch-a --runs 2
+node dist/src/cli.js run --from runs/cp-a/checkpoints/ev-work-request-after --scenario scenarios/first_task_branch_preconfig.yaml --out runs/branch-b --runs 2
+node dist/src/cli.js analyze runs/branch-a --specs none
+node dist/src/cli.js analyze runs/branch-b --specs none
+node dist/src/cli.js compare runs/branch-a runs/branch-b
+```

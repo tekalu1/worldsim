@@ -1,0 +1,1473 @@
+/* WorldSim Studio — Run Artifact を読んで描く。データは docs/artifact-schema.md の形だけに頼る。 */
+(function () {
+'use strict';
+
+/* ================= helpers ================= */
+const $ = (id) => document.getElementById(id);
+const esc0 = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s) => esc0(s).replace(/"/g, '&quot;');
+const enc = encodeURIComponent;
+const Q = new URLSearchParams(location.search);
+const TOKEN = Q.get('token') || '';
+const p2 = (n) => String(n).padStart(2, '0');
+const fmtS = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return p2(Math.floor(s / 3600) % 24) + ':' + p2(Math.floor(s / 60) % 60) + ':' + p2(s % 60); };
+const fmtM = (ms) => fmtS(ms).slice(0, 5);
+const parseTc = (tc) => { const m = /^(\d+):(\d+)(?::(\d+))?/.exec(tc || ''); return m ? (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0)) * 1000 : null; };
+const pct = (v) => (v == null ? '—' : String(Math.round(v * 100)));
+const trunc = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const si = (ic, c, title) => '<svg class="si ' + c + '"' + (title ? ' aria-label="' + esc(title) + '" role="img"' : ' aria-hidden="true"') + '><use href="#' + ic + '"/></svg>';
+const sevIcon = (sev) => (sev === 'error' ? si('i-err', 'c-over', 'エラー') : sev === 'warn' ? si('i-warn', 'c-hot', '警告') : '');
+const kvHtml = (items) => '<div class="kv">' + items.filter((x) => x && x[1] !== undefined && x[1] !== null && x[1] !== '').map(([a, b]) => '<span class="k">' + esc(a) + '</span><span class="v">' + esc(b) + '</span>').join('') + '</div>';
+
+async function api(p, body) {
+  const opt = { headers: { 'x-studio-token': TOKEN } };
+  if (body !== undefined) { opt.method = 'POST'; opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch('/api' + p, opt);
+  let j = null;
+  try { j = await r.json(); } catch (_) { /* 本文なし */ }
+  if (!r.ok) throw new Error((j && j.error) || 'HTTP ' + r.status);
+  return j;
+}
+const shotUrl = (run, trial, name) => '/api/run/' + enc(run) + '/trial/' + trial + '/shot/' + enc(name) + '?token=' + enc(TOKEN);
+
+/* ================= state ================= */
+const state = {
+  mode: 'studio', index: null, world: null, scenario: null, runId: null, trial: 1,
+  t: 0, playing: false, speed: 1, ppm: null, filter: null, browserOpen: true,
+  sel: { studio: null, analyze: null, compare: null }, open: { studio: false, analyze: false, compare: false },
+  tab: 'screen', shotIdx: 0, n: 1, llm: 'scripted',
+  cmpA: null, cmpB: null, chip: 'all', exTab: 'digest', anSpec: null,
+  job: null, jobMsg: null, err: null,
+};
+const runCache = new Map();    // runId -> /api/run/<id>
+const trialCache = new Map();  // runId#n -> モデル
+const evCache = new Map();     // run|cluster -> 根拠
+const cmpCache = new Map();    // a|b -> /api/compare
+const pending = new Set();
+let timer = null, pollTimer = null, lastShot = null;
+
+const STATUS = {
+  new: { label: '新規', ic: 'i-err', c: 'c-over', order: 0 },
+  continuing: { label: '継続', ic: 'i-minus', c: 'c-keep', order: 1 },
+  resolved: { label: '解消', ic: 'i-ok', c: 'c-ok', order: 2 },
+};
+const stIcon = (s) => si(STATUS[s].ic, STATUS[s].c, STATUS[s].label);
+const CAUSE_LABEL = { app_ux: 'app_ux', system_error: 'system_error', agent_blocked: 'agent_blocked' };
+
+/* ================= 読み込み ================= */
+async function loadIndex() { state.index = await api('/index'); return state.index; }
+async function loadRun(id) {
+  if (runCache.has(id)) return runCache.get(id);
+  const v = await api('/run/' + enc(id));
+  runCache.set(id, v);
+  return v;
+}
+const tkey = (run, n) => run + '#' + n;
+
+function parseJsonl(text) {
+  const out = [];
+  for (const raw of String(text || '').split('\n')) {
+    if (!raw.trim()) continue;
+    try { out.push({ o: JSON.parse(raw), raw }); } catch (_) { /* 壊れた行は読み飛ばす */ }
+  }
+  return out;
+}
+
+const ERR_TYPES = new Set(['http_error', 'request_failed', 'nav_failed', 'js_console_error', 'js_page_error', 'run_error']);
+const WARN_TYPES = new Set(['outside_target', 'js_dialog', 'repeated_action', 'no_visible_change', 'same_screen_dwell', 'agent_blocked', 'llm_retry', 'actor_gave_up', 'actor_step_cap', 'limit_exceeded', 'checkpoint_missed']);
+// Environment の行に出す事実。分岐の印（branch_restored）は buildTrial が run_meta.branch と合わせて 1 つ作る
+const ENV_TYPES = new Set(['event_fired', 'stop_condition_met', 'limit_exceeded', 'run_error', 'checkpoint_taken', 'checkpoint_missed']);
+const rank = { error: 2, warn: 1 };
+const worse = (a, b) => ((rank[a] || 0) >= (rank[b] || 0) ? a : b) || null;
+
+function factSev(f) {
+  if (ERR_TYPES.has(f.type)) return 'error';
+  if (WARN_TYPES.has(f.type)) return 'warn';
+  if (f.type === 'action_result' && f.ok === false) return 'error';
+  if (f.type === 'branch_restored' && f.ok === false) return 'error';
+  return null;
+}
+function findingSev(f) { return f.severity === 'high' && f.cause !== 'agent_blocked' ? 'error' : 'warn'; }
+
+const KIND_ICON = {
+  inbox: 'i-mail', read_mail: 'i-mail', send_mail: 'i-mail', reply: 'i-mail',
+  ls: 'i-file', read_file: 'i-file', write_file: 'i-file',
+  goto: 'i-click', click: 'i-click', press: 'i-click', select: 'i-click', scroll: 'i-click', hover: 'i-click',
+  fill: 'i-type', type: 'i-type', look: 'i-eye', snapshot: 'i-eye', wait: 'i-wait', say: 'i-say', note: 'i-doc',
+  // デスクトップの手（LibreOffice など）。ブラウザーの手と同じ行・同じ見せ方で、アイコンだけで種類が分かる
+  gui_open: 'i-window', gui_windows: 'i-window', gui_look: 'i-eye', gui_click: 'i-click', gui_type: 'i-type', gui_key: 'i-key', gui_save: 'i-save', gui_shot: 'i-camera',
+};
+// 待つ・見回りの手（続けて打たれたら 1 つにまとめ、時間軸では控えめに描く）
+const IDLE_TYPES = new Set(['wait', 'look', 'inbox', 'snapshot', 'gui_look', 'gui_windows']);
+const REASON_LABEL = { already_fired_in_parent: '親で起きた後', before_branch_time: '分岐より前の時刻' };
+const fmtBytes = (n) => (n == null ? '' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B');
+const isGuiStep = (c) => c.kind === 'step' && c.line && c.line.o.action && String(c.line.o.action.type).startsWith('gui_');
+function triggerText(t) {
+  if (!t) return '';
+  if (t.kind === 'at') return 'at ' + (t.at || '');
+  if (t.kind === 'event') return 'event ' + (t.event_id || '') + (t.when ? ' ' + t.when : '');
+  return JSON.stringify(t);
+}
+function actSummary(a) {
+  if (!a) return '（手なし）';
+  let arg = '';
+  for (const k of Object.keys(a)) { if (k === 'type') continue; const v = a[k]; if (typeof v === 'string' || typeof v === 'number') { arg = String(v); break; } }
+  return a.type + (arg ? ' ' + trunc(arg, 36) : '');
+}
+function factSummary(f) {
+  const skip = new Set(['id', 't', 'tc', 'w', 'type', 'actor', 'step']);
+  const parts = [];
+  for (const k of Object.keys(f)) {
+    if (skip.has(k)) continue;
+    const v = f[k];
+    if (v === null || v === undefined) continue;
+    parts.push(k + '=' + trunc(typeof v === 'object' ? JSON.stringify(v) : v, 48));
+    if (parts.length >= 4) break;
+  }
+  return parts.join(' · ');
+}
+
+function buildTrial(v, run) {
+  const facts = parseJsonl(v.facts);
+  const stepsL = parseJsonl(v.actors);
+  const meta = v.run_meta || {};
+  const ts = facts.map((f) => f.o.t).concat(stepsL.map((s) => s.o.t)).filter(Number.isFinite);
+  let start = Number.isFinite(meta.virtual_start_ms) ? meta.virtual_start_ms : (ts.length ? Math.min(...ts) : 0);
+  const maxT = ts.length ? Math.max(...ts) : start;
+  let end = Number.isFinite(meta.virtual_end_ms) ? Math.max(meta.virtual_end_ms, maxT) : maxT;
+  end = Math.max(end + 60000, start + 5 * 60000);
+
+  // 行: Environment と Actor（World の定義順 → 記録に出た順）
+  const wActors = (v.world && v.world.actors) || [];
+  const actorIds = wActors.map((a) => a.id);
+  for (const s of stepsL) if (!actorIds.includes(s.o.actor)) actorIds.push(s.o.actor);
+  for (const f of facts) if (f.o.actor && !actorIds.includes(f.o.actor)) actorIds.push(f.o.actor);
+  const nameOf = (id) => { const a = wActors.find((x) => x.id === id); return a ? a.name : id; };
+
+  // 判定（Judge）: この試行の findings
+  const tj = (v.judge && v.judge.findings) ? v.judge : (run && run.judge && run.judge.trials ? run.judge.trials.find((t) => t.trial === v.trial) : null);
+  const findings = (tj && tj.findings) || [];
+  const clusters = (run && ((run.judge && run.judge.clusters) || (run.analysis && run.analysis.clusters))) || [];
+  const clusterOf = (i) => clusters.find((c) => (c.members || []).some((m) => m.trial === v.trial && m.index === i)) || null;
+
+  const stepMap = new Map();
+  const byActor = {};
+  const clips = [];
+  stepsL.forEach((s, i) => {
+    const o = s.o;
+    const c = {
+      key: 's' + o.step, kind: 'step', row: o.actor, t: o.t, step: o.step, line: s, facts: [], findings: [], order: i,
+      label: actSummary(o.action), icon: o.action ? (KIND_ICON[o.action.type] || 'i-click') : 'i-minus', sev: o.blocked ? 'warn' : null,
+    };
+    stepMap.set(o.step, c);
+    (byActor[o.actor] = byActor[o.actor] || []).push(c);
+    clips.push(c);
+  });
+  for (const a of Object.keys(byActor)) byActor[a].sort((x, y) => x.t - y.t || x.step - y.step);
+
+  facts.forEach((f, i) => {
+    const o = f.o;
+    if (o.actor) {
+      let c = Number.isFinite(o.step) ? stepMap.get(o.step) : null;
+      if (c && c.row !== o.actor) c = null;
+      if (!c && byActor[o.actor]) { for (const x of byActor[o.actor]) { if (x.t <= o.t) c = x; else break; } }
+      if (c) { c.facts.push(f); c.sev = worse(c.sev, factSev(o)); }
+    } else if (ENV_TYPES.has(o.type)) {
+      const cp = o.type === 'checkpoint_taken' || o.type === 'checkpoint_missed';
+      clips.push({
+        key: 'e' + o.id, kind: 'env', variant: cp ? 'checkpoint' : null, row: 'env', t: o.t, line: null, facts: [f], findings: [], order: 100000 + i,
+        label: o.type === 'event_fired' ? (o.event_id || 'event') : o.type === 'stop_condition_met' ? 'stop' : cp ? (o.id || 'checkpoint') + (o.type === 'checkpoint_missed' ? '（取れず）' : '') : o.type,
+        icon: o.type === 'event_fired' ? 'i-event' : cp ? 'i-flag' : 'i-minus', sev: factSev(o), eventId: o.event_id || null, cpId: cp ? o.id : null,
+      });
+    }
+  });
+  // 分岐の印: この試行が Checkpoint から分かれた時刻（run_meta.branch と branch_restored の事実を 1 つに）
+  const brFact = facts.find((f) => f.o.type === 'branch_restored') || null;
+  const startedFact = facts.find((f) => f.o.type === 'run_started');
+  const branch = meta.branch || (startedFact && startedFact.o.branch) || null;
+  if (branch || brFact) {
+    const bt = brFact ? brFact.o.t : (branch && Number.isFinite(branch.virtual_t_ms) ? branch.virtual_t_ms : start);
+    const pr = branch ? branch.parent_run_id + (branch.parent_trial != null ? ' #' + branch.parent_trial : '') : '';
+    clips.push({
+      key: 'branch', kind: 'env', variant: 'branch', row: 'env', t: bt, line: null, facts: brFact ? [brFact] : [], findings: [], order: 99999,
+      label: '分岐 ← ' + pr, icon: 'i-branch', sev: worse(brFact ? factSev(brFact.o) : null, branch && branch.restore && branch.restore.ok === false ? 'error' : null), eventId: null, branch,
+    });
+  }
+  // 起こした Event に付いた記録（送ったメールなど）を Environment のクリップへ
+  for (const c of clips) {
+    if (c.kind !== 'env' || !c.eventId) continue;
+    for (const f of facts) if (f.o.by === 'event:' + c.eventId && !c.facts.includes(f)) c.facts.push(f);
+  }
+  findings.forEach((fd, i) => {
+    const cl = clusterOf(i);
+    let hit = false;
+    for (const sn of fd.steps || []) { const c = stepMap.get(sn); if (c) { c.findings.push({ f: fd, i, cluster: cl }); c.sev = worse(c.sev, findingSev(fd)); hit = true; } }
+    if (!hit) for (const id of (fd.evidence && fd.evidence.facts) || []) {
+      const f = facts.find((x) => x.o.id === id);
+      const c = f && f.o.step != null ? stepMap.get(f.o.step) : null;
+      if (c) { c.findings.push({ f: fd, i, cluster: cl }); c.sev = worse(c.sev, findingSev(fd)); break; }
+    }
+  });
+
+  clips.sort((a, b) => a.t - b.t || a.order - b.order);
+
+  // 同じ人物が続けて打った小さな手（待つ・見回り）を、表示の上で 1 つのまとまりにする。元の手（clips）はそのまま残す
+  const groups = [];
+  const groupOf = new Map();
+  for (const a of Object.keys(byActor)) {
+    let run = [];
+    const flush = () => {
+      if (run.length >= 2) {
+        const g = {
+          key: 'g' + run[0].step, kind: 'group', row: a, t: run[0].t, members: run, order: run[0].order, idle: true,
+          facts: run.flatMap((m) => m.facts), findings: run.flatMap((m) => m.findings),
+          label: '待つ・見回り ×' + run.length, icon: 'i-wait', sev: run.reduce((s, m) => worse(s, m.sev), null),
+        };
+        groups.push(g);
+        run.forEach((m) => groupOf.set(m.key, g));
+      }
+      run = [];
+    };
+    for (const c of byActor[a]) {
+      c.idle = !!(c.line.o.action && IDLE_TYPES.has(c.line.o.action.type));
+      if (c.idle) run.push(c); else flush();
+    }
+    flush();
+  }
+
+  const rows = [{ id: 'env', name: 'Environment', sub: 'Scenario', icon: 'i-server', clips: [] }]
+    .concat(actorIds.map((id) => ({ id, name: nameOf(id), sub: id, icon: 'i-person', clips: [] })));
+  for (const c of clips) { const r = rows.find((x) => x.id === c.row); if (r) r.clips.push(c); }
+  const dops = v.metrics && v.metrics.desktop_ops && v.metrics.desktop_ops.total ? v.metrics.desktop_ops : null;
+  rows.forEach((r) => {
+    if (r.id === 'env') { r.sub = 'Scenario · ' + r.clips.length + ' 件'; return; }
+    const gui = r.clips.filter(isGuiStep).length; // デスクトップの手の数
+    r.sub = r.id + ' · ' + r.clips.length + ' 手' + (gui ? ' · GUI ' + gui : '');
+    r.dFail = gui && dops ? dops.total - dops.ok : 0; // 失敗したデスクトップの手は、細い手の中では見えないので、行の見出しに警告の印を出す
+    if (gui && dops) {
+      const bad = Object.keys(dops.failed_by_code || {}).map((k) => k + ' ' + dops.failed_by_code[k]).join(' · ');
+      r.tip = 'デスクトップの操作（この試行）: ' + dops.ok + '/' + dops.total + ' 成功' + (dops.avg_rtt_ms != null ? ' · 平均 ' + dops.avg_rtt_ms + 'ms' : '') + (bad ? ' · 失敗 ' + bad : '');
+    }
+  });
+
+  // 画面の写真
+  const shotFacts = new Map();
+  for (const f of facts) {
+    if (f.o.type === 'screenshot' && f.o.path) shotFacts.set(f.o.path.split('/').pop(), f.o);
+    if (f.o.type === 'screen_changed_while_waiting' && f.o.screenshot) shotFacts.set(String(f.o.screenshot).split('/').pop(), f.o);
+  }
+  const shots = (v.screenshots || []).map((name) => {
+    const m = /^(\d+)-(.+?)(-w)?\.(jpe?g|png)$/.exec(name);
+    return m ? { name, no: Number(m[1]), actor: m[2], w: !!m[3], info: shotFacts.get(name) || null } : null;
+  }).filter(Boolean);
+
+  return {
+    run: v.run, trial: v.trial, start, end, rows, clips, groups, groupOf, facts, stepMap, factById: new Map(facts.map((f) => [f.o.id, f])),
+    findings, clusterOf, shots, meta, scenario: v.scenario, steps: stepsL, tdir: v.trial,
+    branch, restoreCheck: v.restore_check || null, checkpoints: meta.checkpoints || [], desktopOps: dops,
+  };
+}
+
+async function loadTrial(runId, n) {
+  const key = tkey(runId, n);
+  if (trialCache.has(key)) return trialCache.get(key);
+  const [run, v] = await Promise.all([loadRun(runId), api('/run/' + enc(runId) + '/trial/' + n)]);
+  const m = buildTrial(v, run);
+  trialCache.set(key, m);
+  return m;
+}
+
+/* ================= 現在の対象 ================= */
+const curRunView = () => (state.runId ? runCache.get(state.runId) || null : null);
+const curTrial = () => (state.runId ? trialCache.get(tkey(state.runId, state.trial)) || null : null);
+const trialNumbers = () => { const r = curRunView(); return r && r.trials.length ? r.trials.map((t) => t.trial) : [1]; };
+const runEntry = (id) => (state.index ? state.index.runs.find((r) => r.id === id) : null);
+const analyzedRuns = () => (state.index ? state.index.runs.filter((r) => r.analyzed && r.kind === 'run') : []);
+
+function ensureLoaded() {
+  if (!state.runId) return;
+  const need = [];
+  if (!runCache.has(state.runId)) need.push(['run', state.runId]);
+  if (state.mode === 'studio' && !trialCache.has(tkey(state.runId, state.trial))) need.push(['trial', state.runId, state.trial]);
+  if (state.mode === 'analyze' && !runCache.has(state.runId)) { /* 上で足し済み */ }
+  for (const n of need) {
+    const key = n.join('|');
+    if (pending.has(key)) continue;
+    pending.add(key);
+    const p = n[0] === 'run' ? loadRun(n[1]) : loadTrial(n[1], n[2]);
+    p.then(() => { pending.delete(key); renderAll(); }, (e) => { pending.delete(key); state.err = String(e.message || e); renderAll(); });
+  }
+}
+
+/* ================= render: chrome ================= */
+function renderMode() {
+  document.querySelectorAll('#modeSeg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === state.mode)));
+  $('viewStudio').classList.toggle('on', state.mode === 'studio');
+  $('viewAnalyze').classList.toggle('on', state.mode === 'analyze');
+  $('viewCompare').classList.toggle('on', state.mode === 'compare');
+  const st = state.mode === 'studio';
+  $('btGroupL').style.visibility = st ? '' : 'hidden';
+  $('btGroupC').style.visibility = st ? '' : 'hidden';
+}
+
+function jobProgressText(j) {
+  if (!j) return '';
+  const tr = (j.progress && j.progress.trials) || [];
+  if (j.kind === 'run') return (j.run_id || '') + ' · ' + (tr.length ? tr.map((t) => '#' + t.trial + ' ' + t.steps + '手' + (t.done ? ' 完了' : '')).join(' · ') : '立ち上げ中');
+  return j.label || '';
+}
+
+function renderCtx() {
+  const el = $('ctxName');
+  const j = state.job;
+  if (j && j.status === 'running') { el.innerHTML = si('i-runs', 'c-keep') + '<span class="ctx-t">' + esc(jobProgressText(j)) + '</span>'; el.title = (j.log_tail || []).join('\n'); return; }
+  if (state.jobMsg) { el.innerHTML = si('i-err', 'c-over') + '<span class="ctx-t">' + esc(state.jobMsg.text) + '</span>'; el.title = state.jobMsg.title || ''; return; }
+  el.title = '';
+  if (state.mode === 'compare') el.textContent = (state.cmpA || '—') + ' / ' + (state.cmpB || '—');
+  else if (state.runId) {
+    const r = runEntry(state.runId); const b = r && r.branch;
+    el.textContent = (r && r.world ? r.world + ' / ' : '') + state.runId + (b ? ' ← ' + b.parent_run_id + (b.virtual_t ? ' @' + b.virtual_t.slice(0, 5) : '') : '');
+  }
+  else el.textContent = '';
+}
+
+function runMeta(r) {
+  if (r.running) return '<span class="meta">' + si('i-runs', 'c-keep', '実行中') + '</span>';
+  if (r.clusters == null) return '<span class="meta"></span>';
+  const ic = r.clusters_high > 0 ? si('i-err', 'c-over', '再現率 2/3 以上の摩擦あり') : r.clusters > 0 ? si('i-warn', 'c-hot', '摩擦あり') : '';
+  return '<span class="meta"><span>' + r.clusters + '</span>' + ic + '</span>';
+}
+
+function renderBrowser() {
+  const ix = state.index || { worlds: [], scenarios: [], runs: [] };
+  [['worlds', 'grpWorlds'], ['scenarios', 'grpScenarios'], ['runs', 'grpRuns']].forEach(([f, id]) => { $(id).hidden = state.filter !== null && state.filter !== f; });
+  document.querySelectorAll('#railFilters [data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === state.filter)));
+  $('app').classList.toggle('no-browser', !state.browserOpen);
+  $('btnBrowser').setAttribute('aria-pressed', String(state.browserOpen));
+  $('cntWorlds').textContent = ix.worlds.length;
+  $('cntScenarios').textContent = ix.scenarios.length;
+  $('cntRuns').textContent = ix.runs.length;
+  const defSel = state.sel[state.mode] && state.sel[state.mode].kind === 'def' ? state.sel[state.mode] : null;
+  $('listWorlds').innerHTML = ix.worlds.map((w) =>
+    '<button type="button" class="item" data-world="' + esc(w.id) + '" aria-selected="' + (w.id === state.world) + '" title="' + esc(w.name + (w.description ? ' — ' + w.description : '')) + '"><span class="nm">' + esc(w.id) + '</span></button>').join('') || '<div class="grp-empty">worlds/ に無い</div>';
+  $('listScenarios').innerHTML = ix.scenarios.map((s) =>
+    '<button type="button" class="item" data-scenario="' + esc(s.id) + '" aria-selected="' + (s.id === state.scenario) + '" title="' + esc(s.name + (s.description ? ' — ' + s.description : '')) + '"><span class="nm">' + esc(s.id) + '</span></button>').join('') || '<div class="grp-empty">scenarios/ に無い</div>';
+  $('listRuns').innerHTML = runOrder(ix.runs).map(({ r, depth }) => {
+    const b = r.branch;
+    const bTip = b ? '分岐: 親 ' + b.parent_run_id + (b.parent_trial != null ? ' #' + b.parent_trial : '') + ' · Checkpoint ' + (b.checkpoint_id || '?') + ' · ' + (b.virtual_t || '') : null;
+    const tip = [bTip, r.world, r.scenario, r.kind === 'trial' ? '1 試行' : 'N=' + r.n, r.analyzed ? '分析済み' : '未分析', r.checkpoints ? 'Checkpoint ' + r.checkpoints + ' 個' : null,
+      r.desktop_ops ? 'デスクトップ操作 ' + r.desktop_ops + ' 件' : null, r.cost_usd != null ? '$' + r.cost_usd : null].filter(Boolean).join(' · ');
+    return '<button type="button" class="item' + (depth ? ' child d' + depth : '') + '" data-run="' + esc(r.id) + '" aria-selected="' + (r.id === state.runId) + '" title="' + esc(tip) + '">' +
+      (depth ? si('i-branch', 'c-keep br', '分岐') : '') + '<span class="nm">' + esc(r.id) + '</span>' +
+      (b && b.virtual_t ? '<span class="at">@' + esc(b.virtual_t.slice(0, 5)) + '</span>' : '') + runMeta(r) + '</button>';
+  }).join('') || '<div class="grp-empty">runs/ に無い</div>';
+  void defSel;
+}
+
+/* 分岐の Run は、親の Run（一覧にあれば）の直後に 1 段下げて並べる。親が一覧に無ければ普通の Run として出す */
+function runOrder(runs) {
+  const byId = new Map(runs.map((r) => [r.id, r]));
+  const kids = new Map();
+  const roots = [];
+  for (const r of runs) {
+    const p = r.branch ? byId.get(r.branch.parent_run_id) : null;
+    if (p && p.id !== r.id) { if (!kids.has(p.id)) kids.set(p.id, []); kids.get(p.id).push(r); } else roots.push(r);
+  }
+  const out = [];
+  const seen = new Set();
+  const walk = (r, depth) => {
+    if (seen.has(r.id)) return;
+    seen.add(r.id);
+    out.push({ r, depth });
+    (kids.get(r.id) || []).forEach((k) => walk(k, Math.min(depth + 1, 3)));
+  };
+  roots.forEach((r) => walk(r, 0));
+  runs.forEach((r) => walk(r, 0)); // 親子が輪になっていて、根から届かないもの
+  return out;
+}
+
+/* ================= render: studio ================= */
+const HEADS_W = 198;
+
+function fitPpm(tm) {
+  const w = $('tlScroll').clientWidth - HEADS_W - 36;
+  const min = Math.max(1, (tm.end - tm.start) / 60000);
+  return w / min;
+}
+const PPM_MIN = 2, PPM_MAX = 600;
+// 開いた直後は試行の全体が 1 画面に入る倍率にする（何が・いつ起きたかを先に見渡す）
+function curPpm(tm) { return state.ppm == null ? clamp(fitPpm(tm), PPM_MIN, PPM_MAX) : state.ppm; }
+
+/** key から手・まとまりを引く */
+function clipByKey(tm, key) {
+  return tm.clips.find((c) => c.key === key) || (tm.groups || []).find((g) => g.key === key) || null;
+}
+
+/** まとまりを開いて中の手を並べるか。中の手を選んでいるとき、または中の手の間が十分に広がる倍率のとき */
+const GROUP_OPEN_PX = 96;
+function groupOpen(g, ppm, selKey) {
+  if (selKey && selKey !== g.key && g.members.some((m) => m.key === selKey)) return true;
+  if (selKey === g.key) return false;
+  let gap = Infinity;
+  for (let i = 1; i < g.members.length; i++) gap = Math.min(gap, g.members[i].t - g.members[i - 1].t);
+  return (gap / 60000) * ppm >= GROUP_OPEN_PX;
+}
+
+/** レーンに描く手の並び。閉じたまとまりは、中の手の代わりに 1 つで描く */
+function visibleClips(tm, list, ppm, selKey) {
+  const out = [];
+  const seen = new Set();
+  for (const c of list) {
+    const g = tm.groupOf && tm.groupOf.get(c.key);
+    if (g && !groupOpen(g, ppm, selKey)) {
+      if (!seen.has(g.key)) { seen.add(g.key); out.push(g); }
+      continue;
+    }
+    out.push(c);
+  }
+  return out;
+}
+
+/** クリップに重ねる説明: 時刻・手・詰まりの理由 */
+function clipTip(c) {
+  const t = c.kind === 'group' ? fmtS(c.t) + '–' + fmtS(c.members[c.members.length - 1].t) : fmtS(c.t);
+  const why = [];
+  for (const f of c.facts || []) if (factSev(f.o)) why.push(f.o.type);
+  for (const x of c.findings || []) if (x.f && x.f.title) why.push(x.f.title);
+  const uniq = [...new Set(why)].slice(0, 3);
+  return t + ' · ' + c.label + (uniq.length ? ' — ' + uniq.join(' / ') : '');
+}
+
+/* 目盛りは秒で数える。ラベルの間隔は 72px 以上、補助線の間隔は 14px 以上 */
+const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+function tickPlan(ppm) {
+  const pps = ppm / 60;
+  const major = TICK_STEPS.find((s) => s * pps >= 72) || 3600;
+  const subs = TICK_STEPS.filter((s) => s < major && major % s === 0 && s * pps >= 14);
+  return { major, minor: subs.length ? subs[0] : 0 };
+}
+
+function renderStudio() {
+  const tl = $('tlBody'), heads = $('tlHeads');
+  if (!state.runId) {
+    heads.innerHTML = ''; tl.style.width = '';
+    tl.innerHTML = '<div class="empty"><div class="t">Run がまだ無い</div><div>左の World と Scenario を選んで、上の Run を押す。</div></div>';
+    return;
+  }
+  const tm = curTrial();
+  if (!tm) {
+    heads.innerHTML = '';
+    tl.style.width = '';
+    tl.innerHTML = '<div class="tl-note">' + (state.err ? esc('読めなかった: ' + state.err) : '読み込み中…') + '</div>';
+    return;
+  }
+  const ppm = curPpm(tm);
+  const pxOf = (t) => ((t - tm.start) / 60000) * ppm;
+  const W = Math.ceil(pxOf(tm.end));
+  const sel = state.sel.studio && state.sel.studio.kind === 'clip' && state.sel.studio.run === state.runId && state.sel.studio.trial === state.trial ? state.sel.studio : null;
+  const selClip = sel ? clipByKey(tm, sel.key) : null;
+
+  heads.innerHTML = '<div class="tl-corner"></div>' + tm.rows.map((r) =>
+    '<div class="th" aria-selected="' + !!(selClip && selClip.row === r.id) + '"' + (r.tip ? ' title="' + esc(r.tip) + '"' : '') + '><svg class="i ti" aria-hidden="true"><use href="#' + r.icon + '"/></svg><div><div class="nm">' + esc(r.name) + (r.dFail > 0 ? si('i-warn', 'c-hot', 'デスクトップの操作の失敗 ' + r.dFail + ' 件') : '') + '</div><div class="sub">' + esc(r.sub) + '</div></div></div>').join('');
+  tl.style.width = W + 'px';
+
+  const plan = tickPlan(ppm);
+  let ruler = '<div class="ruler" title="クリック / ドラッグで時刻を移動">';
+  let grid = '';
+  const unit = plan.minor || plan.major;
+  const firstS = Math.ceil(tm.start / 1000 / unit) * unit;
+  for (let s = firstS; s * 1000 <= tm.end; s += unit) {
+    const x = pxOf(s * 1000);
+    const isMajor = s % plan.major === 0;
+    const isHour = s % 3600 === 0;
+    const h = isMajor ? (isHour ? 10 : 8) : 3;
+    ruler += '<span class="tk" style="left:' + x.toFixed(1) + 'px;height:' + h + 'px"></span>';
+    if (isMajor) ruler += '<span class="rl' + (x < 28 ? ' first' : '') + '" style="left:' + x.toFixed(1) + 'px">' + (plan.major < 60 ? fmtS(s * 1000) : fmtM(s * 1000)) + '</span>';
+    const c = isMajor ? (isHour ? 'g-bar' : 'g-beat') : (s % (unit * 2) === 0 ? 'g-sub' : 'g-fine');
+    grid += '<span class="gl ' + c + '" style="left:' + x.toFixed(1) + 'px"></span>';
+  }
+  ruler += '</div>';
+
+  const lanes = tm.rows.map((r) => {
+    let prevEnd = -Infinity;
+    const shown = visibleClips(tm, r.clips, ppm, sel && sel.key);
+    const env = r.id === 'env';
+    const items = shown.map((c, j) => {
+      const left0 = pxOf(c.t);
+      const lastT = c.kind === 'group' ? c.members[c.members.length - 1].t : c.t;
+      const nextLeft = shown[j + 1] ? pxOf(shown[j + 1].t) : pxOf(lastT) + (env ? 90 : 60);
+      const minW = c.sev ? 18 : (env ? 40 : 2);
+      // Actor の手は本当の時刻の位置に置く（前の手に押されて右へずれると「いつ」が読めなくなる）。
+      // 印の付いた手は幅を取り、後ろの細い手に重ねて描く。Environment は数が少ないので重ならないよう右へ送る
+      const left = env ? Math.max(left0, prevEnd + 2) : left0;
+      const gap = nextLeft - left;
+      const w = Math.max(minW, gap >= 8 ? gap - 2 : gap - 1);
+      prevEnd = left + w;
+      return { c, left, w };
+    });
+    const html = items.map(({ c, left, w }) => {
+      const grp = c.kind === 'group';
+      const cls = 'clip' + (r.id === 'env' ? ' env' : '') + (c.idle ? ' idle' : '') + (grp ? ' grp' : '') + (c.sev ? ' has-sev' : '') + (c.variant ? ' ' + c.variant : '') + (w < 20 ? ' tiny' : w < 34 ? ' xs' : w < 66 ? ' sm' : '');
+      const sev = sevIcon(c.sev);
+      return '<button type="button" class="' + cls + '" data-clip="' + esc(c.key) + '"' + (grp ? ' data-n="' + c.members.length + '"' : '') + ' aria-selected="' + !!(sel && sel.key === c.key) + '" style="left:' + left.toFixed(1) + 'px;width:' + w.toFixed(1) + 'px" title="' + esc(clipTip(c)) + '">' +
+        sev + '<svg class="si k" aria-hidden="true"><use href="#' + c.icon + '"/></svg>' +
+        (grp ? '<span class="lbl">待つ・見回り</span><span class="n">×' + c.members.length + '</span>' : '<span class="lbl">' + esc(c.label) + '</span>') + '</button>';
+    }).join('');
+    return '<div class="lane">' + grid + html + '</div>';
+  }).join('');
+
+  tl.innerHTML = ruler + lanes + '<div class="playhead"></div>';
+  updatePlayhead(false);
+}
+
+function updatePlayhead(follow) {
+  const tm = curTrial();
+  if (!tm) return;
+  state.t = clamp(state.t, tm.start, tm.end);
+  const ph = $('tlBody').querySelector('.playhead');
+  const x = ((state.t - tm.start) / 60000) * curPpm(tm);
+  if (ph) ph.style.left = x + 'px';
+  $('clock').textContent = fmtS(state.t);
+  if (follow) ensureVisible(x);
+}
+function ensureVisible(x) {
+  const sc = $('tlScroll');
+  const abs = $('tlBody').offsetLeft + x;
+  if (abs > sc.scrollLeft + sc.clientWidth - 60 || abs < sc.scrollLeft + HEADS_W + 12) sc.scrollLeft = Math.max(0, abs - HEADS_W - 120);
+}
+
+function renderTransport() {
+  const nums = trialNumbers();
+  if (!nums.includes(state.trial)) state.trial = nums[0];
+  const r = curRunView();
+  $('trialSeg').innerHTML = nums.map((n) => {
+    const t = r && r.trials.find((x) => x.trial === n);
+    const stop = t && t.run_meta ? t.run_meta.stop_reason : '';
+    return '<button type="button" class="tnum" data-trial="' + n + '" aria-selected="' + (n === state.trial) + '" title="' + esc(stop ? '終わり方: ' + stop : '') + '">#' + n + '</button>';
+  }).join('');
+  $('btnSpeed').textContent = state.speed + 'x';
+  $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
+  $('btnN').textContent = 'N=' + state.n;
+  $('btnLlm').textContent = state.llm;
+}
+
+/* ================= render: analyze ================= */
+function causeChip(c) { return '<span class="cause-chip">' + esc(CAUSE_LABEL[c] || c || '') + '</span>'; }
+function clusterSev(c) { return c.severity === 'high' && c.cause !== 'agent_blocked' ? 'error' : (c.severity === 'low' ? null : 'warn'); }
+const rateTxt = (c) => c.k + '/' + c.n;
+
+function specStatusHtml(s) {
+  if (!s) return '<span class="sp-res">—</span>';
+  if (s.status === 'passed') return '<span class="sp-res">' + si('i-warn', 'c-hot') + '再現した</span>';
+  if (s.status === 'failed') return '<span class="sp-res">' + si('i-minus', 'c-keep') + '再現せず</span>';
+  return '<span class="sp-res">' + si('i-err', 'c-over') + '実行できず</span>';
+}
+
+function analyzeKpis(a) {
+  const items = [
+    ['完了', a.completed + '/' + a.n, '', '完了率 ' + pct(a.completion_rate) + '%'],
+    ['完了時間（中央値）', a.completion_min_median == null ? '—' : String(Math.round(a.completion_min_median * 10) / 10), a.completion_min_median == null ? '' : '分', '仮想の分'],
+    ['エラー率', pct(a.app_error_rate), '%', 'HTTP/JS エラー ' + a.app_errors + ' ÷ ブラウザー操作 ' + a.browser_ops],
+    ['対象外の逸脱率', pct(a.outside_target_rate), '%', '対象外 URL への移動 ÷ ブラウザー操作'],
+  ];
+  return '<div class="kpis">' + items.map(([k, v, u, d]) => '<div class="kpi"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '<small>' + esc(u) + '</small></div><div class="d"><span>' + esc(d) + '</span></div></div>').join('') + '</div>';
+}
+
+function renderAnalyze() {
+  const el = $('anBody');
+  if (!state.runId) { el.innerHTML = '<div class="empty"><div class="t">Run がまだ無い</div><div>左の Runs から選ぶ。</div></div>'; return; }
+  const rv = curRunView();
+  if (!rv) { el.innerHTML = '<div class="tl-note">' + (state.err ? esc('読めなかった: ' + state.err) : '読み込み中…') + '</div>'; return; }
+  const entry = runEntry(state.runId);
+  const an = rv.analysis;
+  const head = '<div class="cmp-head"><span class="fr-title">Analyze</span><span class="meta">' + esc(state.runId) + (entry && entry.world ? ' · ' + esc(entry.world + ' / ' + entry.scenario) : '') + '</span></div>';
+  if (!an) {
+    const isTrial = entry && entry.kind === 'trial';
+    const busy = state.job && state.job.status === 'running';
+    el.innerHTML = head + '<div class="empty"><div class="t">' + (isTrial ? '1 試行の Run は Judge と k/N の対象外' : 'この Run はまだ分析していない') + '</div>' +
+      '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>' +
+      (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>' +
+      (rv.digest ? '<div class="sec"><div class="fr-head"><span class="fr-title">Digest</span></div><div class="digest">' + esc0(rv.digest) + '</div></div>' : '');
+    return;
+  }
+  const clusters = an.clusters || [];
+  const sel = state.sel.analyze && state.sel.analyze.kind === 'cluster' ? state.sel.analyze.id : null;
+  const specList = (an.specs && an.specs.specs) || (rv.specs.results && rv.specs.results.specs) || [];
+  const specOf = (cid) => specList.find((s) => s.cluster === cid);
+  const rows = clusters.map((c) =>
+    '<div class="fr-row an" role="button" tabindex="0" data-cl="' + esc(c.id) + '" aria-selected="' + (sel === c.id) + '" title="' + esc(c.title) + '">' +
+    (sevIcon(clusterSev(c)) || '<span></span>') + '<span class="nm">' + esc(c.title) + '</span>' + '<span class="cause">' + esc(c.cause) + '</span>' + specStatusHtml(specOf(c.id)) +
+    '<span class="rr">' + rateTxt(c) + '</span>' +
+    '<button type="button" class="ib" data-jump-cl="' + esc(c.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>').join('');
+  const files = Object.keys(rv.specs.files || {});
+  if (!state.anSpec || !files.includes(state.anSpec)) state.anSpec = files[0] || null;
+  const specSec = files.length
+    ? '<div class="sec"><div class="fr-head"><span class="fr-title">Playwright spec</span><div class="chips">' +
+      files.map((f) => '<button type="button" class="chip" data-spec="' + esc(f) + '" aria-pressed="' + (f === state.anSpec) + '">' + esc(f.replace('.spec.ts', '')) + '</button>').join('') +
+      '</div></div><div class="digest">' + esc0(rv.specs.files[state.anSpec] || '') + '</div></div>'
+    : '<div class="sec"><div class="fr-head"><span class="fr-title">Playwright spec</span></div><div class="note-line">' + si('i-minus', 'c-keep') + 'spec は作っていない（analyze --specs write|run）</div></div>';
+  el.innerHTML = head + analyzeKpis(an.aggregate) +
+    '<div class="sec"><div class="fr-head"><span class="fr-title">Friction</span><span class="meta">' + clusters.length + ' 件 · 再現率 k/N</span></div><div class="fr-list">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '摩擦は拾われなかった</div>') + '</div></div>' +
+    '<div class="sec"><div class="fr-head"><span class="fr-title">Digest</span></div><div class="digest">' + esc0(rv.digest || '（digest.md が無い）') + '</div></div>' + specSec;
+}
+
+/* ================= render: compare ================= */
+function cmpKey() { return state.cmpA + '|' + state.cmpB; }
+const curCmp = () => cmpCache.get(cmpKey()) || null;
+
+function ensureCompare() {
+  if (!state.cmpA || !state.cmpB || state.cmpA === state.cmpB) return;
+  const key = cmpKey();
+  if (cmpCache.has(key) || pending.has('cmp|' + key)) return;
+  const a = state.cmpA, b = state.cmpB; // await の間に選び直されても、この組のまま最後まで進める
+  pending.add('cmp|' + key);
+  (async () => {
+    try {
+      let r = await api('/compare/' + enc(a) + '/' + enc(b));
+      if (!r.found) {
+        cmpCache.set(key, { creating: true });
+        renderAll();
+        const j = await api('/compare', { a, b, match: 'cause' });
+        await waitJob(j.id);
+        r = await api('/compare/' + enc(a) + '/' + enc(b));
+        if (!r.found) throw new Error('比較の結果ができなかった');
+      }
+      cmpCache.set(key, r);
+      await Promise.all([loadRun(a), loadRun(b)]);
+    } catch (e) {
+      cmpCache.set(key, { error: String(e.message || e) });
+    }
+    pending.delete('cmp|' + key);
+    renderAll();
+  })();
+}
+
+async function waitJob(id) {
+  for (;;) {
+    const j = await api('/job/' + enc(id));
+    if (j.status !== 'running') { if (j.status !== 'ok') throw new Error((j.log_tail || []).slice(-2).join(' ') || '失敗した'); return j; }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+
+const METRIC = {
+  completion_rate: { label: '完了率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
+  completion_min_median: { label: '完了時間（中央値）', unit: '分', fmt: (v) => (v == null ? '—' : String(Math.round(v * 10) / 10)), d: (d) => Math.round(d * 10) / 10 },
+  app_error_rate: { label: 'エラー率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
+  outside_target_rate: { label: '対象外の逸脱率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
+};
+const sgn = (d) => (d === 0 ? '±0' : (d < 0 ? '−' : '+') + Math.abs(d));
+
+function cmpRows() {
+  const c = curCmp();
+  if (!c || !c.compare) return [];
+  return (c.compare.frictions || []).map((f, i) => ({ i, f, st: f.status })).sort((a, b) => STATUS[a.st].order - STATUS[b.st].order || a.i - b.i);
+}
+const rowTitle = (f) => (f.b ? f.b.title : f.a.title);
+const rowCause = (f) => (f.b || f.a).cause;
+
+function renderCompare() {
+  const runs = analyzedRuns();
+  const optOf = (r) => '<option value="' + esc(r.id) + '">' + esc(r.id + (r.scenario ? ' · ' + r.scenario : '') + ' · N=' + r.n) + '</option>';
+  const opts = runs.map(optOf).join('');
+  if ($('selA').dataset.sig !== opts) { $('selA').innerHTML = opts; $('selB').innerHTML = opts; $('selA').dataset.sig = opts; }
+  if (state.cmpA) $('selA').value = state.cmpA;
+  if (state.cmpB) $('selB').value = state.cmpB;
+  const body = $('cmpBody');
+  if (runs.length < 2) {
+    $('cmpMeta').textContent = '';
+    body.innerHTML = '<div class="empty"><div class="t">比べる Run が足りない</div><div>分析済みの Run（Analyze を通したもの）が 2 つ要る。いまは ' + runs.length + ' つ。</div></div>';
+    return;
+  }
+  if (state.cmpA === state.cmpB) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">同じ Run どうしは比べない</div><div>Run A と Run B を別のものにする。</div></div>'; return; }
+  const c = curCmp();
+  if (!c) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="tl-note">読み込み中…</div>'; return; }
+  if (c.creating) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">この組の比較はまだ無い</div><div>' + si('i-runs', 'c-keep') + ' compare を作っている（原因の種類・画面・要素で突き合わせる。迷うものだけ LLM）…</div></div>'; return; }
+  if (c.error) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">比較を出せなかった</div><div>' + esc(c.error) + '</div></div>'; return; }
+  const cm = c.compare;
+  const methodLabel = cm.match && cm.match.method === 'cause+llm' ? '原因（規則＋LLM）' : cm.match && cm.match.method === 'cause' ? '原因（規則）' : cm.match && cm.match.method === 'title' ? '題の一致' : 'LLM';
+  $('cmpMeta').textContent = c.id + ' · 突き合わせ: ' + methodLabel;
+  const kp = ['completion_rate', 'completion_min_median', 'app_error_rate', 'outside_target_rate'].map((name) => {
+    const m = (cm.metrics || []).find((x) => x.name === name);
+    if (!m) return '';
+    const def = METRIC[name];
+    const d = def.d(m.delta == null ? 0 : m.delta);
+    const better = m.better === 'b' ? 'c-ok' : m.better === 'a' ? 'c-over' : '';
+    const ic = d === 0 || !better ? '' : si(d < 0 ? 'i-down' : 'i-up', better, m.better === 'b' ? '改善' : '悪化');
+    return '<div class="kpi" title="' + esc(m.note || '') + '"><div class="k">' + esc(def.label) + '</div><div class="v">' + esc(def.fmt(m.b)) + '<small>' + def.unit + '</small></div>' +
+      '<div class="d">' + ic + '<span>' + sgn(d) + (def.unit === '%' ? 'pt' : def.unit) + '</span><span>A ' + esc(def.fmt(m.a)) + def.unit + '</span></div></div>';
+  }).join('');
+  const rows = cmpRows();
+  const counts = { all: rows.length };
+  rows.forEach((r) => { counts[r.st] = (counts[r.st] || 0) + 1; });
+  if (state.chip !== 'all' && !counts[state.chip]) state.chip = 'all';
+  const chips = '<button type="button" class="chip" data-chip="all" aria-pressed="' + (state.chip === 'all') + '">すべて ' + counts.all + '</button>' +
+    Object.keys(STATUS).filter((s) => counts[s]).map((s) => '<button type="button" class="chip" data-chip="' + s + '" aria-pressed="' + (state.chip === s) + '">' + stIcon(s) + STATUS[s].label + ' ' + counts[s] + '</button>').join('');
+  const sel = state.sel.compare && state.sel.compare.kind === 'friction' ? state.sel.compare.i : null;
+  const list = rows.filter((r) => state.chip === 'all' || r.st === state.chip).map((r) => {
+    const f = r.f;
+    const rr = (f.a ? rateTxt(f.a) : '—') + ' → ' + (f.b ? rateTxt(f.b) : '—');
+    const ch = f.rate_change == null ? '' : ' ' + sgn(Math.round(f.rate_change * 100)) + 'pt';
+    const tip = STATUS[r.st].label + (f.a ? ' · A: ' + f.a.title : '') + (f.b ? ' · B: ' + f.b.title : '');
+    return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-selected="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc(rowCause(f)) + '</span>' +
+      '<span class="rr">' + rr + '<span class="rc">' + esc(ch) + '</span></span><button type="button" class="ib" data-jump-fr="' + r.i + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>';
+  }).join('');
+  body.innerHTML = '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">Friction</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">' + si('i-ok', 'c-ok') + '摩擦の差は無い</div>') + '</div>';
+}
+
+/* ================= 根拠（Analyze / Compare の引き出し） ================= */
+async function evidenceOf(runId, cid) {
+  const key = runId + '|' + cid;
+  if (evCache.has(key)) return evCache.get(key);
+  const rv = await loadRun(runId);
+  const j = rv.judge;
+  const c = ((j && j.clusters) || (rv.analysis && rv.analysis.clusters) || []).find((x) => x.id === cid);
+  let out = { runId, cid, cluster: c || null, missing: true };
+  if (c && j) {
+    let best = null;
+    for (const m of c.members || []) {
+      const tj = j.trials.find((t) => t.trial === m.trial);
+      const f = tj && tj.findings ? tj.findings[m.index] : null;
+      if (!f) continue;
+      if (!best) best = { m, f };
+      if (f.evidence && f.evidence.screenshots && f.evidence.screenshots.length) { best = { m, f }; break; }
+    }
+    if (best) {
+      const tm = await loadTrial(runId, best.m.trial);
+      const facts = ((best.f.evidence && best.f.evidence.facts) || []).map((id) => tm.factById.get(id)).filter(Boolean);
+      const first = facts.length ? facts[0].o.t : parseTc(best.f.evidence && best.f.evidence.time);
+      const stepNo = (best.f.steps || [])[0];
+      out = { runId, cid, cluster: c, finding: best.f, trial: best.m.trial, index: best.m.index, facts, tm, t: first, step: stepNo, shots: (best.f.evidence && best.f.evidence.screenshots) || [], time: best.f.evidence && best.f.evidence.time, missing: false };
+    }
+  }
+  evCache.set(key, out);
+  return out;
+}
+
+function selEvidenceKey() {
+  const s = state.sel[state.mode];
+  if (!s) return null;
+  if (state.mode === 'analyze' && s.kind === 'cluster') return [state.runId, s.id];
+  if (state.mode === 'compare' && s.kind === 'friction') {
+    const c = curCmp();
+    const f = c && c.compare && c.compare.frictions[s.i];
+    if (!f) return null;
+    return f.b ? [c.compare.b, f.b.id] : [c.compare.a, f.a.id];
+  }
+  return null;
+}
+
+/* ================= render: drawer ================= */
+function hlYaml(src) {
+  return esc0(src).split('\n').map((l) => {
+    if (/^\s*#/.test(l)) return '<span class="yc">' + l + '</span>';
+    const m = /^(\s*(?:-\s+)?)([^\s:#][^:#]*?)(:)(\s.*|)$/.exec(l);
+    if (m) return m[1] + '<span class="yk">' + m[2] + '</span>' + m[3] + m[4].replace(/(&quot;[^&]*&quot;|"[^"]*")/g, '<span class="ys">$1</span>');
+    return l;
+  }).join('\n');
+}
+
+function shotsForClip(tm, c) {
+  if (c.kind !== 'step') return [];
+  return tm.shots.filter((s) => s.actor === c.row && s.no <= c.step)
+    .sort((a, b) => b.no - a.no || (a.w ? 1 : 0) - (b.w ? 1 : 0)).slice(0, 8)
+    .map((s) => ({ name: s.name, url: shotUrl(tm.run, tm.trial, s.name), label: 'step ' + s.no + (s.w ? ' · 待機後' : s.no === c.step ? ' · この手' : ''), info: s.info, no: s.no, actor: s.actor, desktop: !!(s.info && s.info.kind === 'desktop') }));
+}
+
+function screenHtml(shots, emptyText, extraKv, side) {
+  if (!shots.length) {
+    return '<div class="pane flush"><div class="cap-wrap"><div class="cap" style="cursor:default"><div class="cap-none">' + esc(emptyText) + '</div></div></div>' +
+      ((extraKv && extraKv.length) || side ? '<div class="cap-meta">' + (side || '') + kvHtml(extraKv || []) + '</div>' : '') + '</div>';
+  }
+  state.shotIdx = clamp(state.shotIdx, 0, shots.length - 1);
+  const s = shots[state.shotIdx];
+  lastShot = { url: s.url, title: s.title || s.label };
+  // デスクトップの画面はブラウザーの画面と同じ並びに出し、窓のアイコンと窓の題で見分ける
+  const isDesk = (x) => !!(x.desktop || (x.info && x.info.kind === 'desktop'));
+  const apps = shots.map((x, j) => '<button type="button" class="item" data-shot="' + j + '" aria-selected="' + (j === state.shotIdx) + '">' + (isDesk(x) ? si('i-window', 'c-keep', 'デスクトップ') : '') + '<span class="nm">' + esc(x.label) + '</span></button>').join('');
+  const wins = s.info && Array.isArray(s.info.windows) ? s.info.windows.join(' / ') : '';
+  const kv = [['file', s.name]].concat(s.info ? [['shot at', s.info.tc], isDesk(s) ? ['screen', 'desktop'] : ['url', s.info.url], ['windows', wins]] : []).concat(extraKv || []);
+  return '<div class="pane flush"><div class="apps">' + apps + '</div>' +
+    '<div class="cap-wrap"><div class="cap" data-act="zoom" title="拡大"><img src="' + esc(s.url) + '" alt="' + esc(s.label) + '">' +
+    '<button type="button" class="ib cap-zoom" data-act="zoom" title="拡大"><svg class="i"><use href="#i-expand"/></svg></button></div></div>' +
+    '<div class="cap-meta">' + (side || '') + kvHtml(kv) + '</div></div>';
+}
+
+/* --- まとめた手（待つ・見回り ×n）。中の手を並べ、押すとその手を開く --- */
+function memberList(g) {
+  return '<div class="lab">中の手 ' + g.members.length + '</div><div class="link-list mem">' + g.members.map((m) =>
+    '<button type="button" class="item" data-pick="' + esc(m.key) + '" title="' + esc(clipTip(m)) + '"><span class="at">' + fmtS(m.t) + '</span>' +
+    (m.sev ? sevIcon(m.sev) : '') + '<svg class="si" aria-hidden="true"><use href="#' + m.icon + '"/></svg><span class="nm">' + esc(m.label) + '</span></button>').join('') + '</div>';
+}
+
+function groupDrawer(tm, g) {
+  const rowName = (tm.rows.find((r) => r.id === g.row) || {}).name || g.row;
+  const last = g.members[g.members.length - 1];
+  const span = fmtS(g.t) + '–' + fmtS(last.t);
+  const title = span + ' · ' + rowName + ' · ' + g.label;
+  const dirName = tm.trial != null && curRunView() && curRunView().trials.length > 1 ? 'trial-' + p2(tm.trial) + '/' : '';
+  const kinds = {};
+  g.members.forEach((m) => { const k = m.line.o.action ? m.line.o.action.type : '—'; kinds[k] = (kinds[k] || 0) + 1; });
+  const kindTxt = Object.keys(kinds).map((k) => k + ' ' + kinds[k]).join(' · ');
+  const findings = [...new Map(g.findings.map((x) => [x.f, x])).values()];
+  if (state.tab === 'screen') {
+    const shots = shotsForClip(tm, last).map((x) => Object.assign(x, { title: rowName + ' · ' + x.label + ' · ' + fmtS(last.t) }));
+    return { title, html: screenHtml(shots, 'この Actor の画面の写真が、この間より前に無い。', [['actor', g.row], ['steps', g.members[0].step + '–' + last.step]], memberList(g) + '<div style="height:12px"></div>') };
+  }
+  if (state.tab === 'detail') {
+    const warnFacts = g.facts.filter((f) => factSev(f.o));
+    const left = '<div class="lab">Fact</div>' + kvHtml([['time', span], ['actor', g.row], ['手', g.members.length + ' 手（' + kindTxt + '）']]) + factLines(warnFacts) + '<div style="height:12px"></div>' + memberList(g);
+    const right = findings.length ? judgeBlocks(findings) : '';
+    return { title, html: '<div class="pane">' + left + '</div>' + (right ? '<div class="pane">' + right + '</div>' : '') };
+  }
+  const html = '<div class="pane"><div class="file-lab">' + esc(dirName) + 'actors.jsonl</div>' + g.members.map((m) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(m.line.raw) + '</div>').join('') + '</div>' +
+    '<div class="pane"><div class="file-lab">' + esc(dirName) + 'facts.jsonl</div>' + (g.facts.length ? g.facts.map((f) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(f.raw) + '</div>').join('') : '<div class="sub-note">この間の手に付いた事実は無い</div>') + '</div>';
+  return { title, html };
+}
+
+function factLines(facts) {
+  if (!facts.length) return '';
+  return '<div class="fact-list">' + facts.map((f) => '<div class="fl"><span>' + esc(f.o.tc || '') + '</span><span class="ty">' + esc(f.o.type) + '</span><span class="sm" title="' + esc(factSummary(f.o)) + '">' + esc(factSummary(f.o)) + '</span></div>').join('') + '</div>';
+}
+
+function judgeBlocks(items) {
+  return items.map(({ f, cluster }) =>
+    '<div class="blk"><div class="lab">Judge</div><div class="jrow">' + sevIcon(findingSev(f)) + causeChip(f.cause) + '<span class="nm">' + esc(f.title) + '</span>' + (cluster ? '<span class="rr">' + rateTxt(cluster) + '</span>' : '') + '</div>' +
+    '<div class="jtxt"><b>事実</b>' + esc(f.observed) + '</div><div class="jtxt"><b>Actor の見立て</b>' + esc(f.actor_view) + '</div><div class="jtxt"><b>影響</b>' + esc(f.impact) + '</div></div>').join('');
+}
+
+/* --- 分岐と Checkpoint（docs/artifact-schema.md §8）。Checkpoint の中身（state・secret・volumes）は読まず、目録（run_meta・restore_check）だけを出す --- */
+const openBtn = (runId, trial, key, label) => '<button type="button" class="btn" data-open-run="' + esc(runId) + '" data-open-trial="' + (trial == null ? '' : trial) + '" data-open-key="' + esc(key || '') + '"><svg class="i"><use href="#i-jump"/></svg>' + esc(label) + '</button>';
+const parentLabel = (b) => b.parent_run_id + (b.parent_trial != null ? ' #' + b.parent_trial : '');
+
+function branchPanes(tm, c) {
+  const b = c.branch || {};
+  const rs = b.restore || {};
+  const okTxt = (o) => (o === true ? 'ok' : o === false ? 'NG' : '');
+  const scen = (b.scenario || '') + (b.same_scenario === true ? '（親と同じ）' : b.same_scenario === false && b.parent_scenario ? '（親は ' + b.parent_scenario + '）' : '');
+  const kv = [['time', fmtS(c.t)], ['parent', parentLabel(b)], ['checkpoint', b.checkpoint_id], ['virtual_t', b.virtual_t], ['scenario', scen],
+    ['events', (b.events_added || []).length + ' 件足した · ' + (b.events_skipped || []).length + ' 件は使わず']];
+  const parentKey = b.checkpoint_id ? 'e' + b.checkpoint_id : '';
+  let left = '<div class="lab">Branch</div>' + kvHtml(kv);
+  if (b.parent_run_id) {
+    const known = !!runEntry(b.parent_run_id);
+    left += known ? '<div class="dr-actions">' + openBtn(b.parent_run_id, b.parent_trial == null ? 1 : b.parent_trial, parentKey, '親の Run（' + parentLabel(b) + '）を開く') + '</div>'
+      : '<div class="sub-note">親の Run（' + esc(b.parent_run_id) + '）は runs/ に無い。</div>';
+  }
+  const added = b.events_added || [];
+  const skipped = b.events_skipped || [];
+  if (added.length || skipped.length) {
+    left += '<div class="lab" style="margin-top:12px">Scenario の Event</div><div class="fact-list">' +
+      added.map((id) => '<div class="fl"><span></span><span class="ty">' + esc(typeof id === 'object' ? id.id : id) + '</span><span class="sm">足した</span></div>').join('') +
+      skipped.map((s) => '<div class="fl"><span></span><span class="ty">' + esc(s.id) + '</span><span class="sm">' + esc(REASON_LABEL[s.reason] || s.reason || '使わず') + '</span></div>').join('') + '</div>';
+  }
+  let right = '<div class="lab">Restore</div>' + kvHtml([['ok', okTxt(rs.ok)], ['checked', rs.checked], ['failed', Array.isArray(rs.failed) ? rs.failed.length : rs.failed],
+    ['volumes', rs.volumes_ms != null ? rs.volumes_ms + ' ms' : ''], ['observe', rs.observe_ms != null ? rs.observe_ms + ' ms' : ''], ['prepare', rs.prepare_ms != null ? rs.prepare_ms + ' ms' : ''], ['bytes', fmtBytes(rs.bytes)]]);
+  const rc = tm.restoreCheck;
+  if (rc && Array.isArray(rc.checks) && rc.checks.length) {
+    right += '<div class="lab" style="margin-top:12px">Restore check</div><div class="fact-list chk">' + rc.checks.map((k) =>
+      '<div class="fl">' + (k.ok ? si('i-ok', 'c-ok', 'ok') : si('i-err', 'c-over', 'NG')) + '<span class="ty" title="' + esc(k.name) + '">' + esc(k.name) + '</span><span class="sm" title="' + esc(k.detail || '') + '">' + esc(k.detail || '') + '</span></div>').join('') + '</div>';
+  }
+  return { left, right };
+}
+
+// fired_events は実データでは件数（数）、pending_events は id の配列。どちらの形でも「n 件」にする。
+function evCount(v) {
+  if (Array.isArray(v)) return v.length + ' 件' + (v.length && v.length <= 3 && v.every((x) => typeof x === 'string') ? '（' + v.join('・') + '）' : '');
+  return typeof v === 'number' ? v + ' 件' : '';
+}
+
+function checkpointPanes(tm, c) {
+  const o = c.facts[0] ? c.facts[0].o : {};
+  const cp = (tm.checkpoints || []).find((x) => x.id === c.cpId) || null;
+  if (o.type === 'checkpoint_missed') {
+    return { left: '<div class="lab">Checkpoint</div>' + kvHtml([['time', fmtS(c.t)], ['id', c.cpId], ['結果', '取れなかった'], ['理由', o.reason]]) + '<div class="sub-note">取れなかった Checkpoint からは分岐できない。</div>', right: '' };
+  }
+  const sz = (cp && cp.sizes) || {};
+  const kv = [['time', fmtS(c.t)], ['id', c.cpId], ['trigger', cp ? triggerText(cp.trigger) : ''], ['virtual_t', cp ? cp.virtual_t : ''],
+    ['size', fmtBytes(sz.total_bytes)], ['volumes', fmtBytes(sz.volumes_bytes)], ['state', fmtBytes(sz.state_bytes)],
+    ['mail', cp && cp.mail_count != null ? cp.mail_count + ' 通' : ''], ['起きた Event', cp ? evCount(cp.fired_events) : ''], ['これから起きる Event', cp ? evCount(cp.pending_events) : '']];
+  let left = '<div class="lab">Checkpoint</div>' + kvHtml(kv) + '<div class="sub-note">中身（状態・トークン・ボリューム）は UI からは配らない。分岐は worldsim run --from で作る。</div>';
+  if (cp && cp.timings) left += '<div class="lab" style="margin-top:12px">Timings</div>' + kvHtml(Object.keys(cp.timings).map((k) => [k, typeof cp.timings[k] === 'number' ? cp.timings[k] + ' ms' : cp.timings[k]]));
+  // この Checkpoint から分かれた Run（一覧にあるもの）
+  const kids = (state.index ? state.index.runs : []).filter((r) => r.branch && r.branch.parent_run_id === tm.run && r.branch.checkpoint_id === c.cpId);
+  let right = '<div class="lab">この Checkpoint から分かれた Run</div>';
+  right += kids.length ? '<div class="link-list">' + kids.map((r) => '<button type="button" class="item" data-open-run="' + esc(r.id) + '" data-open-trial="1" data-open-key="branch" title="' + esc(r.id) + '">' +
+    si('i-branch', 'c-keep', '分岐') + '<span class="nm">' + esc(r.id) + '</span><span class="at">' + (r.scenario ? esc(r.scenario) : '') + '</span></button>').join('') + '</div>'
+    : '<div class="sub-note">この Checkpoint から分かれた Run は、いまの runs/ に無い。</div>';
+  return { left, right };
+}
+
+function clipDrawer(tm, c) {
+  const rowName = (tm.rows.find((r) => r.id === c.row) || {}).name || c.row;
+  const title = fmtS(c.t) + ' · ' + rowName + ' · ' + c.label;
+  const dirName = tm.trial != null && curRunView() && curRunView().trials.length > 1 ? 'trial-' + p2(tm.trial) + '/' : '';
+  if (state.tab === 'screen') {
+    if (c.variant === 'branch') return { title, html: screenHtml([], 'この時刻に Checkpoint から分かれた。画面は無い（Detail に親・Checkpoint・復元の結果）。', [['time', fmtS(c.t)]]) };
+    if (c.variant === 'checkpoint') return { title, html: screenHtml([], 'Checkpoint は世界の状態の保存で、画面は無い（Detail に目録）。', [['time', fmtS(c.t)]]) };
+    if (c.kind === 'env') return { title, html: screenHtml([], 'Environment（Scenario の Event）に画面は無い。', [['time', fmtS(c.t)]]) };
+    const o = c.line.o;
+    return { title, html: screenHtml(shotsForClip(tm, c).map((x) => Object.assign(x, { title: rowName + ' · ' + x.label + ' · ' + fmtS(c.t) })), 'この Actor の画面の写真が、この手より前に無い（画面が変わったときだけ撮る）。', [['actor', c.row], ['step', o.step], ['action', actSummary(o.action)]]) };
+  }
+  if (state.tab === 'detail') {
+    if (c.variant === 'branch' || c.variant === 'checkpoint') {
+      const pn = c.variant === 'branch' ? branchPanes(tm, c) : checkpointPanes(tm, c);
+      return { title, html: '<div class="pane">' + pn.left + '</div>' + (pn.right ? '<div class="pane">' + pn.right + '</div>' : '') };
+    }
+    const af = c.facts.filter((f) => f.o.type === 'action_result').map((f) => f.o);
+    const others = c.facts.filter((f) => f.o.type !== 'action_result');
+    const kv = [['time', fmtS(c.t)], ['actor', c.kind === 'env' ? 'scenario' : c.row]];
+    if (c.kind === 'step') { kv.push(['step', c.line.o.step]); kv.push(['action', actSummary(c.line.o.action)]); }
+    af.forEach((o) => { kv.push(['ok', String(o.ok)]); if (o.kind === 'desktop') kv.push(['via', 'desktop']); if (o.ms != null) kv.push(['ms', o.ms]); if (o.rtt != null) kv.push(['rtt', o.rtt + ' ms']); if (o.error_code) kv.push(['error_code', o.error_code]); if (o.error_detail) kv.push(['error_detail', trunc(o.error_detail, 160)]); });
+    if (c.kind === 'env') { const o = c.facts[0].o; Object.keys(o).forEach((k) => { if (!['id', 't', 'tc', 'w', 'type'].includes(k)) kv.push([k, typeof o[k] === 'object' ? JSON.stringify(o[k]) : o[k]]); }); }
+    const ev = c.kind === 'env' && tm.scenario && c.eventId ? (tm.scenario.events || []).find((e) => e.id === c.eventId) : null;
+    let left = '<div class="lab">Fact</div>' + kvHtml(kv) + factLines(c.kind === 'env' ? c.facts.slice(1) : others);
+    if (ev) left += '<div class="lab" style="margin-top:12px">Scenario</div>' + kvHtml([['event', ev.id], ['type', ev.type], ['at', ev.at]].concat(ev.action ? [['kind', ev.action.kind], ['subject', ev.action.subject]] : []));
+    let right = '';
+    if (c.kind === 'step') {
+      const o = c.line.o;
+      right += '<div class="blk"><div class="lab ai">Actor</div>' + (o.observation_excerpt ? '<div class="kv" style="margin-bottom:6px"><span class="k">obs</span><span class="v">' + esc(trunc(o.observation_excerpt, 220)) + '</span></div>' : '') +
+        '<div class="say">' + esc(o.thought || '') + '</div><div class="act">' + esc(o.action ? JSON.stringify(o.action) : '（手なし）') + '</div>' +
+        (o.result ? '<div class="kv" style="margin-top:6px"><span class="k">result</span><span class="v">' + esc(trunc(o.result, 240)) + '</span></div>' : '') + '</div>';
+    }
+    if (c.findings.length) right += judgeBlocks(c.findings);
+    return { title, html: '<div class="pane">' + left + '</div>' + (right ? '<div class="pane">' + right + '</div>' : '') };
+  }
+  let html = '';
+  // 分岐・Checkpoint は、目録（run_meta.json）の該当部分も JSON のまま見せる
+  if (c.variant === 'branch' && c.branch) html += '<div class="pane"><div class="file-lab">' + esc(dirName) + 'run_meta.json（branch）</div><div class="pre wrap sm">' + esc0(JSON.stringify(c.branch, null, 2)) + '</div></div>';
+  if (c.variant === 'checkpoint') { const cp = (tm.checkpoints || []).find((x) => x.id === c.cpId); if (cp) html += '<div class="pane"><div class="file-lab">' + esc(dirName) + 'run_meta.json（checkpoints[]）</div><div class="pre wrap sm">' + esc0(JSON.stringify(cp, null, 2)) + '</div></div>'; }
+  if (c.kind === 'step') html += '<div class="pane"><div class="file-lab">' + esc(dirName) + 'actors.jsonl</div><div class="pre wrap sm">' + esc0(c.line.raw) + '</div></div>';
+  html += '<div class="pane"><div class="file-lab">' + esc(dirName) + 'facts.jsonl</div>' + (c.facts.length ? c.facts.map((f) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(f.raw) + '</div>').join('') : '<div class="sub-note">この手に付いた事実は無い</div>') + '</div>';
+  return { title, html };
+}
+
+function evidenceDrawer(ev, titleText, extraDetail) {
+  if (!ev) return { title: titleText, html: '<div class="pane"><div class="tl-note">読み込み中…</div></div>' };
+  if (ev.missing) return { title: titleText, html: '<div class="pane"><div class="tl-note">この摩擦の根拠（Judge の記録）が見つからない。</div></div>' };
+  const f = ev.finding;
+  const title = titleText + ' · ' + ev.runId + ' #' + ev.trial;
+  if (state.tab === 'screen') {
+    const shots = ev.shots.map((p) => { const name = p.split('/').pop(); const sh = ev.tm.shots.find((x) => x.name === name); return { name, url: shotUrl(ev.runId, ev.trial, name), label: name.replace(/\.(jpe?g|png)$/, ''), info: sh ? sh.info : null, title: ev.runId + ' #' + ev.trial + ' · ' + name }; });
+    return { title, html: screenHtml(shots, 'この摩擦に画面の写真は付いていない。', [['evidence', ev.time], ['actor', f.actor]]) };
+  }
+  if (state.tab === 'detail') {
+    const c = ev.cluster;
+    const left = '<div class="lab">Fact</div>' + kvHtml([['cluster', c.id], ['title', c.title], ['cause', c.cause], ['severity', c.severity], ['k/N', rateTxt(c)], ['trials', (c.trials || []).map((n) => '#' + n).join(' ')], ['time', ev.time], ['actor', f.actor], ['steps', (f.steps || []).join(', ')]]) + factLines(ev.facts) + (extraDetail || '');
+    const right = judgeBlocks([{ f, cluster: c }]);
+    return { title, html: '<div class="pane">' + left + '</div><div class="pane">' + right + '</div>' };
+  }
+  const dir = (curRunView() && ev.runId === state.runId && curRunView().trials.length <= 1) ? '' : 'trial-' + p2(ev.trial) + '/';
+  const html = '<div class="pane"><div class="file-lab">' + esc(ev.runId + '/' + dir) + 'facts.jsonl</div>' + (ev.facts.length ? ev.facts.map((x) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(x.raw) + '</div>').join('') : '<div class="sub-note">根拠の事実が記録に無い</div>') + '</div>' +
+    '<div class="pane"><div class="file-lab">' + esc(ev.runId) + '/judge.json（findings[' + ev.index + ']）</div><div class="pre wrap sm">' + esc0(JSON.stringify(f, null, 2)) + '</div></div>';
+  return { title, html };
+}
+
+function currentDrawer() {
+  const m = state.mode;
+  const sel = state.sel[m];
+  if (!sel) return null;
+  if (sel.kind === 'def') return { title: sel.path, html: '<div class="pane"><div class="pre">' + hlYaml(sel.yaml) + '</div></div>', def: true };
+  if (m === 'studio') {
+    const tm = curTrial();
+    if (!tm || sel.run !== state.runId || sel.trial !== state.trial) return null;
+    const c = clipByKey(tm, sel.key);
+    return c ? (c.kind === 'group' ? groupDrawer(tm, c) : clipDrawer(tm, c)) : null;
+  }
+  const k = selEvidenceKey();
+  if (!k) return null;
+  const ev = evCache.get(k[0] + '|' + k[1]);
+  if (!ev) {
+    const pk = 'ev|' + k.join('|');
+    if (!pending.has(pk)) { pending.add(pk); evidenceOf(k[0], k[1]).then(() => { pending.delete(pk); renderDrawer(); }, () => { pending.delete(pk); evCache.set(k[0] + '|' + k[1], { missing: true }); renderDrawer(); }); }
+  }
+  if (m === 'analyze') { const c = ((curRunView() && curRunView().analysis && curRunView().analysis.clusters) || []).find((x) => x.id === sel.id); return evidenceDrawer(ev || null, (c ? c.id + ' · ' + c.title : sel.id)); }
+  const cmp = curCmp(), fr = cmp.compare.frictions[sel.i];
+  const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[fr.status].label], ['A', fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' + rateTxt(fr.a) : '—'], ['B', fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' + rateTxt(fr.b) : '—'], ['再現率の変化', fr.rate_change == null ? '' : sgn(Math.round(fr.rate_change * 100)) + 'pt']]);
+  return evidenceDrawer(ev || null, STATUS[fr.status].label + ' · ' + rowTitle(fr), extra);
+}
+
+function renderDrawer() {
+  const m = state.mode;
+  const d = state.open[m] ? currentDrawer() : null;
+  const open = !!(state.open[m] && state.sel[m]);
+  $('app').classList.toggle('drawer-open', open);
+  $('btnInspector').setAttribute('aria-pressed', String(open));
+  if (!open) return;
+  const isDef = !!(d && d.def);
+  document.querySelectorAll('#drTabs button').forEach((b) => {
+    b.hidden = isDef && b.dataset.tab !== 'log';
+    b.setAttribute('aria-selected', String(isDef ? b.dataset.tab === 'log' : b.dataset.tab === state.tab));
+  });
+  $('drTabLog').textContent = isDef ? 'YAML' : 'JSONL';
+  const jumpable = !isDef && (m === 'analyze' || m === 'compare');
+  $('btnJump').hidden = !jumpable;
+  $('drTitle').textContent = d ? d.title : '';
+  $('drTitle').title = d ? d.title : '';
+  $('drBody').innerHTML = d ? d.html : '<div class="pane"><div class="tl-note">読み込み中…</div></div>';
+}
+
+/* ================= 描き直し ================= */
+function renderAll() {
+  renderMode(); renderCtx(); renderBrowser(); renderTransport();
+  if (state.mode === 'studio') renderStudio();
+  else if (state.mode === 'analyze') renderAnalyze();
+  else { renderCompare(); }
+  renderDrawer();
+  $('btnRun').setAttribute('aria-busy', String(!!(state.job && state.job.status === 'running')));
+  $('runLabel').textContent = state.job && state.job.status === 'running' ? 'Running' : 'Run';
+  ensureLoaded();
+  if (state.mode === 'compare') ensureCompare();
+}
+
+/* ================= 操作 ================= */
+function setMode(m) {
+  if (m !== 'studio') setPlaying(false);
+  state.mode = m;
+  if (m === 'compare') pickCompareDefaults();
+  renderAll();
+}
+
+function pickCompareDefaults() {
+  const runs = analyzedRuns();
+  if (runs.length < 2) return;
+  const ok = (id) => runs.some((r) => r.id === id);
+  if (!ok(state.cmpA) || !ok(state.cmpB) || state.cmpA === state.cmpB) {
+    const old = runs.slice().sort((a, b) => a.mtime - b.mtime);
+    const cur = ok(state.runId) ? state.runId : old[old.length - 1].id;
+    const other = old.filter((r) => r.id !== cur);
+    const prev = other.length ? other[other.length - 1] : null;
+    state.cmpB = cur;
+    state.cmpA = prev ? prev.id : cur;
+  }
+}
+
+function setPlaying(p) {
+  state.playing = p;
+  clearInterval(timer); timer = null;
+  const tm = curTrial();
+  if (p && tm) {
+    if (state.t >= tm.end) state.t = tm.start;
+    timer = setInterval(() => {
+      state.t = Math.min(tm.end, state.t + state.speed * 6000);
+      updatePlayhead(true);
+      if (state.t >= tm.end) setPlaying(false);
+    }, 100);
+  }
+  $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
+}
+
+/* 分岐・Checkpoint のクリップに画面は無い。Screen タブにいたら Detail に寄せ、ほかのクリップに移ったら戻す */
+function autoTab(c) {
+  if (c.variant && state.tab === 'screen') { state.tab = 'detail'; state.autoTab = true; }
+  else if (!c.variant && state.autoTab && state.tab === 'detail') { state.tab = 'screen'; state.autoTab = false; }
+  else if (state.tab !== 'detail') state.autoTab = false;
+}
+
+/* 親の Run の Checkpoint ⇄ 分岐の Run の分岐の印、のあいだを行き来する */
+async function openClip(runId, trial, key) {
+  if (!runEntry(runId)) return;
+  setPlaying(false);
+  try {
+    const rv = await loadRun(runId);
+    const nums = rv.trials.length ? rv.trials.map((t) => t.trial) : [1];
+    const n = nums.includes(trial) ? trial : nums[0];
+    const tm = await loadTrial(runId, n);
+    const e = runEntry(runId);
+    if (e && e.world) state.world = e.world;
+    if (e && e.scenario) state.scenario = e.scenario;
+    state.runId = runId; state.trial = n; state.mode = 'studio'; state.err = null; state.anSpec = null; state.sel.analyze = null;
+    const c = clipByKey(tm, key) || nearestClip(tm);
+    state.sel.studio = c ? { kind: 'clip', run: runId, trial: n, key: c.key } : null;
+    state.open.studio = !!c;
+    state.t = c ? c.t : tm.start; state.shotIdx = 0;
+    if (c) autoTab(c);
+    renderAll();
+    if (c) { const el = $('tlBody').querySelector('[data-clip="' + CSS.escape(c.key) + '"]'); if (el) ensureVisible(el.offsetLeft); }
+  } catch (er) { state.err = String(er.message || er); renderAll(); }
+}
+
+function selectClip(key, openDrawer, follow) {
+  const tm = curTrial();
+  if (!tm) return;
+  const c = clipByKey(tm, key);
+  if (!c) return;
+  state.sel.studio = { kind: 'clip', run: state.runId, trial: state.trial, key };
+  state.t = c.t;
+  state.shotIdx = 0;
+  autoTab(c);
+  if (openDrawer) state.open.studio = true;
+  renderStudio(); renderDrawer();
+  updatePlayhead(!!follow);
+  if (follow) { const el = $('tlBody').querySelector('[data-clip="' + CSS.escape(key) + '"]'); if (el) ensureVisible(el.offsetLeft); }
+}
+
+function nearestClip(tm) {
+  let pick = null;
+  for (const c of tm.clips) { if (c.t <= state.t + 1) pick = c; else break; }
+  return pick || tm.clips[0] || null;
+}
+
+function stepClip(dir) {
+  const tm = curTrial();
+  if (!tm || !tm.clips.length) return;
+  const sel = state.sel.studio && state.sel.studio.kind === 'clip' && state.sel.studio.run === state.runId && state.sel.studio.trial === state.trial ? state.sel.studio : null;
+  // 時間軸に見えている並び（閉じたまとまりは 1 つ）で前後へ動く
+  const seq = visibleClips(tm, tm.clips, curPpm(tm), sel && sel.key);
+  let pos;
+  if (sel) pos = seq.findIndex((c) => c.key === sel.key) + dir;
+  else if (dir > 0) pos = seq.findIndex((c) => c.t > state.t + 1);
+  else { pos = -1; seq.forEach((c, j) => { if (c.t < state.t - 1) pos = j; }); }
+  if (pos < 0 || pos >= seq.length) return;
+  setPlaying(false);
+  selectClip(seq[pos].key, false, true);
+}
+
+function toggleInspector() {
+  const m = state.mode;
+  if (state.open[m]) state.open[m] = false;
+  else {
+    if (!state.sel[m]) {
+      if (m === 'studio') { const tm = curTrial(); const c = tm && nearestClip(tm); if (c) state.sel.studio = { kind: 'clip', run: state.runId, trial: state.trial, key: c.key }; }
+      else if (m === 'analyze') { const rv = curRunView(); const c = rv && rv.analysis && rv.analysis.clusters[0]; if (c) state.sel.analyze = { kind: 'cluster', id: c.id }; }
+      else { const r = cmpRows().filter((x) => state.chip === 'all' || x.st === state.chip)[0]; if (r) state.sel.compare = { kind: 'friction', i: r.i }; }
+    }
+    if (state.sel[m]) state.open[m] = true;
+  }
+  if (state.mode === 'studio') renderStudio(); else if (state.mode === 'analyze') renderAnalyze(); else renderCompare();
+  renderDrawer();
+}
+
+async function openDef(type, id) {
+  if (type === 'world') state.world = id; else state.scenario = id;
+  try {
+    const d = await api('/def/' + type + '/' + enc(id));
+    state.sel[state.mode] = { kind: 'def', type, id, path: d.path, yaml: d.yaml };
+    state.open[state.mode] = true;
+  } catch (e) { state.jobMsg = { text: String(e.message || e) }; }
+  renderAll();
+}
+
+async function openRun(id, mode) {
+  setPlaying(false);
+  state.runId = id; state.trial = 1; state.err = null;
+  const e = runEntry(id);
+  if (e && e.world) state.world = e.world;
+  if (e && e.scenario) state.scenario = e.scenario;
+  state.sel.studio = null; state.sel.analyze = null; state.open.studio = false; state.open.analyze = false;
+  state.mode = mode || (state.mode === 'compare' ? 'studio' : state.mode);
+  state.anSpec = null;
+  try {
+    const rv = await loadRun(id);
+    const tm = await loadTrial(id, rv.trials.length ? rv.trials[0].trial : 1);
+    state.t = tm.start;
+    $('tlScroll').scrollLeft = 0;
+  } catch (er) { state.err = String(er.message || er); }
+  renderAll();
+}
+
+async function jumpTo(ev) {
+  if (!ev || ev.missing) return;
+  setPlaying(false);
+  state.runId = ev.runId; state.trial = ev.trial;
+  const e = runEntry(ev.runId);
+  if (e && e.world) state.world = e.world;
+  if (e && e.scenario) state.scenario = e.scenario;
+  state.mode = 'studio';
+  const tm = await loadTrial(ev.runId, ev.trial);
+  state.t = ev.t != null ? ev.t : tm.start;
+  let clip = ev.step != null ? tm.clips.find((c) => c.key === 's' + ev.step) : null;
+  if (!clip) clip = nearestClip(tm);
+  state.sel.studio = clip ? { kind: 'clip', run: ev.runId, trial: ev.trial, key: clip.key } : null;
+  state.open.studio = !!clip;
+  state.tab = 'screen'; state.shotIdx = 0;
+  renderAll();
+  if (clip) { const el = $('tlBody').querySelector('[data-clip="' + CSS.escape(clip.key) + '"]'); if (el) ensureVisible(el.offsetLeft); }
+}
+
+/* --- Run / Analyze の実行 --- */
+async function startJob(path, body) {
+  state.jobMsg = null;
+  try {
+    const j = await api(path, body);
+    state.job = j;
+    renderAll();
+    pollJob(j.id);
+  } catch (e) {
+    state.jobMsg = { text: String(e.message || e) };
+    renderAll();
+  }
+}
+
+function pollJob(id) {
+  clearTimeout(pollTimer);
+  const tick = async () => {
+    try {
+      const j = await api('/job/' + enc(id));
+      state.job = j;
+      if (j.run_id) runCache.delete(j.run_id);
+      if (j.status === 'running') {
+        await loadIndex();
+        renderCtx(); renderBrowser();
+        if (j.run_id && state.runId === j.run_id) { trialCache.forEach((_, k) => { if (k.startsWith(j.run_id + '#')) trialCache.delete(k); }); }
+        pollTimer = setTimeout(tick, 1500);
+        return;
+      }
+      await loadIndex();
+      if (j.run_id) { trialCache.forEach((_, k) => { if (k.startsWith(j.run_id + '#')) trialCache.delete(k); }); evCache.clear(); }
+      if (j.status === 'ok') {
+        state.jobMsg = null;
+        if (j.kind === 'run' && j.run_id) { state.job = null; await openRun(j.run_id, 'studio'); return; }
+        if (j.kind === 'analyze') { state.job = null; renderAll(); return; }
+      } else {
+        state.jobMsg = { text: (j.label || j.kind) + ' が失敗した（exit ' + j.exit_code + '）: ' + (j.log_tail || []).slice(-1)[0], title: (j.log_tail || []).join('\n') };
+      }
+      state.job = null;
+      renderAll();
+    } catch (e) {
+      state.jobMsg = { text: String(e.message || e) };
+      state.job = null;
+      renderAll();
+    }
+  };
+  tick();
+}
+
+function doRun() {
+  if (state.job && state.job.status === 'running') return;
+  if (!state.world || !state.scenario) { state.jobMsg = { text: 'World と Scenario を左で選ぶ' }; renderAll(); return; }
+  if (state.llm === 'claude' && !window.confirm('実際の LLM（claude）で ' + state.n + ' 試行を走らせる。費用がかかる。続ける？')) return;
+  startJob('/run', { world: state.world, scenario: state.scenario, n: state.n, llm: state.llm });
+}
+
+/* --- ズームとシーク --- */
+function setPpm(v, anchorPx) {
+  const tm = curTrial();
+  if (!tm) return;
+  const sc = $('tlScroll');
+  const old = curPpm(tm);
+  const next = clamp(v, PPM_MIN, PPM_MAX);
+  const rel = anchorPx == null ? (sc.clientWidth - HEADS_W) / 2 : anchorPx;
+  const tAtAnchor = (sc.scrollLeft + rel - $('tlBody').offsetLeft + HEADS_W * 0) / old; // 分（先頭から）
+  state.ppm = next;
+  renderStudio();
+  sc.scrollLeft = Math.max(0, tAtAnchor * next - rel + $('tlBody').offsetLeft * 0);
+}
+
+function seekFromPointer(e, ruler) {
+  const tm = curTrial();
+  if (!tm) return;
+  const r = ruler.getBoundingClientRect();
+  state.t = clamp(tm.start + ((e.clientX - r.left) / curPpm(tm)) * 60000, tm.start, tm.end);
+  updatePlayhead(false);
+}
+
+function applyTheme(th) {
+  if (th === 'light') document.documentElement.setAttribute('data-theme', 'light');
+  else document.documentElement.removeAttribute('data-theme');
+  $('themeUse').setAttribute('href', th === 'light' ? '#i-moon' : '#i-sun');
+  try { localStorage.setItem('worldsim-theme', th); } catch (_) { /* 保存できなくてよい */ }
+}
+
+/* ================= Export ================= */
+function exportText() {
+  const rv = curRunView();
+  if (state.exTab === 'digest') return rv && rv.digest ? rv.digest : '（この Run には digest.md が無い。Analyze を実行すると作られる）';
+  if (state.exTab === 'playwright') {
+    const files = rv ? Object.keys(rv.specs.files || {}) : [];
+    if (!files.length) return '（この Run には spec が無い。analyze --specs write|run で作られる）';
+    return files.map((f) => '// ===== ' + state.runId + '/specs/' + f + ' =====\n' + rv.specs.files[f]).join('\n\n');
+  }
+  const c = curCmp();
+  if (c && c.md) return c.md;
+  return '（Compare の結果がまだ無い。Compare を開いて Run A と B を選ぶ）';
+}
+function renderExport() {
+  document.querySelectorAll('#exTabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.ex === state.exTab)));
+  $('exTitle').textContent = state.exTab === 'diff' ? 'Export · ' + (state.cmpA || '') + ' → ' + (state.cmpB || '') : 'Export · ' + (state.runId || '');
+  $('exBody').textContent = exportText();
+}
+function openExport() {
+  setPlaying(false);
+  state.exTab = state.mode === 'compare' ? 'diff' : state.mode === 'studio' ? state.exTab === 'diff' ? 'digest' : state.exTab : state.exTab;
+  renderExport(); $('veil').classList.add('on'); $('btnCopy').focus();
+}
+function closeExport() { $('veil').classList.remove('on'); $('btnExport').focus(); }
+async function copyExport() {
+  const text = $('exBody').textContent;
+  try { await navigator.clipboard.writeText(text); } catch (_) {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (__) { /* だめなら何もしない */ }
+    ta.remove();
+  }
+  $('copyUse').setAttribute('href', '#i-check'); $('copyLabel').textContent = 'Copied';
+  setTimeout(() => { $('copyUse').setAttribute('href', '#i-copy'); $('copyLabel').textContent = 'Copy'; }, 1200);
+}
+
+/* ================= 拡大表示 ================= */
+function openLightbox() {
+  if (!lastShot) return;
+  setPlaying(false);
+  $('lbTitle').textContent = lastShot.title;
+  $('lbBody').innerHTML = '<img src="' + esc(lastShot.url) + '" alt="' + esc(lastShot.title) + '">';
+  $('lbVeil').classList.add('on');
+}
+function closeLightbox() { $('lbVeil').classList.remove('on'); $('lbBody').innerHTML = ''; }
+
+/* ================= events ================= */
+$('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
+$('btnN').addEventListener('click', () => { const seq = [1, 2, 3, 5]; state.n = seq[(seq.indexOf(state.n) + 1) % seq.length]; renderTransport(); });
+$('btnLlm').addEventListener('click', () => { state.llm = state.llm === 'scripted' ? 'claude' : 'scripted'; renderTransport(); });
+$('btnRun').addEventListener('click', doRun);
+$('btnExport').addEventListener('click', openExport);
+$('btnTheme').addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'));
+$('btnBrowser').addEventListener('click', () => { state.browserOpen = !state.browserOpen; renderBrowser(); if (state.mode === 'studio') renderStudio(); });
+$('railFilters').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-filter]'); if (!b) return;
+  state.filter = state.filter === b.dataset.filter ? null : b.dataset.filter;
+  state.browserOpen = true;
+  renderBrowser();
+});
+$('browser').addEventListener('click', (e) => {
+  const b = e.target.closest('.item'); if (!b) return;
+  if (b.dataset.world) openDef('world', b.dataset.world);
+  else if (b.dataset.scenario) openDef('scenario', b.dataset.scenario);
+  else if (b.dataset.run) openRun(b.dataset.run);
+});
+
+$('tlBody').addEventListener('click', (e) => {
+  const c = e.target.closest('.clip'); if (!c) return;
+  setPlaying(false);
+  selectClip(c.dataset.clip, true, false);
+});
+let dragging = null;
+$('tlBody').addEventListener('pointerdown', (e) => { const r = e.target.closest('.ruler'); if (!r) return; dragging = r; r.setPointerCapture(e.pointerId); seekFromPointer(e, r); });
+$('tlBody').addEventListener('pointermove', (e) => { if (dragging) seekFromPointer(e, dragging); });
+$('tlBody').addEventListener('pointerup', () => { dragging = null; });
+$('tlBody').addEventListener('pointercancel', () => { dragging = null; });
+$('tlScroll').addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  const tm = curTrial(); if (!tm) return;
+  const sc = $('tlScroll');
+  setPpm(curPpm(tm) * (e.deltaY < 0 ? 1.25 : 0.8), e.clientX - sc.getBoundingClientRect().left);
+}, { passive: false });
+$('btnZoomIn').addEventListener('click', () => { const tm = curTrial(); if (tm) setPpm(curPpm(tm) * 1.4); });
+$('btnZoomOut').addEventListener('click', () => { const tm = curTrial(); if (tm) setPpm(curPpm(tm) / 1.4); });
+$('btnZoomFit').addEventListener('click', () => { const tm = curTrial(); if (!tm) return; state.ppm = clamp(fitPpm(tm), PPM_MIN, PPM_MAX); renderStudio(); $('tlScroll').scrollLeft = 0; });
+window.addEventListener('resize', () => { if (state.mode === 'studio' && state.ppm == null && curTrial()) renderStudio(); });
+
+$('selA').addEventListener('change', (e) => { state.cmpA = e.target.value; state.sel.compare = null; state.open.compare = false; renderAll(); });
+$('selB').addEventListener('change', (e) => { state.cmpB = e.target.value; state.sel.compare = null; state.open.compare = false; renderAll(); });
+$('cmpBody').addEventListener('click', (e) => {
+  const ch = e.target.closest('[data-chip]');
+  if (ch) { state.chip = ch.dataset.chip; renderCompare(); return; }
+  const jb = e.target.closest('[data-jump-fr]');
+  if (jb) { e.stopPropagation(); jumpFromFriction(Number(jb.dataset.jumpFr)); return; }
+  const r = e.target.closest('[data-fr]');
+  if (r) { state.sel.compare = { kind: 'friction', i: Number(r.dataset.fr) }; state.open.compare = true; state.shotIdx = 0; state.tab = 'screen'; renderCompare(); renderDrawer(); }
+});
+$('anBody').addEventListener('click', (e) => {
+  if (e.target.closest('[data-act="analyze"]')) { startJob('/analyze', { run: state.runId, specs: 'none' }); return; }
+  const sp = e.target.closest('[data-spec]');
+  if (sp) { state.anSpec = sp.dataset.spec; renderAnalyze(); return; }
+  const jb = e.target.closest('[data-jump-cl]');
+  if (jb) { e.stopPropagation(); evidenceOf(state.runId, jb.dataset.jumpCl).then(jumpTo); return; }
+  const r = e.target.closest('[data-cl]');
+  if (r) { state.sel.analyze = { kind: 'cluster', id: r.dataset.cl }; state.open.analyze = true; state.shotIdx = 0; state.tab = 'screen'; renderAnalyze(); renderDrawer(); }
+});
+function onRowKey(e) {
+  if (e.key !== 'Enter') return;
+  const r = e.target.closest('[data-cl],[data-fr]');
+  if (r && e.target === r) { e.preventDefault(); r.click(); }
+}
+$('anBody').addEventListener('keydown', onRowKey);
+$('cmpBody').addEventListener('keydown', onRowKey);
+
+async function jumpFromFriction(i) {
+  const c = curCmp(); const f = c && c.compare.frictions[i]; if (!f) return;
+  const ev = await evidenceOf(f.b ? c.compare.b : c.compare.a, (f.b || f.a).id);
+  jumpTo(ev);
+}
+
+$('drTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; state.tab = b.dataset.tab; renderDrawer(); });
+$('drBody').addEventListener('click', (e) => {
+  if (e.target.closest('[data-act="zoom"]')) { openLightbox(); return; }
+  const o = e.target.closest('[data-open-run]');
+  if (o) { openClip(o.dataset.openRun, o.dataset.openTrial ? Number(o.dataset.openTrial) : 1, o.dataset.openKey); return; }
+  const p = e.target.closest('[data-pick]');
+  if (p) { setPlaying(false); selectClip(p.dataset.pick, true, true); return; }
+  const s = e.target.closest('[data-shot]');
+  if (s) { state.shotIdx = Number(s.dataset.shot); renderDrawer(); }
+});
+$('btnJump').addEventListener('click', () => {
+  const k = selEvidenceKey(); if (!k) return;
+  const ev = evCache.get(k[0] + '|' + k[1]);
+  if (ev) jumpTo(ev); else evidenceOf(k[0], k[1]).then(jumpTo);
+});
+
+$('btnPrev').addEventListener('click', () => stepClip(-1));
+$('btnNext').addEventListener('click', () => stepClip(1));
+$('btnPlay').addEventListener('click', () => setPlaying(!state.playing));
+$('btnSpeed').addEventListener('click', () => { state.speed = state.speed === 1 ? 2 : state.speed === 2 ? 4 : 1; $('btnSpeed').textContent = state.speed + 'x'; });
+$('trialSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-trial]'); if (!b) return;
+  setPlaying(false);
+  state.trial = Number(b.dataset.trial);
+  state.sel.studio = null;
+  renderAll();
+  const tm = curTrial();
+  if (tm) { state.t = clamp(state.t, tm.start, tm.end); updatePlayhead(false); }
+});
+$('btnInspector').addEventListener('click', toggleInspector);
+
+$('exTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-ex]'); if (!b) return; state.exTab = b.dataset.ex; renderExport(); });
+$('btnCopy').addEventListener('click', copyExport);
+$('btnExClose').addEventListener('click', closeExport);
+$('btnLbClose').addEventListener('click', closeLightbox);
+$('veil').addEventListener('click', (e) => { if (e.target === $('veil')) closeExport(); });
+$('lbVeil').addEventListener('click', (e) => { if (e.target === $('lbVeil')) closeLightbox(); });
+
+document.addEventListener('keydown', (e) => {
+  const tag = e.target && e.target.tagName;
+  if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.key === 'Escape') {
+    if ($('lbVeil').classList.contains('on')) { closeLightbox(); return; }
+    if ($('veil').classList.contains('on')) { closeExport(); return; }
+    if (state.open[state.mode]) { state.open[state.mode] = false; renderDrawer(); }
+    return;
+  }
+  if ($('veil').classList.contains('on') || $('lbVeil').classList.contains('on') || state.mode !== 'studio') return;
+  if (e.key === ' ') { if (e.target.id === 'btnPlay') return; e.preventDefault(); setPlaying(!state.playing); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); stepClip(-1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); stepClip(1); }
+});
+
+/* ================= init ================= */
+async function init() {
+  let th = Q.get('theme');
+  if (th !== 'light' && th !== 'dark') { try { th = localStorage.getItem('worldsim-theme'); } catch (_) { th = null; } }
+  applyTheme(th === 'light' ? 'light' : 'dark');
+  try {
+    const ix = await loadIndex();
+    state.world = (ix.worlds.find((w) => w.id === 'pleiad_team') || ix.worlds[0] || {}).id || null;
+    state.scenario = (ix.scenarios.find((s) => s.id === 'first_task') || ix.scenarios[0] || {}).id || null;
+    const want = Q.get('run');
+    const runs = ix.runs;
+    const pick = (want && runs.find((r) => r.id === want)) || runs.find((r) => r.analyzed && r.kind === 'run') || runs[0] || null;
+    const mode = Q.get('mode');
+    if (mode === 'analyze' || mode === 'compare' || mode === 'studio') state.mode = mode;
+    const runningJob = (ix.jobs || []).find((j) => j.status === 'running' && j.kind !== 'compare');
+    if (runningJob) { state.job = runningJob; pollJob(runningJob.id); }
+    if (state.mode === 'compare') pickCompareDefaults();
+    if (pick) { await openRun(pick.id, state.mode); if (Q.get('trial')) { state.trial = Number(Q.get('trial')) || 1; renderAll(); } }
+    else renderAll();
+  } catch (e) {
+    $('tlBody').innerHTML = '<div class="empty"><div class="t">つながらない</div><div>' + esc(String(e.message || e)) + '</div><div>worldsim studio が出した URL（?token= 付き）から開く。</div></div>';
+  }
+}
+window.__studio = { state, renderAll }; // 試験から状態を見るため
+init();
+})();

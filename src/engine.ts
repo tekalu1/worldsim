@@ -1,0 +1,265 @@
+// 薄い離散イベントループ。優先度キュー 1 つ。
+// 仮想時計は「次に動く Actor の next_available_at」と「Scenario の at のイベント」の早いほうへ飛ぶ。
+// LLM の待ち時間は仮想時間に入れない（Actor の 1 手が返す logical duration だけが時間を進める）。
+
+export interface Heap<T> {
+  push(item: T): void;
+  pop(): T | undefined;
+  peek(): T | undefined;
+  readonly size: number;
+  /** 中身の写し（順序は保証しない。Checkpoint が未発火のイベントを数えるのに使う）。 */
+  toArray(): T[];
+}
+
+export function createHeap<T>(less: (a: T, b: T) => boolean): Heap<T> {
+  const a: T[] = [];
+  const swap = (i: number, j: number) => {
+    const t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+  };
+  return {
+    get size() {
+      return a.length;
+    },
+    peek: () => a[0],
+    toArray: () => a.slice(),
+    push(item) {
+      a.push(item);
+      let i = a.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (!less(a[i], a[p])) break;
+        swap(i, p);
+        i = p;
+      }
+    },
+    pop() {
+      if (!a.length) return undefined;
+      const top = a[0];
+      const last = a.pop() as T;
+      if (a.length) {
+        a[0] = last;
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1;
+          const r = l + 1;
+          let m = i;
+          if (l < a.length && less(a[l], a[m])) m = l;
+          if (r < a.length && less(a[r], a[m])) m = r;
+          if (m === i) break;
+          swap(i, m);
+          i = m;
+        }
+      }
+      return top;
+    },
+  };
+}
+
+export interface TurnResult {
+  /** この手が仮想時間で何ミリ秒かかったか（次に動けるまでの待ち）。 */
+  durationMs: number;
+  /** true なら、起こされるまで動かない（やることが無くなった）。 */
+  idle?: boolean;
+  /** 待ちの手。途中で起こされたら早く目覚める。 */
+  interruptible?: boolean;
+}
+
+export interface EngineActor {
+  id: string;
+  takeTurn(now: number): Promise<TurnResult>;
+}
+
+export interface EngineEvent {
+  id: string;
+  at: number;
+  fire(now: number): Promise<void>;
+}
+
+export type StopReason = "stop_time" | "stop_condition" | "quiescent" | "checkpoint_done" | `limit:${string}` | "aborted";
+
+export interface EngineHooks {
+  /** Actor の 1 手のあと（仮想時刻 now）。条件で起きるイベントの発火と停止判定に使う。 */
+  afterTurn?(now: number, actorId: string): Promise<{ fire?: EngineEvent[]; stop?: StopReason | null } | void>;
+  /** 各反復の頭で呼ぶ。limit 超過など、外から止める理由。 */
+  shouldStop?(now: number): StopReason | null;
+  /**
+   * 仮想時計を now から先へ進める前に呼ぶ。世界の外で走っているもの（AI の代役の返事など）が終わるのを待ち、
+   * 待った結果で予定が変わった（誰かを起こした）なら true を返す。エンジンは予定を見直してから進む。
+   */
+  beforeAdvance?(now: number, nextAt: number): Promise<boolean>;
+  /**
+   * 予定の先頭が決まった、世界が静止している瞬間（手の途中の Actor も、発火の最中のイベントも無い）。Checkpoint を取る場所。
+   * 返した StopReason でそこで止める。"again" なら予定を見直してからもう一度ここへ来る（待っている間に予定が変わったとき）。
+   */
+  atRest?(now: number, next: { at: number; kind: "event" | "actor"; id: string } | null): Promise<StopReason | "again" | null | void>;
+}
+
+type Item = { at: number; order: number; seq: number; kind: "event" | "actor"; id: string; version: number };
+
+/** Checkpoint に残すエンジンの状態。仮想時計・各 Actor の次に動ける時刻と待ちの種類・キューに残った未発火のイベント。 */
+export interface EngineSnapshot {
+  now: number;
+  actors: Record<string, { next_at: number | null; idle: boolean; interruptible: boolean }>;
+  events: { id: string; at: number }[];
+  /** 次に動く予定の Actor を、動く順（時刻・同時刻なら積んだ順）に並べたもの。idle の Actor は含まない。 */
+  actor_order: string[];
+}
+
+/** 戻すときに Actor へ渡す、Checkpoint 時点の待ちの状態。 */
+export interface ActorRestore {
+  idle: boolean;
+  interruptible: boolean;
+}
+
+export class Engine {
+  now: number;
+  private heap = createHeap<Item>((a, b) => a.at < b.at || (a.at === b.at && (a.order < b.order || (a.order === b.order && a.seq < b.seq))));
+  private seq = 0;
+  private actors = new Map<string, EngineActor>();
+  private events = new Map<string, EngineEvent>();
+  private versions = new Map<string, number>();
+  private state = new Map<string, { interruptible: boolean; idle: boolean; busy: boolean }>();
+  private scheduled = new Map<string, number>();
+
+  constructor(
+    start: number,
+    private stopAt: number,
+    private hooks: EngineHooks = {},
+  ) {
+    this.now = start;
+  }
+
+  addActor(a: EngineActor, firstAt = this.now, restore?: ActorRestore): void {
+    this.actors.set(a.id, a);
+    this.state.set(a.id, { interruptible: false, idle: false, busy: false });
+    if (restore?.idle) {
+      // Checkpoint の時点で何もすることが無かった Actor は、起こされるまで動かない
+      this.state.get(a.id)!.idle = true;
+      return;
+    }
+    this.enqueueActor(a.id, firstAt);
+    if (restore) this.state.get(a.id)!.interruptible = restore.interruptible;
+  }
+
+  /**
+   * 今の状態の写し（Checkpoint 用）。手の途中の Actor が居ないところ（run のループの反復の間）で呼ぶ。
+   * inFlight は、いま取り出して発火の最中のイベント（「発火の直前」の Checkpoint で、まだ発火していない扱いにする）。
+   */
+  snapshot(inFlight?: { id: string; at: number }): EngineSnapshot {
+    const actors: EngineSnapshot["actors"] = {};
+    for (const [id, st] of this.state) {
+      const at = this.scheduled.get(id);
+      actors[id] = { next_at: st.idle || at === undefined ? null : at, idle: st.idle, interruptible: st.interruptible };
+    }
+    const events = this.heap
+      .toArray()
+      .filter((i) => i.kind === "event")
+      .sort((a, b) => a.at - b.at || a.seq - b.seq)
+      .map((i) => ({ id: i.id, at: i.at }));
+    if (inFlight) events.unshift({ id: inFlight.id, at: inFlight.at });
+    // 同じ時刻に動く Actor の順番（積んだ順）。戻すときは、この順に addActor して同じ順番を再現する
+    const actor_order = this.heap
+      .toArray()
+      .filter((i) => i.kind === "actor" && i.version === this.versions.get(i.id))
+      .sort((a, b) => a.at - b.at || a.order - b.order || a.seq - b.seq)
+      .map((i) => i.id);
+    return { now: this.now, actors, events, actor_order };
+  }
+
+  addEvent(e: EngineEvent): void {
+    this.events.set(e.id, e);
+    this.heap.push({ at: e.at, order: 0, seq: this.seq++, kind: "event", id: e.id, version: 0 });
+  }
+
+  /** 条件で起きるイベントを「今」発火する。 */
+  scheduleNow(e: EngineEvent): void {
+    this.events.set(e.id, e);
+    this.heap.push({ at: this.now, order: 0, seq: this.seq++, kind: "event", id: e.id, version: 0 });
+  }
+
+  /** 起こす。idle の Actor と、待ち（interruptible）の Actor にだけ効く。手の途中の Actor は邪魔しない。 */
+  wake(actorId: string, at = this.now, opts: { onlyWaiting?: boolean } = {}): boolean {
+    const st = this.state.get(actorId);
+    if (!st || st.busy) return false;
+    if (opts.onlyWaiting ? st.interruptible : st.idle || st.interruptible) {
+      const t = Math.max(at, this.now);
+      // 待ちの予定より遅く起こすことはしない（起こす時刻が予定より後なら、そのままにする）
+      const cur = this.scheduled.get(actorId);
+      if (!st.idle && cur !== undefined && cur <= t) return false;
+      this.enqueueActor(actorId, t);
+      return true;
+    }
+    return false;
+  }
+
+  /** 待ち（interruptible）の Actor か。 */
+  isWaiting(actorId: string): boolean {
+    return Boolean(this.state.get(actorId)?.interruptible);
+  }
+
+  private enqueueActor(id: string, at: number): void {
+    const v = (this.versions.get(id) ?? 0) + 1;
+    this.versions.set(id, v);
+    const st = this.state.get(id)!;
+    st.idle = false;
+    this.scheduled.set(id, at);
+    this.heap.push({ at, order: 1, seq: this.seq++, kind: "actor", id, version: v });
+  }
+
+  async run(): Promise<{ reason: StopReason; now: number }> {
+    for (;;) {
+      const lim = this.hooks.shouldStop?.(this.now);
+      if (lim) return { reason: lim, now: this.now };
+      let top = this.heap.peek();
+      // 古い予約は先に捨てる（進める前の判定に使わない）
+      while (top && top.kind === "actor" && top.version !== this.versions.get(top.id)) {
+        this.heap.pop();
+        top = this.heap.peek();
+      }
+      if (this.hooks.beforeAdvance && (!top || top.at > this.now)) {
+        if (await this.hooks.beforeAdvance(this.now, top?.at ?? Infinity)) continue;
+      }
+      if (this.hooks.atRest) {
+        const stop = await this.hooks.atRest(this.now, top ? { at: top.at, kind: top.kind, id: top.id } : null);
+        if (stop === "again") continue;
+        if (stop) return { reason: stop, now: this.now };
+      }
+      if (!top) return { reason: "quiescent", now: this.now };
+      if (top.at >= this.stopAt) {
+        this.now = Math.max(this.now, this.stopAt);
+        return { reason: "stop_time", now: this.now };
+      }
+      this.heap.pop();
+      if (top.kind === "actor" && top.version !== this.versions.get(top.id)) continue; // 古い予約
+      if (top.at > this.now) this.now = top.at;
+
+      if (top.kind === "event") {
+        await this.events.get(top.id)!.fire(this.now);
+        continue;
+      }
+
+      const actor = this.actors.get(top.id)!;
+      const st = this.state.get(top.id)!;
+      st.busy = true;
+      let res: TurnResult;
+      try {
+        res = await actor.takeTurn(this.now);
+      } finally {
+        st.busy = false;
+      }
+      st.interruptible = Boolean(res.interruptible);
+      if (res.idle) {
+        st.idle = true;
+        st.interruptible = false;
+      } else {
+        this.enqueueActor(top.id, this.now + Math.max(0, res.durationMs));
+        st.interruptible = Boolean(res.interruptible);
+      }
+      const after = await this.hooks.afterTurn?.(this.now, top.id);
+      if (after?.fire) for (const e of after.fire) this.scheduleNow(e);
+      if (after?.stop) return { reason: after.stop, now: this.now };
+    }
+  }
+}

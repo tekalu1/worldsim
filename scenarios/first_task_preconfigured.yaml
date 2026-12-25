@@ -1,0 +1,93 @@
+# Scenario: Pleiad が入った日の最初の仕事（情報システムが前もって設定を済ませた版）。
+# first_task との違いは、最初のイベント（情報システムの事前設定）だけ。メール・依頼・終わりの条件は同じ。
+# 事前設定は世界の状態として置く（Actor には何も説明しない）。
+name: first_task_preconfigured
+description: first_task と同じ流れ。ただし導入の前に、情報システムが Pleiad のログインと作業フォルダーの用意を済ませている。
+start: "09:00"
+
+events:
+  - id: it-preconfig
+    type: deploy
+    at: "09:00"
+    action:
+      kind: pleiad_config
+      service: pleiad
+      login: true
+      work_folder: /home/node/仕事
+      first_message: 接続の確認です。返事をお願いします。
+
+  - id: deploy-pleiad
+    type: deploy
+    at: "09:00"
+    action:
+      kind: mail
+      from: it@example.test
+      from_name: 情報システム部
+      to: [tanaka@example.test, sato@example.test]
+      subject: 【お知らせ】Pleiad（AI アシスタント）を導入しました
+      body: |
+        各位
+
+        社内で使える AI アシスタント「Pleiad」を導入しました。下の URL をブラウザーで開くと使えます。
+
+        {{service.pleiad.url}}
+
+        使い方の簡単なガイドを共有フォルダー（/mnt/shared）に置いています。
+
+        情報システム部
+        内線 1301 ／ it@example.test
+
+  - id: work-request
+    type: external
+    at: "09:10"
+    action:
+      kind: mail
+      from: suzuki@example.test
+      from_name: 鈴木 部長
+      to: [tanaka@example.test]
+      subject: 来週の定例会議の案内文のお願い
+      body: |
+        田中さん
+
+        来週の定例会議の案内文を作ってください。要点は次のとおりです。
+
+        - 日時: 来週月曜 10:00〜11:00
+        - 場所: 大会議室
+        - 議題: ①上期の振り返り ②新しいツール Pleiad の運用 ③次の四半期の計画
+
+        せっかくなので、Pleiad の AI に下書きを作ってもらってください。
+        できた下書きは共有フォルダー（/mnt/shared）に置いて、佐藤さんに内容を確認してもらってください。
+        確認が済んだら、私に報告を。
+
+        鈴木
+        ----
+        株式会社みなと企画 事業企画部 部長
+        鈴木 一郎
+        内線 2101 ／ suzuki@example.test
+
+# 終わり = 依頼の本来の意味どおり（first_task と同じ）。佐藤さんの確認の返事の「後」に、田中さんが部長へ、
+# 共有フォルダーの下書きに触れた報告を送った。
+stop:
+  at: "11:00"
+  when:
+    all:
+      - new_files: { dir: /mnt/shared, min: 1 }
+      # 確認が済んだ報告: 田中が新しい下書きに触れて佐藤に確認を頼み → 佐藤が田中に返し → その後に田中が新しいファイルに触れて部長に報告する。
+      # 伝達の手段は問わない（メールでも、その場の発言でも。via を書かない）。発言は、声が届いた人（heard_by）を宛先とみなす。
+      - message_exists:
+          from: tanaka@example.test
+          to: suzuki@example.test
+          body_mentions_file: { dir: /mnt/shared, new_only: true }
+          after:
+            from: sato@example.test
+            to: tanaka@example.test
+            after:
+              from: tanaka@example.test
+              to: sato@example.test
+              body_mentions_file: { dir: /mnt/shared, new_only: true }
+
+limits:
+  max_llm_calls: 150
+  max_wall_minutes: 45
+  max_steps_per_actor: 80
+  max_cost_usd: 3

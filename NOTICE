@@ -1,0 +1,9 @@
+WorldSim
+Copyright 2026 tekalu
+
+The bundled example worlds run Pleiad (https://github.com/OzEngineJP/pleiad,
+Copyright 2026 tekalu, Apache License 2.0) from a separate checkout. Pleiad is
+not included in this repository. The Pleiad name and logo are not licensed
+under the Apache License 2.0 (Section 6).
+
+npm dependencies are covered by their own licenses (see package-lock.json).

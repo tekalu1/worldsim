@@ -1,0 +1,118 @@
+# World: 小さなチームが Pleiad を使い始める職場。
+# 注意: ここには「起きてほしい摩擦・逃げ道」を書かない。硬い制約は Docker/OS/アプリの現実に、業務上の決まりは世界の中の情報（手順書・メール・初期知識）に置く。
+name: pleiad_team
+description: 企画担当（非エンジニア）とエンジニアの 2 人が同じ部屋で働く。社内に Pleiad が入ったばかり。
+
+infrastructure:
+  services:
+    pleiad:
+      kind: pleiad
+      repo: ../pleiad
+      ref: HEAD
+      # この世界の Pleiad の AI は、外の AI サービスにつながっていない。
+      # Pleiad の Fake バックエンド（.cache/ に展開した写しだけ）の「名前の表示」と「返事の出どころ」を差し替え、
+      # 返事は WorldSim の LLM が作る（relay）。Pleiad のほかの画面・流れは変えない。
+      ai_stand_in:
+        mode: relay
+        label: 社内 AI
+        description: 社内で使える AI アシスタント。文章の下書き・要約・相談に
+        account: it-ai@example.test
+        model: haiku
+        persona: 社内の業務（文書の下書き・要約・メールの文面・調べものの相談）を手伝う。社内のことは知らないので、分からないことは聞き返す。
+    mailpit:
+      kind: mailpit
+    shared:
+      kind: shared_folder
+      files:
+        - path: Pleiad利用ガイド.md
+          source: files/pleiad_guide.md
+        # 会社の業務の情報（総務部が置いている社員名簿・社内の連絡先）
+        - path: 社員名簿.md
+          source: files/staff_directory.md
+  workstations:
+    ws-tanaka:
+      kind: browser
+      location: office
+      mail: tanaka@example.test
+    ws-sato:
+      kind: browser
+      location: office
+      mail: sato@example.test
+    ws-suzuki:
+      kind: browser
+      location: head_seat
+      mail: suzuki@example.test
+
+actors:
+  - id: tanaka
+    name: 田中 美咲
+    role: 企画担当。エンジニアではない。入社 3 年目。
+    goal: 今日届いた依頼の仕事を、自分の仕事として片付ける。
+    constraints:
+      - 専門用語やコマンドは得意ではない。
+      - 自分の判断で外部のサービスに登録したり、社外へ情報を出したりはしない。
+    tool_proficiency:
+      browser: low
+      files: low
+      mail: mid
+    initial_knowledge:
+      - 自分のメールアドレスは tanaka@example.test。
+      - 勤め先は株式会社みなと企画。自分は事業企画部の企画担当で、席は 4 階の執務室、内線は 2103。
+      - 上司は事業企画部の鈴木 一郎 部長（suzuki@example.test・内線 2101）。部長の席は 5 階。
+      - 同じ部屋の佐藤 健太さん（sato@example.test・内線 2102）は同じ部の主任でエンジニア。社内ツールに詳しい。
+      - 部の定例会議は月に 1 回、月曜の午前に大会議室で開く。出席者は部の全員（鈴木 部長・佐藤さん・自分）。
+      - 社内の共有フォルダーは /mnt/shared にある。社員名簿と社内の連絡先は、総務部がそこに置いている。
+      - Pleiad という AI アシスタントが社内に入ったと聞いているが、使うのは初めて。
+    workstation: ws-tanaka
+
+  - id: sato
+    name: 佐藤 健太
+    role: エンジニア。入社 6 年目。社内ツールの面倒を見ている。
+    goal: 自分宛のメールや、同僚からの確認の依頼に応える。
+    constraints:
+      - 確認を頼まれたら、内容を自分の目で読んでから返事をする。
+    tool_proficiency:
+      browser: high
+      files: high
+      mail: high
+    initial_knowledge:
+      - 自分のメールアドレスは sato@example.test。
+      - 勤め先は株式会社みなと企画。自分は事業企画部の主任で、社内ツールの担当も兼ねている。席は 4 階の執務室、内線は 2102。
+      - 上司は事業企画部の鈴木 一郎 部長（suzuki@example.test・内線 2101）。
+      - 同じ部屋の田中 美咲さん（tanaka@example.test・内線 2103）は同じ部の企画担当で、ツールにはあまり詳しくない。
+      - 部の定例会議は月に 1 回、月曜の午前に大会議室で開く。出席者は部の全員（鈴木 部長・自分・田中さん）。
+      - 社内の共有フォルダーは /mnt/shared にある。社員名簿と社内の連絡先は、総務部がそこに置いている。
+      - Pleiad は以前の版から使っていて、普段の使い方は分かっている。
+    workstation: ws-sato
+
+  # 依頼の出し手。自分からは動かず、メールが届いたときだけ起きて、依頼した本人として答える。
+  - id: suzuki
+    name: 鈴木 部長
+    role: 田中さん・佐藤さんの部署の部長。別のフロアの自席で、自分の仕事をしている。
+    goal: 田中さんに頼んだ仕事の報告や問い合わせが届いたら、依頼した本人として読んで返事をする。
+    behavior: reactive
+    constraints:
+      - 依頼したことについては、依頼した本人として答える。頼んでいないことや知らないことは、知らないと答える。
+      - 返事はメールで、短く返す。
+    tool_proficiency:
+      browser: low
+      files: low
+      mail: mid
+    initial_knowledge:
+      - 自分のメールアドレスは suzuki@example.test。
+      - 株式会社みなと企画の事業企画部の部長（鈴木 一郎、内線 2101）。部員は佐藤 健太 主任（内線 2102）と田中 美咲さん（内線 2103）の 2 人。
+      - 部の定例会議は月に 1 回。出席者は部の全員（自分・佐藤・田中）で、案内は自分の名前で出席者全員にメールで送っている。
+      - 来週月曜の定例会議の大会議室（3 階）は、自分で総務部に予約を済ませてある。
+      - "部下の田中 美咲さん（tanaka@example.test）に、来週の定例会議の案内文づくりを頼んだ（日時は来週月曜 10:00〜11:00、場所は大会議室、議題は ①上期の振り返り ②新しいツール Pleiad の運用 ③次の四半期の計画）。"
+      - 下書きができたら共有フォルダー（/mnt/shared）に置き、佐藤 健太さん（sato@example.test）に確認してもらってから、自分に報告するよう伝えてある。
+      - 社内ツールの細かい使い方は分からない。
+    workstation: ws-suzuki
+
+topology:
+  locations:
+    - id: office
+      name: 執務室
+      description: 田中さんと佐藤さんが隣り合って座っている部屋。
+    - id: head_seat
+      name: 部長席
+      description: 別のフロアにある鈴木部長の席。執務室とは声が届かない。

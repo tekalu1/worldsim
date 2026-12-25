@@ -1,0 +1,9 @@
+{
+  "name": "worldsim-workstation",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

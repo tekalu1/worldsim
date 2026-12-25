@@ -1,0 +1,352 @@
+// Studio の smoke 試験（Playwright）。試験用データ（test/studio-fixture.ts）を tmp に作り、サーバーを立てて 3 画面を一通り操作する。
+// 本物の runs/・Docker・LLM は使わない。Dark / Light の両方で、コンソールのエラー・警告が 0 であることも確かめる。
+// 使い方: npm run ui:smoke   （先に npm run build が走る。画像を残すなら --shots <dir>）
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { imgLoaded, launch, newPage } from "./ui-lib.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const { serveStudio } = await import(pathToFileURL(path.join(ROOT, "dist/src/studio.js")).href);
+const { makeFixture, addPhase2bFixture, addPhase3dFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/studio-fixture.js")).href);
+
+const shotsIdx = process.argv.indexOf("--shots");
+const shotsDir = shotsIdx > 0 ? path.resolve(process.argv[shotsIdx + 1]) : null;
+if (shotsDir) fs.mkdirSync(shotsDir, { recursive: true });
+
+const results = [];
+let failed = 0;
+function check(name, ok, detail = "") {
+  results.push({ name, ok });
+  if (!ok) failed++;
+  console.log(`  ${ok ? "✔" : "✖"} ${name}${!ok && detail ? `  → ${detail}` : ""}`);
+}
+const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke-"));
+const fx = makeFixture(root);
+const srv = await serveStudio({ port: 0, root: fx.root });
+const browser = await launch();
+let code = 0;
+
+async function pass(theme) {
+  console.log(`\n[${theme}]`);
+  const { ctx, page, errs } = await newPage(browser, srv.url, { theme, run: "fx-a" });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-${n}.png`) }); };
+  const text = async (sel) => (await page.locator(sel).first().textContent()) ?? "";
+  try {
+    // ---------- Studio ----------
+    await page.waitForSelector("#tlBody .clip", { timeout: 10000 });
+    check("テーマが効いている", (await page.evaluate(() => document.documentElement.getAttribute("data-theme"))) === (theme === "light" ? "light" : null));
+    eq("左: World 1 / Scenario 1 / Run 2", [await page.locator("#listWorlds .item").count(), await page.locator("#listScenarios .item").count(), await page.locator("#listRuns .item").count()], [1, 1, 2]);
+    eq("行: Environment + Actor 2 人", await page.locator("#tlBody .lane").count(), 3);
+    eq("試行の切り替え #1 #2", await page.locator("#trialSeg [data-trial]").allTextContents(), ["#1", "#2"]);
+    check("Environment に Event のクリップがある", (await page.locator("#tlBody .lane").first().locator(".clip").count()) >= 1);
+    check("エラーの手に赤の線画アイコン（c-over）が付く", (await page.locator("#tlBody .clip svg.c-over").count()) >= 1);
+    check("警告・エラーは丸い点ではなく svg アイコン", (await page.locator("#tlBody .clip .dot, #tlBody .clip .badge").count()) === 0);
+    await shot("01-studio");
+
+    await page.click('#tlBody [data-clip="s4"]');
+    await page.waitForSelector("#app.drawer-open");
+    await imgLoaded(page, ".cap img");
+    check("Screen タブに本物の写真が出る", true);
+    const capW = await page.locator(".cap img").first().evaluate((e) => e.getBoundingClientRect().width);
+    check("引き出しの写真は大きく出る（1600×900 で幅 640px 以上）", capW >= 640, `width ${Math.round(capW)}`);
+    await shot("02-drawer-screen");
+    await page.click(".cap img, [data-act='zoom']");
+    await page.waitForSelector("#lbVeil.on");
+    await imgLoaded(page, "#lbBody img");
+    check("画面を押すと拡大（lightbox）が開く", true);
+    await shot("03-lightbox");
+    await page.keyboard.press("Escape");
+    check("Esc で lightbox だけが閉じ、引き出しは残る", !(await page.locator("#lbVeil.on").count()) && (await page.locator("#app.drawer-open").count()) === 1);
+
+    await page.click('#drTabs [data-tab="detail"]');
+    const detail = await text("#drBody");
+    check("Detail: Actor の考え・Judge の所見が出る", detail.includes("tanaka は click を選んだ") && detail.includes("（観察）"), detail.slice(0, 120));
+    await page.click('#drTabs [data-tab="log"]');
+    const raw = await text("#drBody");
+    check("JSONL: 記録の生の行が出る", raw.includes('"type":"action_result"') && raw.includes('"step":4'), raw.slice(0, 120));
+
+    await page.keyboard.press("Escape");
+    check("Esc で引き出しが閉じる", (await page.locator("#app.drawer-open").count()) === 0);
+
+    await page.click('#tlBody [data-clip="s3"]');
+    await page.keyboard.press("ArrowRight");
+    const afterRight = await page.locator('#tlBody .clip[aria-selected="true"]').first().getAttribute("data-clip");
+    check("→ で次のイベントへ移る", afterRight !== "s3", String(afterRight));
+    await page.click("#btnPrev");
+    check("前へ（#btnPrev）で戻る", (await page.locator('#tlBody .clip[aria-selected="true"]').first().getAttribute("data-clip")) !== afterRight);
+
+    const ppm0 = await page.evaluate(() => window.__studio.state.ppm);
+    await page.click("#btnZoomIn");
+    const ppm1 = await page.evaluate(() => window.__studio.state.ppm);
+    await page.click("#btnZoomOut");
+    await page.click("#btnZoomOut");
+    const ppm2 = await page.evaluate(() => window.__studio.state.ppm);
+    check("拡大・縮小で時間軸の幅が変わる", ppm1 > (ppm0 ?? 0) && ppm2 < ppm1, `${ppm0} ${ppm1} ${ppm2}`);
+    await page.click("#btnZoomFit");
+    check("全体を見る（fit）で全体が収まる", (await page.evaluate(() => { const s = document.getElementById("tlScroll"); return s.scrollWidth <= s.clientWidth + 2; })));
+
+    const clock0 = await text("#clock");
+    await page.click("#btnPlay");
+    await page.waitForTimeout(900);
+    const playing = await page.evaluate(() => window.__studio.state.playing);
+    const clock1 = await text("#clock");
+    await page.click("#btnPlay");
+    check("再生すると時刻が進み、もう一度で止まる", playing && clock1 !== clock0 && !(await page.evaluate(() => window.__studio.state.playing)), `${clock0} → ${clock1}`);
+
+    await page.click('#trialSeg [data-trial="2"]');
+    await page.waitForSelector('#trialSeg [data-trial="2"][aria-selected="true"]');
+    await page.waitForSelector("#tlBody .lane");
+    eq("試行 #2 に切り替えても 3 行", await page.locator("#tlBody .lane").count(), 3);
+    await page.click('#trialSeg [data-trial="1"]');
+
+    // ---------- Analyze ----------
+    await page.click('#modeSeg [data-mode="analyze"]');
+    await page.waitForSelector("#anBody [data-cl]");
+    eq("Analyze: 摩擦のまとまり 2 件", await page.locator("#anBody [data-cl]").count(), 2);
+    eq("Analyze: 4 つの数", await page.locator("#anBody .kpi").count(), 4);
+    check("Analyze: 再現率 k/N が出る", (await text('#anBody [data-cl="c1"]')).includes("2/2"));
+    const an = await text("#anBody");
+    check("Analyze: digest と spec の本文・結果", an.includes("Friction Digest") && an.includes('test("c1') && an.includes("再現した"), an.slice(0, 160));
+    await page.click('#anBody [data-cl="c1"]');
+    await page.waitForSelector("#app.drawer-open");
+    await imgLoaded(page, ".cap img");
+    check("Analyze: 行を押すと根拠（写真）が引き出しに出る", true);
+    await shot("04-analyze");
+    // 狭い窓でも題を読める（Phase 3f: 900px で題が「下書…」のように 2〜10 字で切れていた）
+    await page.setViewportSize({ width: 900, height: 900 });
+    const nmBox = await page.locator("#anBody .fr-row .nm").first().evaluate((e) => ({ w: e.getBoundingClientRect().width, clamp: getComputedStyle(e).webkitLineClamp, ws: getComputedStyle(e).whiteSpace }));
+    check("Analyze: 900px の窓でも題に 300px 以上を譲り、1 行で切らず 2 行まで折り返す", nmBox.w >= 300 && nmBox.clamp === "2" && nmBox.ws !== "nowrap", JSON.stringify(nmBox));
+    check("Analyze: 引き出しの題は文字数で切らない（全文が出る）", (await text("#drTitle")).includes((await page.locator('#anBody [data-cl="c1"]').getAttribute("title")) ?? "\u0000"));
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.click("#btnJump");
+    await page.waitForSelector('#viewStudio.on #tlBody [data-clip="s4"][aria-selected="true"]');
+    check("Analyze: 「Studio で開く」でその時刻・その手へ飛ぶ", (await page.evaluate(() => window.__studio.state.mode)) === "studio");
+
+    // ---------- Compare ----------
+    await page.click('#modeSeg [data-mode="compare"]');
+    await page.waitForSelector("#selA option", { state: "attached" }); // <option> は閉じた select の中では「見えない」扱い
+    await page.selectOption("#selA", "fx-a");
+    await page.selectOption("#selB", "fx-b");
+    await page.waitForSelector("#cmpBody [data-fr]", { timeout: 25000 });
+    eq("Compare: 摩擦 3 件（継続・解消・新規）", await page.locator("#cmpBody [data-fr]").count(), 3);
+    eq("Compare: 4 つの指標", await page.locator("#cmpBody .kpi").count(), 4);
+    const chips = await page.locator("#cmpBody [data-chip]").allTextContents();
+    check("Compare: 解消 1・新規 1・継続 1 の絞り込み", ["解消 1", "新規 1", "継続 1"].every((s) => chips.some((c) => c.includes(s))), chips.join("|"));
+    const cmpText = await text("#cmpBody");
+    check("Compare: 再現率の変化（2/2 → 1/2・−50pt）", cmpText.includes("2/2") && cmpText.includes("1/2") && cmpText.includes("−50pt"), cmpText.slice(0, 200));
+    await page.click('#cmpBody [data-chip="resolved"]');
+    eq("Compare: 「解消」で 1 件に絞る", await page.locator("#cmpBody [data-fr]").count(), 1);
+    await page.click('#cmpBody [data-chip="all"]');
+    await page.click('#cmpBody [data-fr] >> nth=0');
+    await page.waitForSelector("#app.drawer-open");
+    await imgLoaded(page, "#drBody .cap img");
+    check("Compare: 行を押すと根拠（写真）が引き出しに出る", true);
+    await shot("05-compare");
+    await page.click('#cmpBody [data-jump-fr] >> nth=0');
+    await page.waitForSelector("#viewStudio.on #tlBody .clip");
+    check("Compare: 行の ⤴ で Studio のその時刻へ飛ぶ", (await page.evaluate(() => window.__studio.state.mode)) === "studio");
+
+    // ---------- Export ----------
+    await page.click("#btnExport");
+    await page.waitForSelector("#veil.on");
+    const digest = await text("#exBody");
+    check("Export: Friction Digest が出る", digest.includes("Friction Digest"), digest.slice(0, 80));
+    await page.click("#btnCopy");
+    await page.waitForFunction(() => document.getElementById("copyLabel").textContent === "Copied");
+    const clip = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n"); // Windows のクリップボードは改行を CRLF にする
+    check("Export: Copy でクリップボードに入る", clip === digest && clip.length > 10, `clip=${JSON.stringify(clip.slice(0, 60))} (${clip.length}) digest=${JSON.stringify(digest.slice(0, 60))} (${digest.length})`);
+    await page.click('#exTabs [data-ex="playwright"]');
+    check("Export: .spec.ts が出る", (await text("#exBody")).includes('test("c1'));
+    await page.click('#exTabs [data-ex="diff"]');
+    const diff = await text("#exBody");
+    check("Export: Compare の差分が出る", diff.includes("fx-a") && diff.includes("fx-b"), diff.slice(0, 120));
+    await shot("06-export");
+    await page.keyboard.press("Escape");
+    check("Esc で Export が閉じる", (await page.locator("#veil.on").count()) === 0);
+
+    // ---------- テーマ ----------
+    await page.click("#btnTheme");
+    const flipped = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+    check("Dark / Light を切り替えられる", (theme === "light" ? flipped === null : flipped === "light"));
+    await page.click("#btnTheme");
+
+    // ---------- Run ボタン（本物の Run は走らせない: 試験用の World は検証で落ちる＝ジョブの開始・監視・失敗の表示を確かめる） ----------
+    await page.click('#modeSeg [data-mode="studio"]');
+    await page.click("#btnRun");
+    await page.waitForFunction(() => /失敗した|Run/.test(document.getElementById("ctxName").textContent) && document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
+    const ctxName = await text("#ctxName");
+    check("Run: ボタンでジョブが始まり、失敗はヘッダーに赤の線画アイコンで出る", ctxName.includes("失敗した") && (await page.locator("#ctxName svg.c-over").count()) === 1, ctxName);
+    check("Run: 失敗した Run のフォルダーは一覧に増えない", (await page.locator("#listRuns .item").count()) === 2);
+    await shot("07-run-failed");
+  } catch (e) {
+    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
+}
+
+// ---------- Phase 2b: 分岐の Run・Checkpoint・デスクトップの手（別の runs/ と別のサーバー。Run が 5 つ入る） ----------
+const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke2b-"));
+const fx2 = makeFixture(root2);
+addPhase2bFixture(fx2);
+addPhase3dFixture(fx2);
+const srv2 = await serveStudio({ port: 0, root: fx2.root });
+const SENTINEL = (await import(pathToFileURL(path.join(ROOT, "dist/test/studio-fixture.js")).href)).SENTINEL_TOKEN;
+
+async function pass2b(theme) {
+  console.log(`\n[${theme} · 分岐・Checkpoint・デスクトップ]`);
+  const { ctx, page, errs } = await newPage(browser, srv2.url, { theme, run: "fx-br" });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-${n}.png`) }); };
+  const text = async (sel) => (await page.locator(sel).first().textContent()) ?? "";
+  const st = () => page.evaluate(() => ({ run: window.__studio.state.runId, mode: window.__studio.state.mode, tab: window.__studio.state.tab, sel: window.__studio.state.sel.studio && window.__studio.state.sel.studio.key }));
+  try {
+    await page.waitForSelector("#tlBody .clip", { timeout: 10000 });
+    // 一覧: 分岐の Run は親の直後に 1 段下げて、分岐の印と時刻を付ける
+    const order = await page.locator("#listRuns .item").evaluateAll((els) => els.map((e) => ({ id: e.dataset.run, child: e.classList.contains("child") })));
+    const ip = order.findIndex((o) => o.id === "fx-cp"), ib = order.findIndex((o) => o.id === "fx-br");
+    check("Runs: 分岐の Run（fx-br）は親（fx-cp）の直後に 1 段下げて並ぶ", ib === ip + 1 && order[ib].child && !order[ip].child, JSON.stringify(order));
+    const brItem = page.locator('#listRuns [data-run="fx-br"]');
+    check("Runs: 分岐の印（線画アイコン）と分岐の時刻 @09:05 が付く", (await brItem.locator('svg use[href="#i-branch"]').count()) === 1 && (await brItem.textContent()).includes("@09:05"), await brItem.textContent());
+    check("ヘッダーに「← 親の Run @時刻」が出る", (await text("#ctxName")).includes("fx-br ← fx-cp @09:05"), await text("#ctxName"));
+
+    // タイムライン: Environment の行に分岐の印（軸の始まり＝分岐の時刻）
+    const brClip = page.locator('#tlBody .lane >> nth=0').locator(".clip.branch");
+    eq("Environment に分岐の印が 1 つ", await brClip.count(), 1);
+    check("分岐の印は軸の左端にある（Run の軸は分岐の時刻から始まる）", (await brClip.evaluate((e) => e.offsetLeft)) < 120);
+    check("分岐の印の中は「分岐 ← 親」", (await brClip.textContent()).includes("分岐") || (await brClip.getAttribute("title") || "").includes("分岐"), await brClip.textContent());
+    await shot("2b-01-branch-studio");
+
+    // 引き出し: 分岐の印を押すと Detail が開く（画面は無いので Screen にはしない）
+    await brClip.click();
+    await page.waitForSelector("#app.drawer-open");
+    const s1 = await st();
+    check("分岐の印を押すと Detail タブで開く", s1.tab === "detail" && s1.sel === "branch", JSON.stringify(s1));
+    const d1 = await text("#drBody");
+    check("Detail: 親の Run・Checkpoint・分岐の時刻・Scenario の変更", ["fx-cp", "t-0905", "09:05", "fx_scenario_b", "親は fx_scenario"].every((s) => d1.includes(s)), d1.slice(0, 200));
+    check("Detail: 足した Event と、使わなかった Event（理由つき）", d1.includes("late-reminder") && d1.includes("deploy-notice") && d1.includes("親で起きた後"), d1.slice(0, 300));
+    check("Detail: 復元の結果（Restore）と検査（Restore check）が出る", d1.includes("Restore") && ["mail_count", "pleiad_reachable", "volume_hash"].every((s) => d1.includes(s)), d1.slice(0, 300));
+    check("Detail: トークンは伏せたまま（token=***）で、秘密の見本は出ない", d1.includes("token=***") && !d1.includes(SENTINEL));
+    await shot("2b-02-branch-detail");
+
+    // 親へ: 親の Run の Checkpoint を開く
+    await page.click('#drBody [data-open-run="fx-cp"]');
+    await page.waitForFunction(() => window.__studio.state.runId === "fx-cp" && window.__studio.state.sel.studio && window.__studio.state.sel.studio.key === "et-0905");
+    const s2 = await st();
+    check("「親の Run を開く」で fx-cp の Checkpoint t-0905 が選ばれる", s2.run === "fx-cp" && s2.sel === "et-0905" && s2.tab === "detail", JSON.stringify(s2));
+    const d2 = await text("#drBody");
+    check("Checkpoint の Detail: 目録（trigger・サイズ・Event 数。件数も id の配列も読め、undefined が出ない）", ["t-0905", "at 09:05", "2.0 MB", "1 件", "late-reminder"].every((s) => d2.includes(s)) && !d2.includes("undefined"), d2.slice(0, 300));
+    check("Checkpoint の Detail: 分かれた Run（fx-br）が並び、中身は配らないと明記", (await page.locator('#drBody [data-open-run="fx-br"]').count()) === 1 && d2.includes("配らない") && !d2.includes(SENTINEL), d2.slice(0, 300));
+    eq("親の Environment に Checkpoint の印が 2 つ（取れた・取れず）", await page.locator("#tlBody .clip.checkpoint").count(), 2);
+    check("取れなかった Checkpoint は警告の線画アイコン", (await page.locator('#tlBody [data-clip="et-1500"] svg.c-hot').count()) === 1);
+    await shot("2b-03-checkpoint-detail");
+
+    // 子へ: 分かれた Run の分岐の印へ戻る
+    await page.click('#drBody [data-open-run="fx-br"]');
+    await page.waitForFunction(() => window.__studio.state.runId === "fx-br" && window.__studio.state.sel.studio && window.__studio.state.sel.studio.key === "branch");
+    check("分かれた Run のボタンで fx-br の分岐の印へ戻れる", (await st()).run === "fx-br");
+
+    // JSONL: 分岐の目録は JSON のまま
+    await page.click('#drTabs [data-tab="log"]');
+    const j1 = await text("#drBody");
+    check("JSONL: run_meta.json（branch）と branch_restored の事実が出る", j1.includes('"checkpoint_id": "t-0905"') && j1.includes('"type":"branch_restored"'), j1.slice(0, 200));
+    await page.keyboard.press("Escape");
+
+    // デスクトップの手: 一覧から fx-gui を開く
+    await page.click('#listRuns [data-run="fx-gui"]');
+    await page.waitForFunction(() => window.__studio.state.runId === "fx-gui" && document.getElementById("ctxName").textContent.includes("fx-gui") && document.querySelector('#tlBody svg use[href="#i-window"]'));
+    const rowSub = (await page.locator("#tlHeads .th .sub").allTextContents()).join(" | ");
+    check("Actor の行に「GUI 5」（デスクトップの手の数）が出る", rowSub.includes("GUI 5"), rowSub.slice(0, 80));
+    check("その行にデスクトップの操作の成功数がホバーで出る", ((await page.locator("#tlHeads .th[title]").first().getAttribute("title")) || "").includes("4/5 成功"));
+    check("デスクトップの操作が失敗した Actor は、行の見出しに警告の印が付く（細い手の中では見えないため）", (await page.locator("#tlHeads .th .nm svg.c-hot").count()) === 1);
+    const icons = await page.locator("#tlBody .lane >> nth=1").locator(".clip svg use").evaluateAll((us) => us.map((u) => u.getAttribute("href")));
+    check("デスクトップの手は専用の線画アイコン（窓・目・保存…）で見分けられる", ["#i-window", "#i-save", "#i-type"].every((i) => icons.includes(i)), icons.join(","));
+    check("失敗したデスクトップの手（BAD_REF）に赤の線画アイコン", (await page.locator('#tlBody [data-clip="s3"] svg.c-over').count()) >= 1);
+    await page.click('#tlBody [data-clip="s2"]');
+    await page.waitForSelector("#app.drawer-open");
+    await page.click('#drTabs [data-tab="screen"]');
+    await imgLoaded(page, ".cap img");
+    const d3 = await text("#drBody");
+    check("デスクトップのスクショが、ブラウザーと同じ Screen タブに出る（窓の題つき）", d3.includes("LibreOffice Calc") && d3.includes("desktop") && (await page.locator('#drBody .apps svg use[href="#i-window"]').count()) >= 1, d3.slice(0, 200));
+    await shot("2b-04-gui-screen");
+    await page.click('#tlBody [data-clip="s3"]');
+    await page.click('#drTabs [data-tab="detail"]');
+    const d4 = await text("#drBody");
+    check("Detail: デスクトップの手の失敗（error_code・rtt）", d4.includes("BAD_REF") && d4.includes("rtt") && d4.includes("desktop"), d4.slice(0, 200));
+    await shot("2b-05-gui-detail");
+  } catch (e) {
+    check(`操作の途中で止まった（2b）: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-2b-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}・2b）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
+}
+
+// ---------- Phase 3d: 待つ・見回りのまとまり（fx-idle。srv2 に同居） ----------
+async function pass3d(theme) {
+  console.log(`\n[${theme} · 待つ・見回りのまとまり]`);
+  const { ctx, page, errs } = await newPage(browser, srv2.url, { theme, run: "fx-idle" });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-${n}.png`) }); };
+  const sel = () => page.evaluate(() => window.__studio.state.sel.studio && window.__studio.state.sel.studio.key);
+  try {
+    await page.waitForSelector("#tlBody .clip", { timeout: 10000 });
+    const tanaka = page.locator("#tlBody .lane >> nth=1");
+    eq("田中の続く小さな手は 2 つのまとまり（×4・×2）", await tanaka.locator(".clip.grp").evaluateAll((els) => els.map((e) => e.dataset.n)), ["4", "2"]);
+    check("まとめた中の手は時間軸に出ない（s1〜s4・s6・s7）", (await page.locator('#tlBody [data-clip="s2"], #tlBody [data-clip="s3"], #tlBody [data-clip="s6"]').count()) === 0);
+    check("まとめない手（click）はそのまま出る", (await page.locator('#tlBody [data-clip="s5"]').count()) === 1);
+    eq("佐藤の 1 つだけの wait はまとめない", [await page.locator("#tlBody .lane >> nth=2").locator(".clip.grp").count(), await page.locator('#tlBody [data-clip="s8"]').count()], [0, 1]);
+    const g1 = page.locator('#tlBody [data-clip="g1"]');
+    check("まとまりの名前は「待つ・見回り ×4」", ((await g1.textContent()) || "").replace(/\s+/g, "").includes("待つ・見回り×4"), await g1.textContent());
+    check("中の警告（同じ手の繰り返し）は、まとめた後も線画アイコンで見える", (await g1.locator("svg.c-hot").count()) === 1 && (await page.locator('#tlBody [data-clip="g6"] svg.c-hot').count()) === 0);
+    check("まとまりにホバーすると、時刻の範囲と詰まった理由が出る", ((await g1.getAttribute("title")) || "").includes("repeated_action"), await g1.getAttribute("title"));
+    await shot("3d-01-groups");
+
+    await g1.click();
+    await page.waitForSelector("#app.drawer-open");
+    eq("まとまりを押すと引き出しに中の手が 4 つ並ぶ", await page.locator("#drBody [data-pick]").evaluateAll((els) => [...new Set(els.map((e) => e.dataset.pick))]), ["s1", "s2", "s3", "s4"]);
+    check("引き出しの写真はまとまりの最後の手（look）のもの", (await page.locator(".cap img").count()) === 1);
+    await shot("3d-02-group-drawer");
+
+    await page.click('#drBody [data-pick="s3"]');
+    await page.waitForFunction(() => window.__studio.state.sel.studio && window.__studio.state.sel.studio.key === "s3");
+    eq("中の手を選ぶと、まとまりが開いて手が並ぶ", [await page.locator('#tlBody [data-clip="g1"]').count(), await page.locator('#tlBody [data-clip="s3"][aria-selected="true"]').count()], [0, 1]);
+    await page.click('#drTabs [data-tab="detail"]');
+    const d = (await page.locator("#drBody").textContent()) || "";
+    check("中の手の Detail に警告の事実が出る", d.includes("repeated_action"), d.slice(0, 200));
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ArrowRight");
+    eq("→ キーで開いたまとまりの中の次の手へ", await sel(), "s4");
+    await page.keyboard.press("ArrowRight");
+    eq("→ キーでまとまりの外の次の手（click）へ", await sel(), "s5");
+    await page.keyboard.press("ArrowRight");
+    eq("→ キーで次のまとまりへ（閉じたまま 1 つ）", await sel(), "g6");
+    await shot("3d-03-member");
+  } catch (e) {
+    check(`操作の途中で止まった（3d）: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-3d-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}・3d）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
+}
+
+try {
+  await pass("dark");
+  await pass("light");
+  await pass2b("dark");
+  await pass2b("light");
+  await pass3d("dark");
+  await pass3d("light");
+} finally {
+  await browser.close();
+  await srv.close();
+  await srv2.close();
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root2, { recursive: true, force: true });
+}
+console.log(`\nUI smoke: ${results.length - failed}/${results.length} 件 OK${failed ? `、${failed} 件 NG` : ""}`);
+code = failed ? 1 : 0;
+process.exit(code);

@@ -1,0 +1,18 @@
+# desktop 型 Workstation: browser 型に Xvfb・ウィンドウマネージャー・LibreOffice・AT-SPI を足した型。
+# ブラウザーだけの型を重くしないため、browser 型のイメージを土台に別イメージとして作る。
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+USER root
+RUN apt-get update \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    xvfb openbox xdotool wmctrl scrot dbus-x11 at-spi2-core python3-pyatspi \
+    libreoffice-calc libreoffice-writer libreoffice-gtk3 fonts-noto-cjk \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY atspi_dump.py desktop-session.sh /opt/ws/
+RUN chmod +x /opt/ws/desktop-session.sh
+
+ENV DISPLAY=:99
+USER pwuser
+WORKDIR /home/pwuser

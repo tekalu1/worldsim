@@ -1,0 +1,36 @@
+{
+  "name": "worldsim",
+  "version": "0.0.1",
+  "description": "Docker 上に World を立て、LLM の Actor にシナリオどおり業務をさせて、対象アプリの摩擦を観測するシミュレーター",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tekalu1/worldsim.git"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "bin": {
+    "worldsim": "dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
+    "worldsim": "node dist/src/cli.js",
+    "studio": "node dist/src/cli.js studio",
+    "check:css": "node scripts/check-studio-css.mjs",
+    "ui:smoke": "npm run build && node scripts/ui-smoke.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "playwright-core": "^1.65.1",
+    "typescript": "^5.9.3"
+  }
+}

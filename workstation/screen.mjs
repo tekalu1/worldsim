@@ -1,0 +1,677 @@
+// 画面の見え方と、操作の結果の正直さ。agent.mjs が import し、ホスト側のテストも読む。
+//
+// ariaSnapshot は DOM の木をそのまま文字にするので、人が目で見る画面とずれる所がある。
+//  - モーダルの窓（showModal の dialog・aria-modal の窓と後ろの幕）が開いていても、後ろの画面が同じ並びで出る。
+//    人には「手前に窓があり、後ろは覆われていて触れない」と見えている。
+//  - inert の部分も、ふつうの部品として番号付きで出る。
+//  - 空の入力欄の薄い字の案内（::before の content）が、中身の text として出る。
+//  - 値の無い欄は「- textbox "件名"」とだけ出て、空なのか中身が読めないだけなのかが分からない（人には空の枠が見えている）。
+//  - 出て数秒で消える知らせ（role=status など）は、次に見たときにはもう無い。
+// ここでは、人が見て分かる事実だけを足し・直す（どうすればよいかは書かない）。
+//
+// 操作も、Playwright は inert の欄への fill を「成功」で返す（文字はどこにも入らない）。
+// 押す・入れる前に相手の状態を確かめ、入れた後は欄の中身を読み直して、事実のとおりに返す。
+
+/**
+ * ページの中で走る関数（page.evaluate / locator.evaluate に渡す）。外の変数は使えないので、全部この中に置く。
+ * page.evaluate(screenProbe, req) では a = req、locator.evaluate(screenProbe, req) では a = 要素・b = req。
+ */
+export function screenProbe(a, b) {
+  const el0 = a && typeof a === "object" && a.nodeType === 1 ? a : null;
+  const req = (el0 ? b : a) ?? {};
+  const VW = innerWidth;
+  const VH = innerHeight;
+  const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  const cut = (s, n = 60) => {
+    const t = norm(s);
+    return t.length > n ? `${t.slice(0, n)}…` : t;
+  };
+
+  function shown(el) {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== "hidden" && st.display !== "none" && Number(st.opacity) !== 0;
+  }
+
+  /** 人が見てその部品をどう呼ぶか（見出し・ラベル・中の文字）。 */
+  function label(el) {
+    if (!el) return "";
+    const by = el.getAttribute?.("aria-labelledby");
+    if (by) {
+      const t = by.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+      if (norm(t)) return cut(t);
+    }
+    const al = el.getAttribute?.("aria-label");
+    if (norm(al)) return cut(al);
+    const ph = el.getAttribute?.("placeholder");
+    if (norm(ph)) return cut(ph);
+    if (el.labels?.length && norm(el.labels[0].textContent)) return cut(el.labels[0].textContent);
+    const h = el.querySelector?.("h1,h2,h3,h4,[role=heading]");
+    if (h && norm(h.textContent)) return cut(h.textContent);
+    const title = el.getAttribute?.("title");
+    if (norm(title)) return cut(title);
+    return cut(el.innerText ?? el.textContent);
+  }
+
+  function colorOf(c) {
+    const m = /rgba?\(([^)]+)\)/.exec(String(c ?? ""));
+    if (!m) return { alpha: 0, light: false };
+    const p = m[1].split(/[\s,/]+/).filter(Boolean);
+    const num = (x) => (String(x).endsWith("%") ? Number.parseFloat(x) / 100 : Number(x));
+    const alpha = p.length >= 4 ? num(p[3]) : 1;
+    const lum = (Number(p[0]) + Number(p[1]) + Number(p[2])) / 3;
+    return { alpha: Number.isFinite(alpha) ? alpha : 0, light: lum > 160 };
+  }
+
+  function looks(el, pseudo) {
+    const st = getComputedStyle(el, pseudo);
+    const c = colorOf(st.backgroundColor);
+    const bf = st.backdropFilter || st.webkitBackdropFilter || "none";
+    return { alpha: c.alpha, light: c.light, blur: bf !== "none" && /blur/.test(bf) };
+  }
+
+  function hitRoot(el) {
+    const root = el.getRootNode?.();
+    return root && typeof root.elementFromPoint === "function" ? root : document;
+  }
+
+  function interactiveOutside(cover, dlg) {
+    for (const x of cover.querySelectorAll("a[href],button,input,textarea,select,[tabindex],[contenteditable]")) {
+      if (!dlg.contains(x) && shown(x)) return true;
+    }
+    return false;
+  }
+
+  /** aria-modal の窓の外側を、押せる部品を持たない「幕」が覆っているか。覆っていれば幕の見た目を返す。 */
+  function coverOutside(dlg) {
+    const r = dlg.getBoundingClientRect();
+    let total = 0;
+    let covered = 0;
+    let cover = null;
+    for (const fx of [0.03, 0.27, 0.5, 0.73, 0.97]) {
+      for (const fy of [0.03, 0.27, 0.5, 0.73, 0.97]) {
+        const x = fx * VW;
+        const y = fy * VH;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) continue;
+        total++;
+        const h = document.elementFromPoint(x, y);
+        if (!h) continue;
+        if (dlg.contains(h)) {
+          covered++;
+          cover = cover ?? dlg;
+          continue;
+        }
+        // 幕 = 画面のほぼ全体に広がり、窓の外に押せる部品を持たない要素（アプリ全体の枠は、後ろの部品を持つので幕ではない）
+        let c = h;
+        while (c && c !== document.body && c !== document.documentElement) {
+          const cr = c.getBoundingClientRect();
+          if (cr.width >= VW * 0.85 && cr.height >= VH * 0.85) break;
+          c = c.parentElement;
+        }
+        if (c && c !== document.body && c !== document.documentElement && !interactiveOutside(c, dlg)) {
+          covered++;
+          cover = cover && cover !== dlg ? cover : c;
+        }
+      }
+    }
+    if (total === 0 || covered / total < 0.75) return null;
+    return looks(cover ?? dlg);
+  }
+
+  /** 画面のいちばん手前の窓。showModal の dialog か、後ろを幕で覆う aria-modal の窓。無ければ null。 */
+  function topLayer() {
+    const cands = [...document.querySelectorAll("dialog,[role=dialog],[role=alertdialog],[aria-modal=true]")].filter(shown);
+    const natives = cands.filter((d) => {
+      try {
+        return d.matches(":modal");
+      } catch {
+        return false;
+      }
+    });
+    if (natives.length) {
+      let top = natives[natives.length - 1];
+      for (const d of natives) {
+        const r = d.getBoundingClientRect();
+        const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (h && d.contains(h)) top = d;
+      }
+      return { el: top, kind: "native", name: label(top), ...looks(top, "::backdrop") };
+    }
+    for (const d of cands.reverse()) {
+      if (d.getAttribute("aria-modal") !== "true") continue;
+      const cov = coverOutside(d);
+      if (cov) return { el: d, kind: "aria", name: label(d), ...cov };
+    }
+    return null;
+  }
+
+  function inPopover(el) {
+    try {
+      return Boolean(el.closest(":popover-open"));
+    } catch {
+      return false;
+    }
+  }
+
+  /** その要素が、手前の窓や inert のせいで反応しないか。 */
+  function blocked(el, top) {
+    if (el.closest("[inert]")) return { state: "inert", by: null };
+    if (top && top.kind === "native" && !top.el.contains(el) && !inPopover(el)) return { state: "inert", by: top.name };
+    return null;
+  }
+
+  function describe(h) {
+    let c = h;
+    for (let i = 0; c && i < 6; i++, c = c.parentElement) {
+      const role = c.getAttribute?.("role") || (c.tagName === "DIALOG" ? "dialog" : "");
+      const name = label(c);
+      if (role && name) return { role, name };
+      if (c.getAttribute?.("aria-label") && name) return { role: role || c.tagName.toLowerCase(), name };
+    }
+    const name = label(h);
+    return { role: h.getAttribute?.("role") || h.tagName.toLowerCase(), name };
+  }
+
+  function fieldValue(el) {
+    // 人に見えている形で返す（パスワードは伏せ字、select は選ばれている項目の文字）
+    if (el.matches?.("input[type=password]")) return "•".repeat(String(el.value ?? "").length);
+    if (el.matches?.("select")) return [...el.selectedOptions].map((o) => o.textContent ?? "").join(", ");
+    if (el.matches?.("input,textarea")) return String(el.value ?? "");
+    if (el.isContentEditable) return String(el.innerText ?? "");
+    return null;
+  }
+
+  const kind = req.kind;
+  if (kind === "global") {
+    const top = topLayer();
+    const inert = [...document.querySelectorAll("[inert]")].filter(shown).length;
+    // 出て消えた知らせ（ctx.addInitScript の liveRegionWatcher が貯めたもの）。人の目に見えていた物だけ。
+    // 今も見えている物は snapshot に出るので除く。出て 1.2 秒たたず、まだ見えたか分からない物は次の回に回す
+    const K = Symbol.for("worldsim.live");
+    const seen = globalThis[K] ?? [];
+    const faded = [];
+    const now = Date.now();
+    const keep = [];
+    for (const s of seen.splice(0)) {
+      if (!s.seen) {
+        if (s.at !== undefined && now - s.at < 1200) keep.push(s);
+        continue;
+      }
+      const el = s.ref?.deref?.();
+      const still = el && el.isConnected && shown(el) && norm(el.innerText ?? el.textContent).includes(s.text);
+      if (!still && !faded.includes(s.text)) faded.push(s.text);
+    }
+    seen.push(...keep);
+    return {
+      top: top ? { kind: top.kind, name: top.name, alpha: top.alpha, light: top.light, blur: top.blur } : null,
+      inert,
+      faded: faded.slice(-5),
+    };
+  }
+  if (kind === "is_top") {
+    const top = topLayer();
+    return Boolean(top && top.el === el0);
+  }
+  if (kind === "inert_walk") {
+    return { inert: Boolean(el0.closest("[inert]")), has: Boolean(el0.querySelector("[inert]")) };
+  }
+  if (kind === "value") return fieldValue(el0);
+  if (kind === "field") {
+    // 空の欄に薄い字で出ている案内（placeholder 属性・aria-placeholder）。snapshot に /placeholder の行が出ない欄もあるので、ここでも読む
+    const ph = norm(el0.getAttribute?.("placeholder") || el0.getAttribute?.("aria-placeholder") || "");
+    return { value: fieldValue(el0), secret: Boolean(el0.matches?.("input[type=password]")), placeholder: ph || null };
+  }
+  if (kind === "target") {
+    const top = topLayer();
+    const bl = blocked(el0, top);
+    const disabled = Boolean(el0.disabled || el0.closest("[aria-disabled=true]") || el0.closest("fieldset[disabled]"));
+    const readonly = Boolean(el0.readOnly || el0.getAttribute("aria-readonly") === "true");
+    return { blocked: bl, disabled, readonly, value: fieldValue(el0), name: label(el0) };
+  }
+  if (kind === "hit") {
+    const r = el0.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    if (r.width < 1 || r.height < 1 || x < 0 || y < 0 || x > VW || y > VH) return null;
+    const h = hitRoot(el0).elementFromPoint(x, y);
+    if (!h || h === el0 || el0.contains(h)) return null;
+    if (h.tagName === "LABEL" && h.control === el0) return null;
+    return describe(h);
+  }
+  if (kind === "focus") {
+    let act = document.activeElement;
+    while (act?.shadowRoot?.activeElement) act = act.shadowRoot.activeElement;
+    if (!act || act === document.body || act === document.documentElement) return null;
+    const tag = act.tagName.toLowerCase();
+    const role = act.getAttribute("role") || "";
+    const field = act.isContentEditable || tag === "textarea" || (tag === "input" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(act.type)) || role === "textbox" || role === "combobox" || role === "searchbox";
+    const what = field ? "field" : tag === "button" || role === "button" || /^(submit|button|reset)$/.test(act.type ?? "") ? "button" : tag === "a" || role === "link" ? "link" : tag === "iframe" ? "frame" : "other";
+    return { what, name: label(act) };
+  }
+  return null;
+}
+
+/**
+ * ctx.addInitScript に渡す。role=status / alert / aria-live の中に出た短い文を覚えておく（数秒で消える知らせを見落とさないため）。
+ * 会話の本文のような長い領域は覚えない。
+ */
+export function liveRegionWatcher() {
+  const K = Symbol.for("worldsim.live");
+  if (globalThis[K]) return;
+  const seen = [];
+  globalThis[K] = seen;
+  const SEL = "[role=status],[role=alert],[aria-live=polite],[aria-live=assertive],output";
+  const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  // 人の目に見えていたか。読み上げ専用（1px に切り詰めた sr-only）・透明・祖先ごと隠れている物は見えていない
+  const eye = (el) => {
+    if (!el?.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4 || r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) return false;
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const st = getComputedStyle(el);
+    return !/rect\(0(px)?,? ?0(px)?,? ?0(px)?,? ?0(px)?\)/.test(st.clip) && !/inset\(50%\)/.test(st.clipPath);
+  };
+  const record = (region) => {
+    const t = norm(region.innerText ?? region.textContent);
+    if (!t || t.length > 200) return;
+    const last = seen[seen.length - 1];
+    if (last && last.text === t) return;
+    const s = { text: t, ref: typeof WeakRef === "function" ? new WeakRef(region) : null, seen: false, at: Date.now() };
+    // 出た瞬間は現れる途中（透明から）のことがあるので、少し後にも見る
+    const look = () => {
+      if (!s.seen && eye(region) && norm(region.innerText ?? region.textContent).includes(t)) s.seen = true;
+    };
+    look();
+    setTimeout(look, 300);
+    setTimeout(look, 1000);
+    seen.push(s);
+    if (seen.length > 30) seen.shift();
+  };
+  const mo = new MutationObserver((muts) => {
+    for (const m of muts) {
+      const n = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+      const live = n?.closest?.(SEL);
+      if (live) {
+        record(live);
+        continue;
+      }
+      for (const a of m.addedNodes) {
+        if (a.nodeType !== 1) continue;
+        const inner = a.matches(SEL) ? a : a.querySelector(SEL);
+        if (inner) record(inner);
+      }
+    }
+  });
+  mo.observe(document, { subtree: true, childList: true, characterData: true });
+}
+
+// ---------- snapshot の文字の組み直し（純粋な部分。ブラウザーに触らない） ----------
+
+const REF_RE = / \[ref=(?:f\d+)?e\d+\]/g;
+const LINE_REF = /\[ref=((?:f\d+)?e\d+)\]/;
+const indentOf = (l) => /^\s*/.exec(l)[0].length;
+const stripRefs = (l) => l.replace(REF_RE, "");
+
+/** lines[i] の子孫の行の終わり（含まない）。 */
+export function subtreeEnd(lines, i) {
+  const k = indentOf(lines[i]);
+  let j = i + 1;
+  while (j < lines.length && (lines[j].trim() === "" || indentOf(lines[j]) > k)) j++;
+  return j;
+}
+
+/** 後ろの幕の見た目を、人が見たままの言葉にする。見た目を確かめられないときは何も言わない。 */
+function backdropWords(top) {
+  if (top.blur) return "ぼやけていて";
+  if (top.alpha >= 0.25) return top.light ? "白っぽく覆われていて" : "暗くなっていて";
+  if (top.alpha >= 0.05) return top.light ? "薄く白っぽく覆われていて" : "少し暗くなっていて";
+  return "";
+}
+
+const unquote = (s) => {
+  const t = String(s).trim();
+  if (/^".*"$/.test(t)) {
+    try {
+      return JSON.parse(t);
+    } catch {}
+  }
+  if (/^'.*'$/.test(t)) return t.slice(1, -1).replace(/''/g, "'");
+  return t;
+};
+const squashText = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+/**
+ * 入力欄の行（textbox / searchbox / combobox）と、その中の /placeholder・薄い字の写し（::before の content が text として出たもの）。
+ * text: その欄の行と子孫の行に出ている文字（中身が snapshot に出ているかを見るため）
+ */
+export function fieldLines(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*- (textbox|searchbox|combobox)\b.*\[ref=/.test(lines[i])) continue;
+    const end = subtreeEnd(lines, i);
+    const k = indentOf(lines[i]);
+    let ph = null;
+    const echo = [];
+    const texts = [];
+    const own = /\]:\s*(.+)$/.exec(lines[i]);
+    if (own) texts.push(unquote(own[1]));
+    for (let j = i + 1; j < end; j++) {
+      const m = /^\s*- \/placeholder: (.*)$/.exec(lines[j]);
+      if (m && indentOf(lines[j]) === k + 2) ph = { line: j, text: unquote(m[1]) };
+      else {
+        const t = /:\s+(.+)$/.exec(lines[j]);
+        if (t) texts.push(unquote(t[1]));
+        const n = /^\s*- [a-z]+ "((?:[^"\\]|\\.)*)"/.exec(lines[j]);
+        if (n) texts.push(unquote(`"${n[1]}"`));
+      }
+    }
+    if (ph) {
+      for (let j = i + 1; j < end; j++) {
+        if (indentOf(lines[j]) !== k + 2) continue;
+        const m = /^\s*- (?:text|generic|paragraph): (.*)$/.exec(lines[j]);
+        if (m && unquote(m[1]) === ph.text) echo.push(j);
+      }
+    }
+    out.push({ field: i, ref: LINE_REF.exec(lines[i])[1], placeholder: ph?.line ?? null, phText: ph?.text ?? null, echo, text: squashText(texts.join(" ")) });
+  }
+  return out;
+}
+
+/** 互換: 空の欄の薄い字の写しがある欄だけ。 */
+export function placeholderEchoes(lines) {
+  return fieldLines(lines).filter((f) => f.placeholder !== null && f.echo.length);
+}
+
+/**
+ * 値の無い入力欄の印（Phase 3e）。人には枠だけの欄か、薄い字の案内だけが出ている欄に見えている。
+ * snapshot は値の無い欄を「- textbox "件名" [ref=e1]」とだけ出すので、空なのか中身が読めないだけなのかが区別できない。
+ * デスクトップ（atspi_dump.py の empty_mark）も同じ言葉にする。
+ */
+export function emptyMark(ph) {
+  const t = squashText(ph);
+  if (!t) return "（空）";
+  return `（空。薄い字で「${t.length > 60 ? `${t.slice(0, 60)}…` : t}」と表示）`;
+}
+
+/** 欄の行に空の印を付ける。kids = 消さずに残る子の行があるか（無ければ行末の「:」を外す）。 */
+function markEmpty(line, ph, kids) {
+  const mark = emptyMark(ph);
+  const m = /^(.*?\[ref=(?:f\d+)?e\d+\](?: \[[^\]]*\])*)(.*)$/.exec(line);
+  if (!m) return `${line} ${mark}`;
+  const [, head, tail] = m;
+  if (!tail) return `${head} ${mark}`;
+  if (tail === ":") return kids ? `${head} ${mark}:` : `${head} ${mark}`;
+  // 「: 文字」— 欄の値は空なのに木が文字を出している。薄い字の案内の写しなら消し、ほかは残す
+  const inline = /^:\s*(.*)$/.exec(tail);
+  if (inline && ph && squashText(unquote(inline[1])) === squashText(ph)) return kids ? `${head} ${mark}:` : `${head} ${mark}`;
+  return `${head} ${mark}${tail}`;
+}
+
+/**
+ * 組み直した snapshot の文字を返す。
+ *  layers.top: 手前の窓 {name, alpha, light, blur, line}（line = その窓の行。見つからなければ null）
+ *  layers.inertLines: inert の部分の根の行の番号
+ *  layers.fields: 入力欄（fieldLines の要素に、ページで読んだ value・secret・phAttr を足したもの）。値が空なら欄の行に emptyMark の印
+ *  layers.emptyFields: 空の入力欄（placeholderEchoes の要素で、実際に空だったもの。互換）
+ *  layers.faded: 出て消えた知らせの文
+ */
+export function composeScreen(raw, layers = {}) {
+  const lines = String(raw).split("\n");
+  const drop = new Set();
+  const emptyLine = new Map(); // 欄の行の番号 → 空の印（その欄の placeholder の文字。無ければ null）
+  const addAfter = new Map(); // 行の番号 → その行の子として足す行
+  const secretLine = new Map(); // 行の番号 → 伏せ字
+  const fields = [...(layers.fields ?? []), ...(layers.emptyFields ?? []).map((f) => ({ ...f, value: "" }))];
+  for (const f of fields) {
+    if (f.value === null || f.value === undefined) continue;
+    const v = squashText(f.value);
+    if (!v) {
+      // 空の欄: 欄の行に「空」と書く。薄い字の案内は中身ではないので、印の中に「薄い字で…」として書き、
+      // 木に出ている案内の行（/placeholder と ::before の写し）は消す
+      for (const j of f.echo ?? []) drop.add(j);
+      if (f.placeholder !== null && f.placeholder !== undefined) drop.add(f.placeholder);
+      emptyLine.set(f.field, squashText(f.phText ?? f.phAttr ?? "") || null);
+      continue;
+    }
+    // 中身のある欄: 薄い字の案内はもう見えない。中身が snapshot に出ていなければ足す
+    if (f.placeholder !== null && f.placeholder !== undefined) drop.add(f.placeholder);
+    if (f.secret) {
+      // パスワードの欄: snapshot は入れた文字をそのまま出すが、人には伏せ字に見える
+      secretLine.set(f.field, v);
+      continue;
+    }
+    for (const j of f.echo ?? []) if (squashText(f.phText) !== v) drop.add(j);
+    const shownText = squashText(String(f.text ?? "").replace(f.phText ?? "\u0000", ""));
+    if (!shownText.includes(v.slice(0, 40))) {
+      const pad = " ".repeat(indentOf(lines[f.field]) + 2);
+      const body = String(f.value).length > 300 ? `${String(f.value).slice(0, 300)}…` : String(f.value);
+      addAfter.set(f.field, body.split("\n").map((t) => `${pad}- text: ${JSON.stringify(t)}`));
+    }
+  }
+  const inertRoots = new Set(layers.inertLines ?? []);
+  const inertAll = new Set();
+  for (const i of inertRoots) for (let j = i; j < subtreeEnd(lines, i); j++) inertAll.add(j);
+
+  // 1 行を直す。消す行は []、子を足す行は複数の行を返す
+  const fix = (l, j) => {
+    if (drop.has(j)) return [];
+    let s = l;
+    if (emptyLine.has(j)) {
+      let kids = false;
+      for (let x = j + 1; x < subtreeEnd(lines, j); x++) if (lines[x].trim() && !drop.has(x)) kids = true;
+      s = markEmpty(s, emptyLine.get(j), kids);
+    }
+    if (secretLine.has(j)) s = s.replace(/\]:\s.*$/, `]: ${secretLine.get(j)}`);
+    if (inertAll.has(j)) {
+      s = stripRefs(s);
+      if (inertRoots.has(j)) s = s.replace(/(:?)$/, " [反応しない]$1");
+    }
+    const extra = addAfter.get(j);
+    if (!extra) return [s];
+    if (!/:$/.test(s) && !/\]:\s/.test(s)) s = `${s}:`;
+    return [s, ...extra];
+  };
+  const fixAll = (from, to, skip) => {
+    const out = [];
+    for (let j = from; j < to; j++) {
+      if (skip && skip(j)) continue;
+      out.push(...fix(lines[j], j));
+    }
+    return out;
+  };
+
+  const head = [];
+  for (const t of layers.faded ?? []) head.push(`［少し前に画面に出て、今は消えている知らせ:「${t}」］`);
+
+  const top = layers.top;
+  if (!top) return [...head, ...fixAll(0, lines.length)].join("\n");
+  const name = top.name ? `「${top.name}」の` : "";
+  const backdrop = backdropWords(top);
+  head.push(`［画面の手前に${name}窓が開いています。後ろの画面は${backdrop ? `${backdrop}、` : ""}押したり入力したりできません］`);
+  if (top.line === null || top.line === undefined) {
+    // 窓の行が見つからない（名前の無い窓など）。並びはそのままにして、知らせだけ足す
+    return [...head, ...fixAll(0, lines.length)].join("\n");
+  }
+  const end = subtreeEnd(lines, top.line);
+  const k = indentOf(lines[top.line]);
+  const front = fixAll(top.line, end).map((s) => s.slice(Math.min(k, indentOf(s))));
+  const back = fixAll(0, lines.length, (j) => j >= top.line && j < end)
+    .filter((s) => s.trim())
+    .map(stripRefs);
+  const out = [...head, ...front];
+  if (back.length) out.push("［ここから後ろの画面（手前の窓の後ろに見えている部分）］", ...back);
+  return out.join("\n");
+}
+
+/** Actor に渡す長さに切る。 */
+export function trimSnapshot(raw) {
+  const lines = String(raw).split("\n").filter((l) => !/^\s*- \/url:/.test(l));
+  const out = [];
+  let chars = 0;
+  for (const l0 of lines) {
+    const l = l0.replace(/ \[cursor=pointer\]/g, "");
+    if (chars + l.length > 9000 || out.length >= 450) {
+      out.push("  …(以降は省略)");
+      break;
+    }
+    out.push(l);
+    chars += l.length + 1;
+  }
+  return out.join("\n");
+}
+
+// ---------- ブラウザーに触る部分 ----------
+
+const ROLE_JA = { dialog: "窓", alertdialog: "窓", button: "ボタン", link: "リンク", textbox: "欄", img: "画像", status: "知らせ", alert: "知らせ", tooltip: "吹き出し", menu: "メニュー", listbox: "一覧" };
+
+const refLoc = (page, ref) => page.locator(`aria-ref=${ref}`);
+
+/** inert の部分の根の行を探す（[inert] がある時だけ。木を上から下り、inert を含む枝にだけ入る）。 */
+async function findInertLines(page, lines) {
+  const out = [];
+  let budget = 120;
+  const walk = async (from, to, k) => {
+    for (let i = from; i < to; i++) {
+      if (indentOf(lines[i]) !== k || !lines[i].trim()) continue;
+      const end = subtreeEnd(lines, i);
+      const m = LINE_REF.exec(lines[i]);
+      if (!m) {
+        if (end > i + 1) await walk(i + 1, end, k + 2);
+        continue;
+      }
+      if (budget-- <= 0) return;
+      const r = await refLoc(page, m[1]).evaluate(screenProbe, { kind: "inert_walk" }, { timeout: 1500 }).catch(() => null);
+      if (!r) continue;
+      if (r.inert) out.push(i);
+      else if (r.has && end > i + 1) await walk(i + 1, end, k + 2);
+    }
+  };
+  const k0 = lines.length ? Math.min(...lines.filter((l) => l.trim()).map(indentOf)) : 0;
+  await walk(0, lines.length, k0);
+  return out;
+}
+
+/** 生の snapshot を、人の見え方に合わせて組み直す。ページに触れない・失敗したら生のまま返す。 */
+export async function readScreen(page, raw) {
+  const g = await page.evaluate(screenProbe, { kind: "global" }).catch(() => null);
+  if (!g) return { text: String(raw), layers: null };
+  const lines = String(raw).split("\n");
+  const layers = { top: null, inertLines: [], emptyFields: [], faded: g.faded ?? [] };
+  if (g.top) {
+    layers.top = { ...g.top, line: null };
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*- (dialog|alertdialog)\b/.test(lines[i])) continue;
+      const m = LINE_REF.exec(lines[i]);
+      if (!m) continue;
+      const isTop = await refLoc(page, m[1]).evaluate(screenProbe, { kind: "is_top" }, { timeout: 1500 }).catch(() => false);
+      if (isTop) {
+        layers.top.line = i;
+        break;
+      }
+    }
+  } else if (g.inert > 0) {
+    layers.inertLines = await findInertLines(page, lines);
+  }
+  // 入力欄の中身を読み、snapshot の出し方（薄い字の案内を中身として出す・contenteditable の中身を出さない）を、見たままに直す
+  layers.fields = [];
+  for (const f of fieldLines(lines).slice(0, 20)) {
+    const v = await refLoc(page, f.ref).evaluate(screenProbe, { kind: "field" }, { timeout: 1500 }).catch(() => undefined);
+    if (!v || v.value === undefined || v.value === null) continue;
+    layers.fields.push({ ...f, value: v.value, secret: v.secret, phAttr: v.placeholder ?? null });
+  }
+  return { text: composeScreen(raw, layers), layers };
+}
+
+const coded = (code, message, detail) => Object.assign(new Error(message), { code, detail });
+
+function blockedMessage(verb, bl) {
+  if (bl.by) return `${verb}（画面の手前に「${bl.by}」の窓が開いていて、後ろの画面は反応しません）`;
+  if (bl.by === "") return `${verb}（画面の手前に窓が開いていて、後ろの画面は反応しません）`;
+  return `${verb}（その部分は押しても入力しても反応しません）`;
+}
+
+function coverWords(c) {
+  if (!c) return "別の部品";
+  const what = ROLE_JA[c.role] ?? "部品";
+  return c.name ? `「${c.name}」の${what}` : `別の${what}`;
+}
+
+/**
+ * 押す・入れる前に、相手が反応する状態かを確かめる。反応しなければ理由の付いた失敗を投げる。
+ * 確かめられない（evaluate が失敗する）ときは何もしない（Playwright の判定に任せる）。
+ */
+export async function preflight(loc, op) {
+  const verb = op === "fill" ? "入力できませんでした" : "押せませんでした";
+  const t = await loc.evaluate(screenProbe, { kind: "target" }, { timeout: 3000 }).catch(() => null);
+  if (!t) return null;
+  if (t.blocked) throw coded("INERT", blockedMessage(verb, t.blocked));
+  if (t.disabled) throw coded("DISABLED", `${verb}（その部品は今は使えない状態です）`);
+  if (op === "fill" && t.readonly) throw coded("READONLY", `${verb}（その欄は書き換えられない状態です）`);
+  await loc.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+  const cover = await loc.evaluate(screenProbe, { kind: "hit" }, { timeout: 2000 }).catch(() => null);
+  if (cover) {
+    // 自前の当たり判定は外れることがあるので、Playwright の「押せるか」（押さない試し）でも確かめる
+    let intercepted = false;
+    let detail = "";
+    try {
+      await loc.click({ trial: true, timeout: 1500 });
+    } catch (e) {
+      detail = String(e.message ?? e).slice(0, 1500);
+      intercepted = /intercepts pointer events/.test(detail);
+    }
+    if (intercepted) throw coded("CLICK_INTERCEPTED", `${verb}（手前に${coverWords(cover)}が重なっています）`, detail);
+  }
+  return t;
+}
+
+const squash = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+const quote = (s, n = 60) => {
+  const t = squash(s);
+  return t.length > n ? `${t.slice(0, n)}…` : t;
+};
+// 見た目の書式だけの違いは比べない。書いた文字の行頭の「- 」「1. 」「# 」「> 」を箇条書き・見出しに変えたり、
+// **太字** の記号を消したりする欄（Markdown のエディター）では、人の目には同じ中身が並んでいる。空白も比べない。
+const sameText = (a, b) => {
+  const plain = (s) =>
+    String(s ?? "")
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\s*(?:[-*+•・]|\d+[.)]|#{1,6}|>)\s+/, ""))
+      .join("")
+      .replace(/(\*\*|__|~~|`)/g, "")
+      .replace(/\s+/g, "");
+  return plain(a) === plain(b);
+};
+
+/** fill の後に欄の中身を読み直す。入っていなければ失敗を投げ、違えば一言を返す。 */
+export async function verifyFill(loc, text, before, settle) {
+  const want = squash(text);
+  const read = () => loc.evaluate(screenProbe, { kind: "value" }, { timeout: 2000 }).catch(() => undefined);
+  const now = await read();
+  if (now === undefined || now === null) {
+    await settle?.();
+    return null; // 読めない（作り直された・欄ではない）。確かめられないので何も言わない
+  }
+  let got = squash(now);
+  if (/^•+$/.test(got) && got.length === String(text ?? "").length) got = want; // パスワードの欄（伏せ字で読める）
+  if (want && !got) throw coded("VALUE_NOT_SET", "入力できませんでした（欄は空のままです）");
+  const same = got === want || sameText(now, text);
+  if (want && before !== undefined && before !== null && squash(before) === got && !same) {
+    throw coded("VALUE_NOT_SET", `入力できませんでした（欄の中身は前のまま「${quote(got)}」です）`);
+  }
+  await settle?.();
+  const later = await read();
+  if (!same) return `欄には「${quote(got)}」と入っています（入れた文字と違います）。`;
+  if (later !== undefined && later !== null && want && !squash(later)) return "入れた直後は入っていましたが、今は欄が空です。";
+  return null;
+}
+
+/** キーを押す前に、どこが選ばれているか（人には文字の点滅や枠で見えている）。 */
+export async function focusWords(page) {
+  const f = await page.evaluate(screenProbe, { kind: "focus" }).catch(() => undefined);
+  if (f === undefined) return "";
+  if (f === null) return "どの欄もボタンも選ばれていない状態で";
+  const what = { field: "欄", button: "ボタン", link: "リンク", frame: "枠", other: "部分" }[f.what] ?? "部分";
+  return f.name ? `「${quote(f.name, 40)}」の${what}で` : `名前の無い${what}で`;
+}

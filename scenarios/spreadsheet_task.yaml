@@ -1,0 +1,39 @@
+# Scenario: 備品の購入リスト（表計算）の単価の直しを頼まれる。
+name: spreadsheet_task
+description: 部長から、共有フォルダーの備品購入リストの単価の直しを頼まれる → 田中さんが表計算ソフトで直して保存し、部長にメールで報告。
+start: "09:00"
+
+events:
+  - id: fix-request
+    type: external
+    at: "09:00"
+    action:
+      kind: mail
+      from: suzuki@example.test
+      from_name: 鈴木 部長
+      to: [tanaka@example.test]
+      subject: 備品購入リストの単価の修正のお願い
+      body: |
+        田中さん
+
+        共有フォルダー（/mnt/shared）の備品購入リスト（supplies_october.ods）で、
+        「モニターアーム」の単価が 4,800 円になっていますが、先ほど見積もりを見直したら 5,800 円でした。
+        表の単価を 5,800 円に直して、保存してください。
+        直したら、合計がいくらになったか書いて、私にメールで報告してください。
+
+        鈴木
+        ----
+        株式会社みなと企画 事業企画部 部長
+        鈴木 一郎
+        内線 2101 ／ suzuki@example.test
+
+stop:
+  at: "10:30"
+  when:
+    mail_exists: { from: tanaka@example.test, to: suzuki@example.test }
+
+limits:
+  max_llm_calls: 120
+  max_wall_minutes: 30
+  max_steps_per_actor: 60
+  max_cost_usd: 3

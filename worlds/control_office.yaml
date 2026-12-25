@@ -1,0 +1,82 @@
+# World: 総務ポータル（Pleiad とは別の業務アプリ）で備品申請を出す職場。
+# ここにはアプリの振る舞いの答えを書かない。
+name: control_office
+description: 総務ポータルを使って備品申請を出す小さな職場。
+
+infrastructure:
+  services:
+    pleiad:
+      kind: pleiad
+      repo: ../pleiad
+      ref: HEAD
+      ai_stand_in:
+        mode: relay
+        label: 社内 AI
+        description: 社内で使える AI アシスタント
+        account: it-ai@example.test
+        model: haiku
+        persona: 社内の業務を手伝う。社内のことは知らないので、分からないことは聞き返す。
+    control:
+      kind: web_app
+      path: ../fixtures/control-app/app
+      port: 8080
+    mailpit:
+      kind: mailpit
+    shared:
+      kind: shared_folder
+      files: []
+  workstations:
+    ws-endo:
+      kind: browser
+      location: office
+      mail: endo@example.test
+    ws-mori:
+      kind: browser
+      location: head_seat
+      mail: mori@example.test
+
+actors:
+  - id: endo
+    name: 遠藤 沙織
+    role: 総務部の事務担当。入社 2 年目。エンジニアではない。
+    goal: 今日届いた依頼の仕事を、自分の仕事として片付ける。
+    constraints:
+      - 専門用語やコマンドは得意ではない。
+      - 社内の申請では、入力内容を自分で確認してから出す。
+    tool_proficiency:
+      browser: mid
+      files: low
+      mail: mid
+    initial_knowledge:
+      - 自分のメールアドレスは endo@example.test。
+      - 勤め先は株式会社みなと企画。自分は総務部の事務担当で、席は 4 階の執務室。
+      - 上司は総務部の森 正樹 部長（mori@example.test）。部長の席は 5 階。
+      - 社内の共有フォルダーは /mnt/shared にある。
+    workstation: ws-endo
+
+  - id: mori
+    name: 森 部長
+    role: 総務部の部長。別のフロアの自席で、自分の仕事をしている。
+    goal: 遠藤さんに頼んだ仕事の報告や問い合わせが届いたら、依頼した本人として読んで返事をする。
+    behavior: reactive
+    constraints:
+      - 依頼したことについては、依頼した本人として答える。頼んでいないことや知らないことは、知らないと答える。
+      - 返事はメールで、短く返す。
+    tool_proficiency:
+      browser: low
+      files: low
+      mail: mid
+    initial_knowledge:
+      - 自分のメールアドレスは mori@example.test。
+      - 株式会社みなと企画の総務部の部長（森 正樹）。部下に遠藤 沙織さん（endo@example.test）がいる。
+      - 遠藤さんに、勉強会の備品申請を総務ポータルから出すよう頼んだ。
+    workstation: ws-mori
+
+topology:
+  locations:
+    - id: office
+      name: 執務室
+      description: 遠藤さんが座っている部屋。
+    - id: head_seat
+      name: 部長席
+      description: 別のフロアにある森部長の席。執務室とは声が届かない。

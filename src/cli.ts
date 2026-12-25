@@ -1,0 +1,222 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { loadScenario, loadWorld, resolveWorld, ValidationError, type ResolvedWorld } from "./load.ts";
+import { gitResolveRef, Infra } from "./infra/infra.ts";
+import { loadCheckpoint, parseCheckpointSpecs, type CheckpointSpec } from "./checkpoint.ts";
+import type { Scenario } from "./schema.ts";
+
+const USAGE = `worldsim — World に Actor を置いて、シナリオどおりに業務をさせ、対象アプリの摩擦を観測する
+
+使い方:
+  worldsim run --world <world.yaml> --scenario <scenario.yaml> --out <runs/run_id> [--runs N] [--concurrency K]
+               [--llm claude|scripted] [--model haiku] [--profile isolated|inherit] [--max-llm-calls n] [--max-wall-minutes m] [--max-cost-usd x] [--keep]
+      --runs N   N 試行を別々の Compose の世界で並列に走らせる（runs/<id>/trial-01..・summary.json）。省くと 1 試行（--out に直接）
+      --checkpoint-at 09:30[,10:00]      その仮想時刻に世界を固めて Checkpoint を取る（<out>/checkpoints/<id>/）。繰り返し指定できる
+      --checkpoint-on <event-id>[:before|:after]   そのイベントの直前・直後（既定 after）に取る
+      --checkpoint-stop                  指定の Checkpoint を全部取ったら Run を止める（stop_reason = checkpoint_done）
+  worldsim run --from <run>/<trial>/checkpoints/<id> [--scenario <scenario.yaml>] --out <runs/run_id> [...]
+      Checkpoint の世界を初期状態にして、その時刻から Scenario の残りのイベントで続ける（分岐）。--world は要らない（Checkpoint の World）。
+      --scenario を省くと分岐元と同じ Scenario。別の Scenario なら、その時刻以降のイベントが流れる
+  worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k]
+      Judge → 摩擦のまとまりと再現率 k/N → 再現率の高い摩擦の Playwright spec を作ってまっさらな世界で実行 → analysis.json・digest.md
+      1 試行のフォルダーを渡すと、規則の集計（metrics.json・digest.md）だけ作り直す
+  worldsim compare <runs/A> <runs/B> [--out <dir>] [--match cause|llm|title]
+      2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続）
+  worldsim list                                       runs/ の下の Run・比較の一覧
+  worldsim mcp                                        stdio の MCP サーバー（道具: run / analyze / compare / list）
+  worldsim studio [--port p] [--runs-dir <dir>]       Run Artifact を読んで描く Web UI（127.0.0.1 だけ。URL のトークンは起動ごとに変わる）
+  worldsim validate --world <world.yaml> [--scenario <scenario.yaml>] [--out <dir>]
+  worldsim infra --world <world.yaml> --out <dir>     起動・初期化の時間を測る（Actor は走らせない）
+`;
+
+function runIdFrom(out: string): string {
+  return path.basename(path.resolve(out));
+}
+
+async function main(): Promise<number> {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
+    console.log(USAGE);
+    return cmd ? 0 : 1;
+  }
+  if (cmd === "mcp") {
+    const { serveStdio } = await import("./mcp.ts");
+    await serveStdio();
+    return new Promise<number>(() => {}); // stdin が閉じるまで動き続ける
+  }
+  if (cmd === "studio") {
+    const { values: sv } = parseArgs({ args: rest, options: { port: { type: "string" }, "runs-dir": { type: "string" } } });
+    const { serveStudio } = await import("./studio.ts");
+    const port = sv.port === undefined ? 0 : Number(sv.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) return (console.error("--port は 0〜65535"), 2);
+    const s = await serveStudio({ port, runsDir: sv["runs-dir"] ? path.resolve(sv["runs-dir"]) : undefined });
+    console.log(`WorldSim Studio: ${s.url}\n（127.0.0.1 だけで待っている。この URL のトークンは起動のたびに変わる。止めるときは Ctrl+C）`);
+    return new Promise<number>(() => {}); // Ctrl+C まで動き続ける
+  }
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      specs: { type: "string" },
+      rejudge: { type: "boolean", default: false },
+      "min-k": { type: "string" },
+      match: { type: "string" },
+      world: { type: "string" },
+      scenario: { type: "string" },
+      out: { type: "string" },
+      llm: { type: "string", default: "claude" },
+      model: { type: "string" },
+      profile: { type: "string" },
+      keep: { type: "boolean", default: false },
+      "max-llm-calls": { type: "string" },
+      "max-wall-minutes": { type: "string" },
+      "max-cost-usd": { type: "string" },
+      runs: { type: "string" },
+      concurrency: { type: "string" },
+      "checkpoint-at": { type: "string", multiple: true },
+      "checkpoint-on": { type: "string", multiple: true },
+      "checkpoint-stop": { type: "boolean", default: false },
+      from: { type: "string" },
+    },
+  });
+  if (cmd === "analyze") {
+    const dir = positionals[0] ?? values.out;
+    if (!dir) return (console.error("Run のフォルダーが要る\n" + USAGE), 2);
+    if (fs.existsSync(path.join(dir, "facts.jsonl"))) {
+      // 1 試行のフォルダー: 規則の集計だけ作り直す
+      const { analyzeDir } = await import("./analyze.ts");
+      const m = analyzeDir(dir);
+      console.log(`OK: ${dir}/metrics.json, digest.md を作り直した（手数 ${m.steps.total}）。Judge と k/N は Run のフォルダー（trial-01.. の親）で`);
+      return 0;
+    }
+    const specs = (values.specs ?? "run") as "run" | "write" | "none";
+    if (!["run", "write", "none"].includes(specs)) return (console.error("--specs は run / write / none"), 2);
+    const { analyzeRun } = await import("./run-analysis.ts");
+    const a = await analyzeRun(dir, { specs, rejudge: values.rejudge, minK: values["min-k"] ? Number(values["min-k"]) : undefined });
+    console.log(
+      JSON.stringify(
+        {
+          aggregate: a.aggregate,
+          clusters: a.clusters.map((c) => ({ id: c.id, title: c.title, k: c.k, n: c.n, cause: c.cause, severity: c.severity })),
+          specs: a.specs?.specs.map((s) => ({ cluster: s.cluster, file: s.file, status: s.status })),
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(`OK: ${dir}/analysis.json, digest.md, judge.json${a.specs ? ", specs/" : ""}`);
+    return 0;
+  }
+  if (cmd === "compare") {
+    const [a, b] = positionals;
+    if (!a || !b) return (console.error("比べる 2 つの Run が要る\n" + USAGE), 2);
+    const { compareRuns, CompareError } = await import("./compare.ts");
+    try {
+      const match = values.match === "title" || values.match === "cause" || values.match === "llm" ? values.match : undefined;
+      if (values.match && !match) return (console.error("--match は cause / llm / title"), 2);
+      // LLM は compareRuns が match（既定 llm）を見て作る。ここで null を渡すと、既定のときに LLM が呼ばれない
+      const r = await compareRuns(a, b, { match, outDir: values.out });
+      console.log(JSON.stringify({ metrics: r.metrics, frictions: r.frictions, match: r.match }, null, 2));
+      console.log(`OK: ${r.out_dir}/compare.json, compare.md`);
+      return 0;
+    } catch (e) {
+      if (e instanceof CompareError) return (console.error(e.message), 2);
+      throw e;
+    }
+  }
+  if (cmd === "list") {
+    const { listRuns } = await import("./mcp.ts");
+    for (const r of listRuns(path.resolve("runs"))) console.log(`${r.kind.padEnd(7)} ${r.id}${r.trials ? `  試行 ${r.trials}` : ""}${r.scenario ? `  ${r.scenario}` : ""}${r.completed ? `  完了 ${r.completed}` : ""}${r.cost_usd !== undefined ? `  $${r.cost_usd}` : ""}${r.analyzed ? "  分析済み" : ""}`);
+    return 0;
+  }
+  // 分岐（--from）は Checkpoint の中の World の解決結果を使うので、--world は要らない
+  const fromCp = cmd === "run" && values.from ? loadCheckpoint(values.from) : null;
+  if (!values.world && !fromCp) {
+    console.error("--world が要る\n" + USAGE);
+    return 2;
+  }
+  const { world, baseDir } = fromCp ? { world: (JSON.parse(fromCp.resolvedWorldJson) as ResolvedWorld).world, baseDir: process.cwd() } : loadWorld(values.world!);
+
+  if (cmd === "validate") {
+    const rw = resolveWorld(world, baseDir, gitResolveRef);
+    if (values.scenario) loadScenario(values.scenario, world);
+    if (values.out) {
+      fs.mkdirSync(values.out, { recursive: true });
+      fs.writeFileSync(path.join(values.out, "resolved_world.json"), JSON.stringify(rw, null, 2));
+    }
+    console.log(`OK: world=${world.name}${values.scenario ? " scenario OK" : ""} pleiad=${rw.resolved.pleiad.commit?.slice(0, 12) ?? "(解決できない)"}`);
+    return 0;
+  }
+
+  if (cmd === "infra") {
+    if (!values.out) return (console.error("--out が要る"), 2);
+    fs.mkdirSync(values.out, { recursive: true });
+    const rw = resolveWorld(world, baseDir, gitResolveRef);
+    const infra = new Infra(rw, runIdFrom(values.out), values.out);
+    try {
+      await infra.prepareImages((m) => console.log(m));
+      infra.writeCompose();
+      await infra.up();
+      const firstUp = { ...infra.timings };
+      console.log("isolation:", JSON.stringify(await infra.verifyIsolation()));
+      console.log("pleiad url:", infra.pleiadUrl().replace(/token=.*/, "token=***"));
+      await infra.reset();
+      console.log("isolation(after reset):", JSON.stringify(await infra.verifyIsolation()));
+      const out = { first_up: firstUp, after_reset: infra.timings };
+      console.log(JSON.stringify(out, null, 2));
+      fs.writeFileSync(path.join(values.out, "infra_timings.json"), JSON.stringify(out, null, 2));
+    } finally {
+      await infra.down(true);
+    }
+    return 0;
+  }
+
+  if (cmd === "run") {
+    if ((!values.scenario && !fromCp) || !values.out) return (console.error("--scenario と --out が要る（--from のときは --scenario を省くと分岐元の Scenario）\n" + USAGE), 2);
+    // --from で --scenario を省くと、分岐元の Run と同じ Scenario（保存済みの検証済みの定義）で続ける
+    const scenario = values.scenario ? loadScenario(values.scenario, world) : (JSON.parse(fromCp!.scenarioJson) as Scenario);
+    let checkpoints: CheckpointSpec[] | undefined;
+    try {
+      checkpoints = values["checkpoint-at"]?.length || values["checkpoint-on"]?.length ? parseCheckpointSpecs(values["checkpoint-at"], values["checkpoint-on"]) : undefined;
+    } catch (e) {
+      return (console.error((e as Error).message), 2);
+    }
+    const common = {
+      world,
+      baseDir,
+      scenario,
+      checkpoints,
+      checkpointStop: values["checkpoint-stop"],
+      from: values.from,
+      llm: values.llm as "claude" | "scripted",
+      model: values.model,
+      profile: values.profile as "inherit" | "isolated" | undefined,
+      maxLlmCalls: values["max-llm-calls"] ? Number(values["max-llm-calls"]) : undefined,
+      maxWallMinutes: values["max-wall-minutes"] ? Number(values["max-wall-minutes"]) : undefined,
+      maxCostUsd: values["max-cost-usd"] ? Number(values["max-cost-usd"]) : undefined,
+    };
+    if (values.runs) {
+      const { runTrials } = await import("./trials.ts");
+      const s = await runTrials({ ...common, outDir: values.out, runs: Number(values.runs), concurrency: values.concurrency ? Number(values.concurrency) : undefined });
+      console.log(JSON.stringify({ run_id: s.run_id, runs: s.runs, concurrency: s.concurrency, wall_ms: s.wall_ms, trials: s.trials.map((t) => ({ trial: t.trial, stop_reason: t.stop_reason, steps: t.steps, cost_usd: t.cost_usd })), totals: s.totals }, null, 2));
+      return s.trials.every((t) => t.status === "ok") ? 0 : 1;
+    }
+    const { runSimulation } = await import("./run.ts");
+    const summary = await runSimulation({ ...common, outDir: values.out, keep: values.keep });
+    console.log(JSON.stringify(summary, null, 2));
+    return 0;
+  }
+
+  console.error(`不明なコマンド: ${cmd}\n` + USAGE);
+  return 2;
+}
+
+main().then(
+  (code) => process.exit(code),
+  (e) => {
+    console.error(e instanceof ValidationError ? e.message : e);
+    process.exit(1);
+  },
+);

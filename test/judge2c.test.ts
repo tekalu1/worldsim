@@ -1,0 +1,388 @@
+// Phase 2c の Judge: 窓の取り出し・重さの数字・cause の自己矛盾の検査・同じまとまりの cause をそろえる。
+// LLM は使わない（決まった答えを返す偽物）。
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import {
+  alignClusterCauses,
+  buildRows,
+  checkAppUxVisually,
+  checkCauses,
+  clusterFindings,
+  decideSeverity,
+  describeTarget,
+  judgeTrial,
+  measureDetour,
+  planWindows,
+  type Cluster,
+  type Finding,
+  type TrialJudgement,
+} from "../src/judge.ts";
+import type { LlmProvider, LlmRequest } from "../src/llm/types.ts";
+import type { ActorStepRecord, FactBase } from "../src/logs.ts";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-j2c-"));
+
+/** actorId（judge / judge-cause-check / judge-cluster）ごとに決まった答えを順に返す偽の LLM。答えが尽きたら最後を繰り返す。依頼も残す。 */
+class ScriptedProvider implements LlmProvider {
+  name = "scripted";
+  calls: LlmRequest[] = [];
+  private used = new Map<string, number>();
+  constructor(private answers: Record<string, unknown[]>) {}
+  async complete(req: LlmRequest) {
+    this.calls.push(req);
+    const list = this.answers[req.actorId] ?? [];
+    const n = this.used.get(req.actorId) ?? 0;
+    this.used.set(req.actorId, n + 1);
+    const a = list[Math.min(n, list.length - 1)];
+    const text = typeof a === "string" ? a : JSON.stringify(a ?? {});
+    return { text, usage: { inputTokens: 10, outputTokens: 5, cacheCreationTokens: 0, cacheReadTokens: 0 }, costUsd: 0.01, wallMs: 5 };
+  }
+}
+const MIN = 60_000;
+const clock = (t: number) => `09:${String(Math.floor(t / MIN)).padStart(2, "0")}:00`;
+
+const st = (n: number, actor: string, type: string, extra: Record<string, unknown> = {}, over: Partial<ActorStepRecord> = {}): ActorStepRecord =>
+  ({ step: n, t: n * MIN, w: "", tc: clock(n * MIN), actor, observation_excerpt: "", thought: "次へ進む", action: { type, ...extra }, result: "ok", llm: {}, ...over }) as unknown as ActorStepRecord;
+const fact = (id: string, t: number, type: string, extra: Record<string, unknown> = {}): FactBase => ({ id, t, w: "", tc: clock(t), type, ...extra }) as unknown as FactBase;
+
+const usage = () => ({ calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 });
+const baseFinding = (over: Partial<Finding> = {}): Finding =>
+  ({ title: "t", signature: "s", cause: "app_ux", severity: "low", effect: "detour", actor: "tanaka", steps: [], evidence: { facts: ["f0002"], screenshots: [] }, observed: "", actor_view: "", impact: "", ...over }) as Finding;
+
+// ---------- 窓 ----------
+
+/** 40 手の記録。手 20 で操作が失敗し、そこに事実のエラーがある。メールの届いた・送ったは里程標。 */
+function longRecord() {
+  const steps: ActorStepRecord[] = [];
+  for (let n = 1; n <= 40; n++) steps.push(st(n, n % 2 ? "tanaka" : "sato", "click", { ref: `e${n}` }));
+  const facts: FactBase[] = [
+    fact("f0001", 0, "run_started"),
+    fact("f0002", 20 * MIN, "http_error", { status: 500 }),
+    fact("f0003", 20 * MIN, "action_result", { actor: "tanaka", step: 20, ok: false, error_code: "TIMEOUT" }),
+    fact("f0004", 5 * MIN, "mail_received", { subject: "依頼" }),
+    fact("f0005", 35 * MIN, "mail_sent", { subject: "報告" }),
+  ];
+  // 手 20 は sato の手（偶数）。失敗の事実の actor を合わせる
+  facts[2] = fact("f0003", 20 * MIN, "action_result", { actor: "sato", step: 20, ok: false, error_code: "TIMEOUT" });
+  return { steps, facts };
+}
+
+test("buildRows: 摩擦の候補の理由を付ける（事実の型・失敗した操作・agent_blocked・考えの言葉・繰り返し読み・長い待ち）", () => {
+  const steps = [
+    st(1, "tanaka", "read_mail", { id: "m1" }),
+    st(2, "tanaka", "read_mail", { id: "m1" }),
+    st(3, "tanaka", "read_mail", { id: "m1" }),
+    st(4, "tanaka", "click", {}, { thought: "どうすればいいか分からない" }),
+    st(5, "tanaka", "click", {}, { blocked: "存在しない ref" }),
+    ...[6, 7, 8, 9, 10, 11].map((n) => st(n, "sato", "wait")),
+  ];
+  const rows = buildRows([fact("f0001", 0, "run_started"), fact("f0002", 4 * MIN, "same_screen_dwell")], steps);
+  const reasons = (n: number) => rows.find((r) => r.step === n)!.reasons;
+  assert.deepEqual(reasons(1), [], "1 回目の読みは候補ではない");
+  assert.deepEqual(reasons(2), [], "2 回目は見直し");
+  assert.deepEqual(reasons(3), ["reread"], "3 回目から繰り返し");
+  assert.ok(reasons(4).includes("thought"));
+  assert.ok(reasons(5).includes("blocked"));
+  assert.ok(reasons(6).includes("wait_chain") && reasons(11).includes("wait_chain"), "6 手続く待ちは最初と最後");
+  assert.deepEqual(reasons(8), []);
+  assert.deepEqual(rows.find((r) => r.id === "f0002")!.reasons, ["fact:same_screen_dwell"]);
+  assert.equal(rows.find((r) => r.id === "f0001"), undefined, "run_started は載せない");
+});
+
+test("planWindows: 候補の前後だけ全文、少し外は 1 行、外は里程標だけ。省略の印が付く", () => {
+  const { steps, facts } = longRecord();
+  const rows = buildRows(facts, steps);
+  const plan = planWindows(rows, { strong: 1, weak: 0, context: 2 });
+  assert.ok(plan.candidates >= 2, "失敗した操作とエラーの事実");
+  assert.ok(plan.text.length < rows.map((r) => r.text).join("\n").length / 2, "全部を渡すより大きく減る");
+  assert.ok(plan.detailed_steps.has(20), "失敗した手は全文");
+  assert.ok(!plan.detailed_steps.has(3) && !plan.shown_steps.has(3), "遠い手は出さない");
+  assert.match(plan.text, /… ここは省略（/);
+  assert.match(plan.text, /事実 f0004 mail_received/, "里程標の事実は窓の外でも 1 行で残る");
+  assert.match(plan.text, /事実 f0005 mail_sent/);
+  // 全文の行は「操作:」「考え（主観）」を持ち、1 行の手は持たない
+  const brief = plan.text.split("\n").find((l) => l.includes("手 #22 ") || l.includes("手 #18 "));
+  assert.ok(brief && !brief.includes("考え（主観）"), "少し外の手は 1 行だけ");
+  assert.match(plan.text, /手 #20 sato（事実 f0003 失敗 TIMEOUT）\n {2}操作:/);
+});
+
+test("planWindows: 候補が無ければ、里程標と省略の印だけ（全部は渡さない）", () => {
+  const steps = [1, 2, 3, 4, 5].map((n) => st(n, "tanaka", "click"));
+  const plan = planWindows(buildRows([fact("f0009", 3 * MIN, "mail_sent")], steps));
+  assert.equal(plan.candidates, 0);
+  assert.equal(plan.rows_shown, 0);
+  assert.match(plan.text, /事実 f0009 mail_sent/);
+  assert.match(plan.text, /省略/);
+});
+
+// ---------- 重さ ----------
+
+test("measureDetour: 挙げた手を打ってから同じ人の次の手までの時間を足す。次の手が無い手は 0", () => {
+  const steps = [st(1, "a", "click"), st(2, "b", "click"), st(3, "a", "click", {}, { t: 4 * MIN }), st(4, "a", "click", {}, { t: 10 * MIN })];
+  // a: 手 1（t=1 分）→ 次は手 3（4 分）= 3 分、手 3 → 手 4（10 分）= 6 分、手 4 は次が無い
+  assert.deepEqual(measureDetour([1, 3, 4], steps), { steps: 3, minutes: 9 });
+  assert.deepEqual(measureDetour([1, 1, 99], steps), { steps: 1, minutes: 3 }, "重複と無い手は数えない");
+});
+
+/** tanaka の手が 1 分おきに 30 手ある記録（手 n は n 分）。 */
+const thirty = () => Array.from({ length: 30 }, (_, i) => st(i + 1, "tanaka", "click"));
+
+test("decideSeverity: 3 分 40 秒・16 手の遠回りは、目的に届いたなら medium（high にしない）", () => {
+  const steps = Array.from({ length: 30 }, (_, i) => st(i + 1, "tanaka", "click", {}, { t: i * 14_000 }));
+  const s = decideSeverity({ effect: "detour", steps: Array.from({ length: 16 }, (_, i) => i + 1), actor: "tanaka" }, steps);
+  assert.equal(s.severity, "medium");
+  assert.equal(s.detour.steps, 16);
+  assert.ok(s.detour.minutes < 10);
+  assert.match(s.basis, /16 手/);
+});
+
+test("decideSeverity: 遠回りが 10 分以上なら high。3 手未満なら low", () => {
+  const steps = thirty();
+  assert.equal(decideSeverity({ effect: "detour", steps: [1, 12], actor: "tanaka" }, steps).severity, "low", "2 手・2 分");
+  assert.equal(decideSeverity({ effect: "detour", steps: [1, 2], actor: "tanaka" }, steps).severity, "low");
+  assert.equal(decideSeverity({ effect: "minor", steps: [1, 2, 3], actor: "tanaka" }, steps).severity, "medium", "effect が minor でも数字が 3 手以上なら medium");
+  const slow = [st(1, "a", "wait"), st(2, "a", "wait", {}, { t: 12 * MIN }), st(3, "a", "click", {}, { t: 13 * MIN })];
+  assert.equal(decideSeverity({ effect: "detour", steps: [1], actor: "a" }, slow).severity, "high", "1 手でも 11 分待ったなら high");
+});
+
+test("decideSeverity: goal_not_reached は、その後ほとんど動いていないときだけ high。まだ動いているなら数字で決める", () => {
+  const steps = thirty();
+  // 手 28 が最後の摩擦。その後 2 手だけ → high
+  assert.equal(decideSeverity({ effect: "goal_not_reached", steps: [27, 28], actor: "tanaka" }, steps).severity, "high");
+  // 手 3〜5 が摩擦で、その後 25 手も動いている → 3 手の遠回りで medium
+  const s = decideSeverity({ effect: "goal_not_reached", steps: [3, 4, 5], actor: "tanaka" }, steps);
+  assert.equal(s.severity, "medium");
+  assert.match(s.basis, /25 手動いている/);
+  // 手が挙がっていないものは確かめられない（high にしない）
+  const none = decideSeverity({ effect: "goal_not_reached", steps: [], actor: "tanaka" }, steps);
+  assert.equal(none.severity, "medium");
+  assert.match(none.basis, /確かめられない/);
+});
+
+test("decideSeverity: needed_help は、聞く・頼む操作（say / send_mail）があるときだけ high", () => {
+  const withSay = thirty();
+  withSay[9] = st(10, "tanaka", "say", { to: "sato", text: "教えて" });
+  assert.equal(decideSeverity({ effect: "needed_help", steps: [8, 9], actor: "tanaka" }, withSay).severity, "high", "挙げた手のあと 3 手以内の say も数える");
+  assert.equal(decideSeverity({ effect: "needed_help", steps: [3, 4], actor: "tanaka" }, thirty()).severity, "low", "頼む操作が無ければ、2 手の遠回りとして low");
+});
+
+// ---------- cause の検査 ----------
+
+test("checkCauses: 本文から引用できる食い違いだけ cause を直す。引用が本文に無い・同じ cause・読めない答えは直さない", async () => {
+  const findings = [
+    baseFinding({ title: "依頼メールを見落とした", cause: "app_ux", observed: "メールの作りに問題は無く、読み落としが主因だった。", impact: "部長へ聞き直した" }),
+    baseFinding({ title: "ボタンが無い", cause: "app_ux", observed: "送信ボタンが画面の外にあった。" }),
+    baseFinding({ title: "引用が嘘", cause: "app_ux", observed: "画面の言葉が分かりにくい。" }),
+    baseFinding({ title: "同じ cause", cause: "agent_blocked", observed: "読み落とした。" }),
+  ];
+  const llm = new ScriptedProvider({
+    "judge-cause-check": [
+      {
+        checks: [
+          { i: 0, contradiction: true, quote: "メールの作りに問題は無く、読み落としが主因", suggested_cause: "agent_blocked", reason: "本文が人の側の読み落としと書いている" },
+          { i: 1, contradiction: false },
+          { i: 2, contradiction: true, quote: "ソフトの作りは完璧だった", suggested_cause: "agent_blocked", reason: "本文に無い" },
+          { i: 3, contradiction: true, quote: "読み落とした", suggested_cause: "agent_blocked" },
+        ],
+      },
+    ],
+  });
+  const u = usage();
+  const n = await checkCauses(findings, "- 対象のソフト: Pleiad", llm, u);
+  assert.equal(n, 1);
+  assert.equal(findings[0].cause, "agent_blocked");
+  assert.deepEqual(findings[0].cause_check, { result: "changed", from: "app_ux", to: "agent_blocked", quote: "メールの作りに問題は無く、読み落としが主因", reason: "本文が人の側の読み落としと書いている" });
+  assert.equal(findings[1].cause, "app_ux");
+  assert.equal(findings[2].cause, "app_ux", "本文に無い引用では直さない");
+  assert.equal(findings[2].cause_check?.result, "kept");
+  assert.equal(findings[3].cause_check?.result, "kept", "今と同じ cause への変更は直しにならない");
+  assert.equal(u.calls, 1);
+  assert.match(llm.calls[0].prompt, /対象のソフト: Pleiad/);
+  assert.match(llm.calls[0].prompt, /\[0\] cause=app_ux/);
+
+  const broken = [baseFinding({ observed: "x" })];
+  await checkCauses(broken, "", new ScriptedProvider({ "judge-cause-check": ["JSON ではない"] }), usage());
+  assert.equal(broken[0].cause, "app_ux");
+  assert.equal(broken[0].cause_check?.result, "kept");
+});
+
+test("checkAppUxVisually: app_ux の候補だけ画面の写真を渡し、設計どおりなら agent_blocked に変える", async () => {
+  const d = tmp();
+  fs.mkdirSync(path.join(d, "screenshots"));
+  fs.writeFileSync(path.join(d, "screenshots", "020-tanaka.jpg"), "x");
+  const steps = [st(20, "tanaka", "fill", {}, { screenshot: "screenshots/020-tanaka.jpg" })];
+  const f = baseFinding({ title: "ようこそダイアログが入力欄を覆う", steps: [20], evidence: { facts: ["f0002"], screenshots: ["screenshots/020-tanaka.jpg"] } });
+  const llm = new ScriptedProvider({ "judge-visual": [{ decision: "designed_behavior", reason: "中央のようこそモーダルで進め方が分かる", screen: "会話", element: "onboarding" }] });
+  const u = usage();
+  const r = await checkAppUxVisually(f, d, steps, "- 対象のソフト: Pleiad", llm, u);
+  assert.equal(r.changed, true);
+  assert.equal(f.cause, "agent_blocked");
+  assert.equal(f.visual_check?.input, "image");
+  assert.equal(f.visual_check?.result, "designed_behavior");
+  assert.match(f.observed, /WorldSim の見え方の差/);
+  assert.equal(llm.calls.length, 1);
+  assert.equal(llm.calls[0].images?.length, 1);
+  assert.equal(llm.calls[0].images?.[0].mediaType, "image/jpeg");
+  assert.equal(u.calls, 1);
+
+  const g = baseFinding({ evidence: { facts: ["f0002"], screenshots: [] } });
+  const r2 = await checkAppUxVisually(g, d, [], "", llm, usage());
+  assert.equal(r2.called, false);
+  assert.equal(g.visual_check?.result, "unavailable");
+});
+
+test("checkAppUxVisually: 写真ごとに、その手と同じ人の直前の操作を文脈として渡す（どの操作で開いた画面かを画像だけにしない）", async () => {
+  const d = tmp();
+  fs.mkdirSync(path.join(d, "screenshots"));
+  for (const n of ["018", "019", "020"]) fs.writeFileSync(path.join(d, "screenshots", `${n}-endo.jpg`), "x");
+  const steps = [
+    st(18, "endo", "click", {}, { screenshot: "screenshots/018-endo.jpg", result: "「申請一覧」を押しました。" }),
+    st(19, "endo", "click", {}, { screenshot: "screenshots/019-endo.jpg", result: "「内容を確認・修正」を押しました。" }),
+    st(20, "endo", "look", {}, { screenshot: "screenshots/020-endo.jpg", result: "画面を見ました。" }),
+    st(21, "mori", "wait", {}, { result: "待ちました。" }),
+  ];
+  const f = baseFinding({ actor: "endo", steps: [19, 20], evidence: { facts: [], screenshots: ["screenshots/020-endo.jpg"] } });
+  const llm = new ScriptedProvider({ "judge-visual": [{ decision: "human_reproducible", reason: "r" }] });
+  await checkAppUxVisually(f, d, steps, "", llm, usage());
+  const p = llm.calls[0].prompt;
+  assert.match(p, /screenshots\/020-endo\.jpg: 手 #20（endo）の後の画面。直近の操作: #18 「申請一覧」を押しました。 → #19 「内容を確認・修正」を押しました。 → #20 画面を見ました。/);
+  assert.doesNotMatch(p, /待ちました/, "別の人の手は混ぜない");
+  assert.match(llm.calls[0].system, /写真ごとの文脈/);
+});
+
+test("judgeTrial: cause の自己矛盾の検査を先に行い、画面確認を最後にする（画面確認の判定を検査が app_ux に戻さない）", async () => {
+  const d = trialOnDisk();
+  fs.mkdirSync(path.join(d, "screenshots"));
+  fs.writeFileSync(path.join(d, "screenshots", "020-sato.jpg"), "x");
+  const steps = readStepsOf(d).map((s) => (s.step === 20 ? { ...s, screenshot: "screenshots/020-sato.jpg" } : s));
+  fs.writeFileSync(path.join(d, "actors.jsonl"), steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+  const order: string[] = [];
+  const llm = new ScriptedProvider({
+    judge: [{ findings: [judged({ cause: "app_ux", observed: "入力欄が空に見える。人にも起きる。", evidence: { facts: ["f0002", "f0003"], screenshots: ["screenshots/020-sato.jpg"] } })] }],
+    // 検査は、画面確認が書き足す注記をまだ知らない（先に走るので、書き足された後の本文は引用できない）
+    "judge-cause-check": [{ checks: [{ i: 0, contradiction: false }] }],
+    "judge-visual": [{ decision: "worldsim_artifact", reason: "写真では値が見える", screen: "s", element: "e" }],
+  });
+  const orig = llm.complete.bind(llm);
+  llm.complete = async (req: LlmRequest) => {
+    order.push(req.actorId);
+    return orig(req);
+  };
+  const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: tmp() });
+  assert.deepEqual(order.filter((x) => x !== "judge"), ["judge-cause-check", "judge-visual"]);
+  assert.equal(j.findings[0].visual_check?.result, "worldsim_artifact");
+  assert.equal(j.findings[0].cause, "agent_blocked", "最後の判定は画面確認");
+});
+
+// ---------- 1 試行の判定 ----------
+
+function readStepsOf(d: string): ActorStepRecord[] {
+  return fs.readFileSync(path.join(d, "actors.jsonl"), "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+}
+
+function trialOnDisk(): string {
+  const d = tmp();
+  const { steps, facts } = longRecord();
+  fs.writeFileSync(path.join(d, "facts.jsonl"), facts.map((f) => JSON.stringify(f)).join("\n") + "\n");
+  fs.writeFileSync(path.join(d, "actors.jsonl"), steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+  fs.writeFileSync(path.join(d, "run_meta.json"), JSON.stringify({ trial: 1, stop_reason: "stop_condition" }));
+  fs.writeFileSync(
+    path.join(d, "resolved_world.json"),
+    JSON.stringify({ world: { actors: [{ id: "tanaka", name: "田中", role: "企画", goal: "g" }], infrastructure: { services: { pleiad: { kind: "pleiad", repo: "/x" }, mail: { kind: "mailpit" }, shared: { kind: "shared_folder" } } } } }),
+  );
+  return d;
+}
+
+const judged = (over: Record<string, unknown> = {}) => ({
+  title: "操作が失敗した",
+  signature: "送信→タイムアウト",
+  cause: "app_ux",
+  severity: "high",
+  effect: "detour",
+  actor: "sato",
+  steps: [20, 21],
+  evidence: { facts: ["f0002", "f0003"], screenshots: [] },
+  observed: "メールの作りに問題は無く、読み落としが主因。",
+  actor_view: "分からない",
+  impact: "少し遠回り",
+  ...over,
+});
+
+test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）、cause は検査で直し、窓の渡し方と大きさを記録する", async () => {
+  const d = trialOnDisk();
+  const llm = new ScriptedProvider({
+    judge: [{ findings: [judged()] }],
+    "judge-cause-check": [{ checks: [{ i: 0, contradiction: true, quote: "メールの作りに問題は無く", suggested_cause: "agent_blocked", reason: "本文が人の側と書いている" }] }],
+  });
+  const out = tmp();
+  const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: out, visualCheck: false });
+  assert.equal(j.findings.length, 1);
+  const f = j.findings[0];
+  assert.equal(f.severity, "low", "2 手・数分の遠回りは low");
+  assert.equal(f.severity_by_judge, "high", "Judge が書いた重さは残す");
+  // 手 20（sato）→ 22 が 2 分、手 21（tanaka）→ 23 が 2 分
+  assert.deepEqual(f.detour, { steps: 2, minutes: 4 });
+  assert.equal(f.cause, "agent_blocked");
+  assert.equal(f.cause_check?.result, "changed");
+  assert.deepEqual(j.fixes, { severity_changed: 1, cause_changed: 1 });
+  assert.equal(j.input?.mode, "window");
+  assert.ok(j.input!.chars > 0 && j.input!.candidates! >= 2);
+  assert.equal(j.llm.calls, 2, "判定 1 回 + cause の検査 1 回");
+  // 渡した記録: 対象のソフト・窓の説明・省略の印
+  const p = llm.calls[0].prompt;
+  assert.match(p, /対象のソフト（摩擦の原因が「ソフトの作り」になりうるのは、これだけ）: pleiad/);
+  assert.match(p, /職場の人が使う道具（対象ではない/);
+  assert.match(p, /記録は、摩擦の候補/);
+  assert.match(p, /… ここは省略/);
+  assert.match(llm.calls[0].system, /effect は、その摩擦が仕事に与えたこと/);
+  // 出力先を指定したときは、試行のフォルダーの judge.json を触らない
+  assert.ok(!fs.existsSync(path.join(d, "judge.json")));
+  assert.ok(fs.existsSync(path.join(out, path.basename(d), "judge.json")));
+});
+
+test("judgeTrial: mode=full は全部の行を渡す。窓より長い", async () => {
+  const d = trialOnDisk();
+  const mk = () => new ScriptedProvider({ judge: [{ findings: [] }] });
+  const a = mk();
+  const b = mk();
+  const full = await judgeTrial(d, a, "m", { mode: "full", outDir: tmp() });
+  const win = await judgeTrial(d, b, "m", { mode: "window", outDir: tmp() });
+  assert.equal(full.input?.mode, "full");
+  assert.ok(full.input!.chars > win.input!.chars);
+  assert.doesNotMatch(a.calls[0].prompt, /… ここは省略/);
+  assert.equal(a.calls.length, 1, "判定が無ければ cause の検査は呼ばない");
+});
+
+test("describeTarget: kind=pleiad だけが対象。メール・共有フォルダーは道具", () => {
+  const t = describeTarget({ infrastructure: { services: { pleiad: { kind: "pleiad", repo: "/x" }, mail: { kind: "mailpit" }, shared: { kind: "shared_folder" } } } });
+  assert.match(t, /対象のソフト.*: pleiad/);
+  assert.match(t, /メール・共有フォルダー・声での連絡/);
+});
+
+// ---------- 同じまとまりの cause をそろえる ----------
+
+test("alignClusterCauses: 同じまとまりで cause が割れたら多数にそろえる（同数なら変えない）", async () => {
+  const mkTrial = (trial: number, cause: Finding["cause"]): TrialJudgement => ({
+    trial,
+    dir: "",
+    model: "m",
+    rejected: [],
+    llm: usage(),
+    findings: [baseFinding({ cause, signature: "同じメールを何度も読み直した", title: "同じメールを何度も読み直した" })],
+  });
+  const trials = [mkTrial(1, "agent_blocked"), mkTrial(2, "app_ux"), mkTrial(3, "agent_blocked")];
+  const clusters: Cluster[] = await clusterFindings(trials, 3, null);
+  assert.equal(clusters.length, 1);
+  const n = alignClusterCauses(trials, clusters);
+  assert.equal(n, 1);
+  assert.equal(trials[1].findings[0].cause, "agent_blocked");
+  assert.equal(trials[1].findings[0].cause_check?.result, "changed");
+  assert.equal(clusters[0].cause, "agent_blocked");
+
+  const tie = [mkTrial(1, "agent_blocked"), mkTrial(2, "app_ux")];
+  const tc = await clusterFindings(tie, 2, null);
+  assert.equal(alignClusterCauses(tie, tc), 0, "同数は決められないので変えない");
+});

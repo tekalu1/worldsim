@@ -1,0 +1,157 @@
+// Run × N: 同じ World・Scenario の試行を N 回（試行ごとに初期状態から）。試行は別々の Compose project で並べて走らせる。
+// 書くもの: runs/<id>/trial-01..N/（各試行の記録）と runs/<id>/summary.json。
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { gitResolveRef, Infra } from "./infra/infra.ts";
+import { docker } from "./infra/docker.ts";
+import { projectName } from "./infra/compose.ts";
+import { loadCheckpoint } from "./checkpoint.ts";
+import { resolveWorld, type ResolvedWorld } from "./load.ts";
+import { runSimulation, type RunOptions, type TrialSummary } from "./run.ts";
+
+export interface TrialsOptions extends Omit<RunOptions, "outDir" | "runId" | "trial" | "imagesReady"> {
+  outDir: string;
+  runs: number;
+  /** 同時に走らせる試行の数（省略は空きメモリから決める）。 */
+  concurrency?: number;
+}
+
+export interface RunsSummary {
+  run_id: string;
+  world: string;
+  scenario: string;
+  runs: number;
+  concurrency: number;
+  concurrency_reason: string;
+  wall_ms: number;
+  /** 並べずに 1 本ずつ走らせたときの見込み（各試行の実時間の和）。 */
+  serial_wall_ms_estimate: number;
+  memory: { host_total_mb: number; host_free_min_mb: number; host_free_start_mb: number; containers_peak_mb: number | null; samples: number };
+  trials: (TrialSummary & { status: "ok" | "error"; error?: string; completed: boolean; completion_min: number | null })[];
+  totals: { llm_calls: number; cost_usd: number; ai_stand_in_cost_usd: number; ai_stand_in_calls: number; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number };
+}
+
+/**
+ * 1 試行あたりのメモリの見込み（MB）。実測（runs/pilot-b、2 本並列）: コンテナの合計の山 1214 MB（1 本 ~600）、
+ * claude.exe は 1 本 240〜295 MB で同時に 2 本まで（Actor は順に走る + AI の代役）。~1.2 GB に余裕を見て 1500。
+ */
+export const TRIAL_MEMORY_MB = 1500;
+
+export function autoConcurrency(runs: number, freeMb = os.freemem() / 2 ** 20, perTrialMb = TRIAL_MEMORY_MB): { n: number; reason: string } {
+  const reserve = 6000; // ほかのアプリと Docker の VM の余白
+  const byMem = Math.max(1, Math.floor((freeMb - reserve) / perTrialMb));
+  const n = Math.max(1, Math.min(runs, byMem, 6));
+  return { n, reason: `空きメモリ ${Math.round(freeMb)} MB − 余白 ${reserve} MB を 1 試行 ${perTrialMb} MB で割った ${byMem}、上限 6、試行数 ${runs} の最小` };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
+  const outDir = path.resolve(o.outDir);
+  fs.mkdirSync(outDir, { recursive: true });
+  const id = path.basename(outDir);
+  const say = o.log ?? ((m: string) => console.error(m));
+  const t0 = Date.now();
+  const freeStart = os.freemem() / 2 ** 20;
+  const conc = o.concurrency ? { n: Math.max(1, Math.min(o.runs, o.concurrency)), reason: "指定" } : autoConcurrency(o.runs, freeStart);
+  say(`[runs ${id}] ${o.runs} 試行を ${conc.n} 本ずつ（${conc.reason}）`);
+
+  // イメージは 1 回だけ用意する（並べた試行でビルドを重ねない）
+  // 分岐（--from）は Checkpoint の中の World の解決結果をそのまま使う（runSimulation と同じ）
+  const rw = o.from ? (JSON.parse(loadCheckpoint(o.from).resolvedWorldJson) as ResolvedWorld) : resolveWorld(o.world, o.baseDir, gitResolveRef);
+  await new Infra(rw, `${id}-prep`, path.join(outDir, ".prep")).prepareImages((m) => say(`[infra] ${m}`));
+
+  // メモリの見張り（ホストの空き・この Run のコンテナの和）
+  const mem = { min: freeStart, peak: null as number | null, samples: 0 };
+  let watching = true;
+  const watcher = (async () => {
+    while (watching) {
+      mem.min = Math.min(mem.min, os.freemem() / 2 ** 20);
+      const r = await docker(["stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"], { timeoutMs: 30_000 }).catch(() => null);
+      if (r && r.code === 0) {
+        let sum = 0;
+        for (const line of r.stdout.split("\n")) {
+          const [name, usage] = line.split("\t");
+          if (!name?.startsWith(`${projectName(id)}-t`)) continue;
+          const m = /([\d.]+)\s*([KMG]i?B)/.exec(usage ?? "");
+          if (!m) continue;
+          const v = Number(m[1]);
+          sum += m[2].startsWith("G") ? v * 1024 : m[2].startsWith("K") ? v / 1024 : v;
+        }
+        mem.peak = Math.max(mem.peak ?? 0, sum);
+        mem.samples++;
+      }
+      await sleep(5000);
+    }
+  })();
+
+  const results: RunsSummary["trials"] = [];
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const k = ++next;
+      if (k > o.runs) return;
+      const name = `trial-${String(k).padStart(2, "0")}`;
+      const tdir = path.join(outDir, name);
+      const runId = `${id}-t${String(k).padStart(2, "0")}`;
+      say(`[runs ${id}] ${name} 開始`);
+      try {
+        const s = await runSimulation({ ...o, outDir: tdir, runId, trial: k, imagesReady: true, log: (m) => say(`[${name}] ${m}`) });
+        const m = JSON.parse(fs.readFileSync(path.join(tdir, "metrics.json"), "utf8"));
+        results.push({ ...s, status: "ok", completed: m.outcome.completed, completion_min: m.outcome.completion_min });
+        say(`[runs ${id}] ${name} 終わり: ${s.stop_reason} 手数 ${s.steps} $${s.cost_usd}`);
+      } catch (e) {
+        const msg = String((e as Error).message ?? e).slice(0, 800);
+        results.push({ run_id: runId, trial: k, stop_reason: "error", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, agent_blocked_rate: null, status: "error", error: msg, completed: false, completion_min: null });
+        say(`[runs ${id}] ${name} 失敗: ${msg}`);
+      }
+    }
+  };
+  // 立ち上げが重ならないよう、少しずつずらして始める
+  const workers: Promise<void>[] = [];
+  for (let i = 0; i < conc.n; i++) {
+    workers.push(worker());
+    await sleep(4000);
+  }
+  await Promise.all(workers);
+  watching = false;
+  await watcher;
+  results.sort((a, b) => (a.trial ?? 0) - (b.trial ?? 0));
+
+  const totals = { llm_calls: 0, cost_usd: 0, ai_stand_in_cost_usd: 0, ai_stand_in_calls: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
+  for (const t of results) {
+    const p = path.join(t.out_dir, "metrics.json");
+    if (!fs.existsSync(p)) continue;
+    const m = JSON.parse(fs.readFileSync(p, "utf8"));
+    totals.llm_calls += m.llm.calls;
+    totals.input_tokens += m.llm.input_tokens;
+    totals.output_tokens += m.llm.output_tokens;
+    totals.cache_creation_tokens += m.llm.cache_creation_tokens;
+    totals.cache_read_tokens += m.llm.cache_read_tokens;
+    totals.cost_usd += m.llm.cost_usd;
+    const ai = m.ai_stand_in;
+    if (ai) {
+      totals.ai_stand_in_cost_usd += Number(ai.cost_usd ?? 0);
+      totals.ai_stand_in_calls += Number(ai.calls ?? 0);
+    }
+  }
+  totals.cost_usd = Math.round(totals.cost_usd * 1e5) / 1e5;
+  totals.ai_stand_in_cost_usd = Math.round(totals.ai_stand_in_cost_usd * 1e5) / 1e5;
+  const summary: RunsSummary = {
+    run_id: id,
+    world: rw.world.name,
+    scenario: o.scenario.name,
+    runs: o.runs,
+    concurrency: conc.n,
+    concurrency_reason: conc.reason,
+    wall_ms: Date.now() - t0,
+    serial_wall_ms_estimate: results.reduce((x, t) => x + t.wall_ms, 0),
+    memory: { host_total_mb: Math.round(os.totalmem() / 2 ** 20), host_free_start_mb: Math.round(freeStart), host_free_min_mb: Math.round(mem.min), containers_peak_mb: mem.peak === null ? null : Math.round(mem.peak), samples: mem.samples },
+    trials: results,
+    totals,
+  };
+  fs.writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+  fs.rmSync(path.join(outDir, ".prep"), { recursive: true, force: true });
+  return summary;
+}

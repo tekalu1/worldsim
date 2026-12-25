@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>WorldSim Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
+    <symbol id="i-world" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></symbol>
+    <symbol id="i-scenario" viewBox="0 0 24 24"><path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></symbol>
+    <symbol id="i-runs" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5.5v13l10.5-6.5z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13"/><path d="M15.5 5.5v13"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 6.5l-8 5.5 8 5.5z"/><path d="M6.5 6v12"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 6.5l8 5.5-8 5.5z"/><path d="M17.5 6v12"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V4"/><path d="M8 8l4-4 4 4"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11"/><path d="M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-inspector" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 14h18"/></symbol>
+    <symbol id="i-jump" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.8"/><path d="M7.5 7.25h.01M7.5 16.75h.01M11 7.25h5.5M11 16.75h5.5"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.5c.8-4 3.8-6.3 7.5-6.3s6.7 2.3 7.5 6.3"/></symbol>
+    <symbol id="i-err" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3.8l9 15.7H3z"/><path d="M12 9.5v4.5"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.3l2.8 2.8L16.2 9.5"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M6.5 13.5L12 19l5.5-5.5"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M6.5 10.5L12 5l5.5 5.5"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-6.5 6.5"/><path d="M10 20H4v-6"/><path d="M4 20l6.5-6.5"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M7 3.5h7l4.5 4.5v12.5H7z"/><path d="M14 3.5V8h4.5"/><path d="M10 12.5h5.5M10 16h5.5"/></symbol>
+    <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M20 20l-4.9-4.9"/><path d="M10.5 7.5v6M7.5 10.5h6"/></symbol>
+    <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M20 20l-4.9-4.9"/><path d="M7.5 10.5h6"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3.5 12h17"/><path d="M7 8.5L3.5 12 7 15.5"/><path d="M17 8.5l3.5 3.5-3.5 3.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h7l4.5 4.5v12.5H7z"/><path d="M14 3.5V8h4.5"/></symbol>
+    <symbol id="i-click" viewBox="0 0 24 24"><path d="M8 4l10 8-4.5 1 2.5 5-2.2 1-2.5-5L8 17z"/></symbol>
+    <symbol id="i-type" viewBox="0 0 24 24"><path d="M5 7V5h14v2"/><path d="M12 5v14"/><path d="M9.5 19h5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+    <symbol id="i-wait" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-say" viewBox="0 0 24 24"><path d="M4.5 5.5h15a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H11l-4.5 3.5v-3.5h-2A1.5 1.5 0 0 1 3 15V7a1.5 1.5 0 0 1 1.5-1.5z"/></symbol>
+    <symbol id="i-event" viewBox="0 0 24 24"><path d="M13 3L5.5 13.5H12L11 21l7.5-10.5H12z"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6.5" cy="5.5" r="2.2"/><circle cx="6.5" cy="18.5" r="2.2"/><circle cx="17.5" cy="8.5" r="2.2"/><path d="M6.5 7.7v8.6"/><path d="M17.5 10.7c0 4.2-4.5 4.6-11 6.2"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4"/><path d="M6 5h11.5l-2.6 4 2.6 4H6"/></symbol>
+    <symbol id="i-window" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 9.5h17"/><path d="M6.8 7.3h.01M9.3 7.3h.01"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4.5h11l3 3V19a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M8 4.5V9h7V4.5"/><path d="M8 20v-5.5h8V20"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><rect x="3" y="6.5" width="18" height="11" rx="2"/><path d="M7 10.5h.01M10 10.5h.01M13 10.5h.01M16 10.5h.01M8 14h8"/></symbol>
+  </defs>
+</svg>
+
+<div class="app" id="app">
+
+  <!-- ===== Top bar ===== -->
+  <header class="top">
+    <div class="top-l">
+      <span class="brand">WorldSim</span>
+      <span class="ctx tnum" id="ctxName"></span>
+    </div>
+    <div class="seg" id="modeSeg" role="tablist">
+      <button type="button" role="tab" data-mode="studio" aria-selected="true">Studio</button>
+      <button type="button" role="tab" data-mode="analyze" aria-selected="false">Analyze</button>
+      <button type="button" role="tab" data-mode="compare" aria-selected="false">Compare</button>
+    </div>
+    <div class="top-r">
+      <button type="button" class="pill mono" id="btnLlm" title="Actor の LLM。scripted は費用ゼロの台本、claude は実際の LLM（費用がかかる）">scripted</button>
+      <button type="button" class="pill tnum" id="btnN" title="試行回数（1 / 2 / 3 / 5）">N=1</button>
+      <button type="button" class="btn-primary" id="btnRun" title="選択中の World × Scenario を N 回実行"><svg class="i"><use href="#i-play"/></svg><span id="runLabel">Run</span></button>
+      <button type="button" class="ib" id="btnExport" title="Export"><svg class="i"><use href="#i-export"/></svg></button>
+      <button type="button" class="ib" id="btnTheme" title="Dark / Light"><svg class="i"><use id="themeUse" href="#i-sun"/></svg></button>
+    </div>
+  </header>
+
+  <!-- ===== Left rail ===== -->
+  <nav class="rail">
+    <button type="button" class="ib" id="btnBrowser" aria-pressed="true" title="ブラウザー"><svg class="i"><use href="#i-sidebar"/></svg></button>
+    <div class="rail-gap"></div>
+    <div id="railFilters" style="display:flex;flex-direction:column;gap:4px">
+      <button type="button" class="ib" data-filter="worlds" aria-pressed="false" title="Worlds"><svg class="i"><use href="#i-world"/></svg></button>
+      <button type="button" class="ib" data-filter="scenarios" aria-pressed="false" title="Scenarios"><svg class="i"><use href="#i-scenario"/></svg></button>
+      <button type="button" class="ib" data-filter="runs" aria-pressed="false" title="Runs"><svg class="i"><use href="#i-runs"/></svg></button>
+    </div>
+  </nav>
+
+  <!-- ===== Left browser ===== -->
+  <aside class="browser" id="browser">
+    <div class="grp" id="grpWorlds">
+      <div class="grp-h"><span>Worlds</span><span class="tnum" id="cntWorlds"></span></div>
+      <div id="listWorlds"></div>
+    </div>
+    <div class="grp" id="grpScenarios">
+      <div class="grp-h"><span>Scenarios</span><span class="tnum" id="cntScenarios"></span></div>
+      <div id="listScenarios"></div>
+    </div>
+    <div class="grp" id="grpRuns">
+      <div class="grp-h"><span>Runs</span><span class="tnum" id="cntRuns"></span></div>
+      <div id="listRuns"></div>
+    </div>
+  </aside>
+
+  <!-- ===== Main surface ===== -->
+  <main class="main">
+
+    <!-- Studio -->
+    <section class="view on" id="viewStudio">
+      <div class="tl-scroll" id="tlScroll">
+        <div class="tl">
+          <div class="tl-heads" id="tlHeads"></div>
+          <div class="tl-body" id="tlBody"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Analyze -->
+    <section class="view" id="viewAnalyze">
+      <div class="cmp-scroll"><div class="cmp" id="anBody"></div></div>
+    </section>
+
+    <!-- Compare -->
+    <section class="view" id="viewCompare">
+      <div class="cmp-scroll">
+        <div class="cmp">
+          <div class="cmp-head">
+            <span class="sel-wrap"><select id="selA" title="Run A"></select><svg class="i"><use href="#i-chev"/></svg></span>
+            <span class="cmp-vs">vs</span>
+            <span class="sel-wrap"><select id="selB" title="Run B"></select><svg class="i"><use href="#i-chev"/></svg></span>
+            <span class="sp"></span>
+            <span class="meta" id="cmpMeta"></span>
+          </div>
+          <div id="cmpBody"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===== Bottom drawer ===== -->
+  <section class="drawer" id="drawer">
+    <div class="dr-head">
+      <span class="dr-title" id="drTitle"></span>
+      <div class="seg" id="drTabs" role="tablist">
+        <button type="button" role="tab" data-tab="screen" aria-selected="true">Screen</button>
+        <button type="button" role="tab" data-tab="detail" aria-selected="false">Detail</button>
+        <button type="button" role="tab" data-tab="log" aria-selected="false" id="drTabLog">JSONL</button>
+      </div>
+      <span class="dr-sp"></span>
+      <button type="button" class="btn" id="btnJump" hidden title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg>Studio で開く</button>
+    </div>
+    <div class="dr-body" id="drBody"></div>
+  </section>
+
+  <!-- ===== Bottom bar ===== -->
+  <footer class="bottom">
+    <div class="bt-l" id="btGroupL">
+      <button type="button" class="ib" id="btnPrev" title="前のイベント (←)"><svg class="i"><use href="#i-prev"/></svg></button>
+      <button type="button" class="ib" id="btnPlay" title="再生 / 停止 (Space)"><svg class="i"><use id="playUse" href="#i-play"/></svg></button>
+      <button type="button" class="ib" id="btnNext" title="次のイベント (→)"><svg class="i"><use href="#i-next"/></svg></button>
+    </div>
+    <div class="bt-c" id="btGroupC">
+      <span class="clock" id="clock">09:00:00</span>
+      <button type="button" class="tbtn tnum" id="btnSpeed" title="再生速度（仮想の 1 分 / 秒）">1x</button>
+      <div class="seg" id="trialSeg" role="tablist" title="試行"></div>
+      <span class="zoom-grp">
+        <button type="button" class="ib" id="btnZoomOut" title="縮小 (Ctrl + ホイール)"><svg class="i"><use href="#i-zoom-out"/></svg></button>
+        <button type="button" class="ib" id="btnZoomFit" title="全体を見る"><svg class="i"><use href="#i-fit"/></svg></button>
+        <button type="button" class="ib" id="btnZoomIn" title="拡大 (Ctrl + ホイール)"><svg class="i"><use href="#i-zoom-in"/></svg></button>
+      </span>
+    </div>
+    <div class="bt-r">
+      <button type="button" class="tbtn" id="btnInspector" aria-pressed="false" title="下の引き出し"><svg class="i"><use href="#i-inspector"/></svg>Inspector</button>
+    </div>
+  </footer>
+</div>
+
+<!-- ===== Export modal ===== -->
+<div class="veil" id="veil">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="exTitle">
+    <div class="mo-head">
+      <span class="mo-title" id="exTitle">Export</span>
+      <div class="seg" id="exTabs" role="tablist">
+        <button type="button" role="tab" data-ex="digest" aria-selected="true">Friction Digest</button>
+        <button type="button" role="tab" data-ex="playwright" aria-selected="false">Playwright (.spec.ts)</button>
+        <button type="button" role="tab" data-ex="diff" aria-selected="false">Compare Diff</button>
+      </div>
+      <span class="dr-sp"></span>
+      <button type="button" class="btn" id="btnCopy"><svg class="i"><use id="copyUse" href="#i-copy"/></svg><span id="copyLabel">Copy</span></button>
+      <button type="button" class="ib" id="btnExClose" title="閉じる (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="mo-body"><div class="pre wrap" id="exBody"></div></div>
+  </div>
+</div>
+
+<!-- ===== Screen lightbox ===== -->
+<div class="veil lb-veil" id="lbVeil">
+  <div class="lb" role="dialog" aria-modal="true" aria-labelledby="lbTitle">
+    <div class="mo-head"><span class="mo-title" id="lbTitle">Screen</span><span class="dr-sp"></span><span class="lb-hint">Esc で閉じる</span><button type="button" class="ib" id="btnLbClose" title="閉じる (Esc)"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="lb-body" id="lbBody"></div>
+  </div>
+</div>
+
+<script src="studio.js"></script>
+</body>
+</html>
