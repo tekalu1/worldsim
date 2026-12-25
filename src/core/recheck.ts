@@ -5,12 +5,22 @@
 // - 「起きた」は、記録にある事実の id を挙げたものだけ採る。
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { retryNote, schemas } from "./judge-json.ts";
 import { extractJson } from "./actions.ts";
-import { buildTimeline, describeTarget } from "./judge.ts";
+import { type Cluster, type Finding, buildTimeline, describeTarget } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import type { WorldParts } from "./parts.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import { readJson, readJsonl, type RecordStore } from "./store.ts";
+
+export function describeIssue(sides: { cluster?: Cluster; findings: Finding[] }[]): string {
+  const lines = sides.flatMap(({ cluster, findings }) =>
+    findings.slice(0, 2).map((f) => `- ${f.signature || cluster?.title || f.title}${f.observed ? `。${f.observed}` : ""}`),
+  );
+  const fallback = sides.flatMap(({ cluster }) => (cluster ? [`- ${cluster.signatures?.join(" / ") || cluster.title}`] : []));
+  // 事実の id は試行ごとに別の意味なので、書かない
+  return [...new Set(lines.length ? lines : fallback)].map((l) => l.replace(/(事実\s*)?\bf\d{3,}\b/g, "（記録の事実）").slice(0, 400)).join("\n");
+}
 
 export interface RecheckIssue {
   /** 呼び出し側の名前（見直し役には渡さない）。 */
@@ -68,7 +78,7 @@ const blindOrder = (issues: RecheckIssue[]) =>
   });
 
 /** 1 試行の記録で、課題の一覧を確かめる。 */
-export async function recheckTrial(store: RecordStore, issues: RecheckIssue[], llm: LlmProvider, parts: WorldParts): Promise<TrialRecheck> {
+export async function recheckTrial(store: RecordStore, issues: RecheckIssue[], llm: LlmProvider, parts: WorldParts, batchSize = PER_CALL): Promise<TrialRecheck> {
   const facts = readJsonl<FactBase>(store, "facts.jsonl");
   const steps = readJsonl<ActorStepRecord>(store, "actors.jsonl");
   const meta: any = readJson(store, "run_meta.json") ?? {};
@@ -89,12 +99,12 @@ ${buildTimeline(facts, steps)}`;
   const usage: TrialRecheck["llm"] = { calls: 0, cost_usd: 0, wall_ms: 0 };
   const done = new Map<string, IssueCheck>();
   const ordered = blindOrder(issues);
-  for (let from = 0; from < ordered.length; from += PER_CALL) {
-    let open = ordered.slice(from, from + PER_CALL).map((issue, i) => ({ id: `p${from + i + 1}`, issue }));
+  for (let from = 0; from < ordered.length; from += batchSize) {
+    let open = ordered.slice(from, from + batchSize).map((issue, i) => ({ id: `p${from + i + 1}`, issue }));
     let note = "", broken = "";
     for (let attempt = 0; attempt < 2 && open.length; attempt++) {
       const list = open.map((o) => `### ${o.id}: ${o.issue.title}\n${o.issue.description}`).join("\n\n");
-      const r = await llm.complete({ actorId: "recheck", system: SYSTEM, prompt: `${head}\n\n## 確かめる課題\n${list}\n\nきまりどおりの JSON で答えてください。${note}` });
+      const r = await llm.complete({ actorId: "recheck", responseSchema: schemas.recheck, system: SYSTEM, prompt: `${head}\n\n## 確かめる課題\n${list}\n\nきまりどおりの JSON で答えてください。${note}` });
       usage.calls++;
       usage.cost_usd += r.costUsd;
       usage.wall_ms += r.wallMs;
@@ -105,7 +115,7 @@ ${buildTimeline(facts, steps)}`;
         broken = "";
       } catch (e) {
         broken = (e as Error).message;
-        note = "\n（前の答えは JSON として読めませんでした。JSON だけで答えてください）";
+        note = retryNote(r.text, e);
         continue;
       }
       for (const item of (Array.isArray(raw?.results) ? raw.results : []) as unknown[]) {

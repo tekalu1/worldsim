@@ -135,11 +135,12 @@ Finding {
   visual_check?: { input: "image"|"snapshot"|"none", result: "human_reproducible"|"designed_behavior"|"worldsim_artifact"|"uncertain"|"unavailable", screenshots: string[], reason?, screen?, element? },   // app_ux 候補の画面確認（Phase 3b）
   cause_key?: { key, cause, subject, element, mechanism, basis: "rules"|"fallback", rule?, matched_on?: "primary"|"secondary" }   // 原因での突き合わせの鍵（Phase 3b）。matched_on = 規則が題名・signature・画面確認の画面/部品で当たったか（primary）、observed・事実で当たったか（secondary）
 }
-Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials: number[], k, n, rate /* k/n */, cause_key?, cause_keys?: string[], signatures?: string[] }
+Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials: number[], k, n, rate /* k/n */, not_reached?, unknown?, rechecks?: {trial, key, result, facts, reason}[], cause_key?, cause_keys?: string[], signatures?: string[] }
 ```
 
 - 根拠の事実の id が記録に 1 つも無い判定は `rejected` に入れ、採らない（主観だけの判定を落とす）。
-- まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。`k` は摩擦が出た試行の数。
+- まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。複数試行のとき、模擬の都合を除き、初回に挙がらなかった試行を見直す。
+- `members` は初回の指摘。見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
 - **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・遠回りの時間が 10 分以上。`medium` = 遠回りの手数が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。
 - **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。
@@ -209,7 +210,7 @@ CompareResult {
 ```
 
 - 判定の考え方は [`architecture.md`](architecture.md) の「比べ方」。
-- 照合の呼び出しに失敗した場合や、見直しを再試行しても未判定が残った場合は比較を中止する。
+- 照合または見直しの呼び出しに失敗した場合は比較を中止する。答えの欠けだけなら、その課題を不明として扱う。
 - `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", facts, reason}[], llm}`。
 - `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`（小さいほど良い）。
 - `frictions`: 見直す比較（`--match llm`）では、A と B のまとまりは全部 LLM に確かめ、同じ課題だけを組にする。原因の鍵（`cause_key`）は粗いので、鍵だけではまとめない。これは同じ課題を 2 回見直さないためで、解消・新規はここでは決めない。

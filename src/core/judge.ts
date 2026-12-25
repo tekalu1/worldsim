@@ -6,6 +6,8 @@
 // Judge に「起きてほしい摩擦の答え」は渡さない。渡すのは記録だけ。
 import { z } from "zod";
 import { collectScreens, screenFinding, SCREEN_SYSTEM } from "./screen-review.ts";
+import { describeIssue, recheckTrial, type IssueCheck } from "./recheck.ts";
+import { askJson, schemas, retryNote } from "./judge-json.ts";
 import { extractJson } from "./actions.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
@@ -125,6 +127,10 @@ export interface Cluster {
   severity: (typeof SEVERITIES)[number];
   members: { trial: number; index: number }[];
   trials: number[];
+  /** members は初回だけ。見直し分は試行番号と根拠を別に残す。 */
+  rechecks?: (IssueCheck & { trial: number })[];
+  not_reached?: number;
+  unknown?: number;
   k: number;
   n: number;
   rate: number;
@@ -498,8 +504,7 @@ export async function verifyFindings(
     JSON.stringify({ i, cause, work_process_kind, actor, steps, facts: evidence.facts, quotes: evidence.quotes, ...RevisionFields.parse(body) })
   ).join("\n");
   const prompt = `## 対象のソフトと道具\n${context.target}\n${context.ledger ?? ""}\n## 時系列（引用外は一部要約）\n${timeline}\n## 課題の候補\n${list}\nきまりどおりの JSON で答えてください。`;
-  const r = await llm.complete({ actorId: "judge-verify", system: VERIFY_SYSTEM, prompt });
-  addUsage(usage, r);
+  const r = await askJson(llm, { actorId: "judge-verify", system: VERIFY_SYSTEM, prompt }, result => addUsage(usage, result));
   if (r.error) usage.error = r.error;
   let reviews: any[] = [];
   try {
@@ -730,8 +735,7 @@ ${input === "image" ? `画像を ${loaded.images.length} 枚渡した（${loaded
 ${describeVisualShots(loaded.used, steps, f.actor)}` : `画像は無い。次のアクセシビリティの文字記録だけで判断してください。これは人に見える画面そのものではありません。\n${snapshot}`}
 
 画面を目で見ている人でも同じことが起きるか、きまりどおりの JSON で答えてください。`;
-  const r = await llm.complete({ actorId: "judge-visual", system: VISUAL_CHECK_SYSTEM, prompt, images: loaded.images });
-  addUsage(usage, r);
+  const r = await askJson(llm, { actorId: "judge-visual", system: VISUAL_CHECK_SYSTEM, prompt, images: loaded.images }, result => addUsage(usage, result));
   if (r.error) usage.error = r.error;
   let raw: any = null;
   try {
@@ -817,9 +821,9 @@ ${flow ? `\n${APP_ONLY_NOTE}\n` : ""}
 
   // ---- 拾う段 ----
   const ask = async (actorId: string, system: string, prompt: string): Promise<unknown[]> => {
-    let broken = "";
+    let broken = "", note = "";
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await llm.complete({ actorId, system, prompt: attempt ? `${prompt}\n\n（前の答えは JSON として読めませんでした: ${broken}。文字列の中の引用は「」にして、JSON だけで答えてください）` : prompt });
+      const r = await llm.complete({ actorId, system, responseSchema: schemas[actorId], prompt: prompt + (attempt ? note : "") });
       addUsage(out.llm, r);
       if (r.error) {
         broken = r.error;
@@ -831,6 +835,7 @@ ${flow ? `\n${APP_ONLY_NOTE}\n` : ""}
         return findings;
       } catch (e) {
         broken = (e as Error).message;
+        note = retryNote(r.text, e);
       }
     }
     out.llm.error = [out.llm.error, actorId + ": " + broken].filter(Boolean).join(" / ");
@@ -1010,13 +1015,13 @@ export async function clusterFindings(trials: TrialJudgement[], n: number, llm: 
   if (llm && new Set(items.map((x) => x.trial)).size < 2) groups = items.map((x) => ({ title: x.f.title, members: [x.key] }));
   else if (llm) {
     const list = items.map((x) => `- ${x.key} [${x.f.cause}/${x.f.severity}] ${x.f.signature} — ${short(x.f.observed, 200)}${x.f.root_cause ? `\n  原因: ${short(x.f.root_cause, 200)}／直し: ${short(x.f.fix, 150)}` : ""}`).join("\n");
-    const r = await llm.complete({ actorId: "judge-cluster", system: CLUSTER_SYSTEM, prompt: `摩擦の一覧（id は t<回>-<番号>）:\n${list}` });
-    if (usage) {
+    const r = await askJson(llm, { actorId: "judge-cluster", system: CLUSTER_SYSTEM, prompt: `摩擦の一覧（id は t<回>-<番号>）:\n${list}` }, r => {
+      if (!usage) return;
       usage.calls++;
       usage.cost_usd += r.costUsd;
       usage.wall_ms += r.wallMs;
       if (r.error) usage.error = r.error;
-    }
+    });
     try {
       const raw = extractJson(r.text) as { clusters?: { title?: string; members?: string[] }[] };
       const seen = new Set<string>();
@@ -1126,12 +1131,51 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
     }
     attachClusterKeys(results, clusters);
   }
+  if (valid.length === trials.length && trials.length > 1 && !usage.error) {
+    await recheckMissing(trials, results, clusters, llm, opts.parts, usage);
+    if (usage.error) clusters.length = 0;
+  }
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   llm.dispose?.();
   const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: valid.length, trials: results, clusters, llm: usage };
   writeJson(opts.outStore ?? store, "judge.json", out);
   requireJudged(out);
   return out;
+}
+
+/** まだ挙がっていない課題だけを、試行ごとにまとめて聞く。 */
+export async function recheckMissing(stores: RecordStore[], results: TrialJudgement[], clusters: Cluster[], llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
+  const issues = clusters.filter(c => c.cause !== "simulation_artifact");
+  for (const [i, store] of stores.entries()) {
+    const trial = results[i].trial ?? i + 1;
+    const missing = issues.filter(c => !c.trials.includes(trial));
+    if (!missing.length) continue;
+    const questions = missing.map(cluster => {
+      const findings = cluster.members.flatMap(m => results.find(t => t.trial === m.trial)?.findings[m.index] ?? []);
+      return { key: cluster.id, title: cluster.title, description: describeIssue([{ cluster, findings }]) };
+    });
+    const check = await recheckTrial(store, questions, llm, parts, questions.length);
+    usage.calls += check.llm.calls;
+    usage.cost_usd += check.llm.cost_usd;
+    usage.wall_ms += check.llm.wall_ms;
+    if (check.llm.error) {
+      usage.error = `試行 ${trial} の割合を判定できなかった（${check.llm.error}）`;
+      return;
+    }
+    for (const answer of check.results) {
+      const c = missing.find(c => c.id === answer.key)!;
+      (c.rechecks ??= []).push({ ...answer, trial });
+      if (answer.result === "occurred") c.trials.push(trial);
+    }
+  }
+  for (const c of issues) {
+    c.trials.sort((a, b) => a - b);
+    c.k = c.trials.length;
+    c.not_reached = c.rechecks?.filter(r => r.result === "not_reached").length ?? 0;
+    c.unknown = c.rechecks?.filter(r => r.result === "unknown").length ?? 0;
+    c.n = stores.length - c.not_reached - c.unknown;
+    c.rate = c.k / c.n;
+  }
 }
 
 /** 書いてある判定の原因の鍵を、今の規則で付け直す（LLM は使わない。cause・題名は変えない）。 */

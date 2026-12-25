@@ -165,7 +165,7 @@ function post(url: URL, headers: Record<string, string>, body: string, timeoutMs
   });
 }
 
-export function buildRequestBody(opts: Pick<AnthropicOptions, "model" | "maxTokens" | "effort" | "thinking">, req: Pick<LlmRequest, "system" | "prompt" | "images">): Record<string, unknown> {
+export function buildRequestBody(opts: Pick<AnthropicOptions, "model" | "maxTokens" | "effort" | "thinking">, req: Pick<LlmRequest, "system" | "prompt" | "images" | "responseSchema">): Record<string, unknown> {
   const content: unknown[] = [{ type: "text", text: req.prompt }];
   for (const image of req.images ?? []) content.push({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } });
   return {
@@ -176,7 +176,11 @@ export function buildRequestBody(opts: Pick<AnthropicOptions, "model" | "maxToke
     ...(req.system ? { system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }] } : {}),
     messages: [{ role: "user", content }],
     ...(opts.thinking === "off" && CAN_DISABLE_THINKING.has(baseModel(opts.model)) ? { thinking: { type: "disabled" } } : {}),
-    ...(opts.effort ? { output_config: { effort: opts.effort } } : {}),
+    // https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+    ...(opts.effort || req.responseSchema ? { output_config: {
+      ...(opts.effort ? { effort: opts.effort } : {}),
+      ...(req.responseSchema ? { format: { type: "json_schema", schema: req.responseSchema } } : {}),
+    } } : {}),
   };
 }
 

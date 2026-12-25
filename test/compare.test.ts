@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compareStores, type CompareResult } from "../src/core/compare.ts";
+import { recheckMissing, trialStores, type Cluster, type TrialJudgement, type RunJudgement } from "../src/core/judge.ts";
+import { askJson } from "../src/core/judge-json.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { createParts } from "../src/core/parts.ts";
 import { countChecks, recheckTrial, type RecheckIssue } from "../src/core/recheck.ts";
@@ -328,4 +330,47 @@ test("合格の線: 直したものは 8 割以上「直った」、同じもの
   console.log(`直った: ${fixed}/${ROUNDS}、同じ版で差: ${noisy}/${ROUNDS}`);
   assert.ok(fixed / ROUNDS >= 0.8, `直った: ${fixed}/${ROUNDS}`);
   assert.ok(noisy / ROUNDS <= 0.1, `同じ版どうしで差: ${noisy}/${ROUNDS}`);
+});
+
+test("単独の評価は挙げ忘れだけを試行ごとに一括で見直し、未到達と不明を除く", async () => {
+  const store = run("a", [{ occurred: ["X","Y"] }, { occurred: ["X"], unreached: ["Y"] }, {}], ["X","Y"]);
+  const analysis = readJson<{ clusters: Cluster[] }>(store, "analysis.json")!;
+  const [x,y] = analysis.clusters;
+  x.members = [{ trial: 1, index: 0 }];
+  x.trials = [1];
+  const artifact: Cluster = { ...y, id: "z", cause: "simulation_artifact" };
+  const trials = trialStores(store).map(({ label }, i) => ({ trial: i + 1, dir: label, findings: [{ evidence: { facts: ["f0001"] } }] })) as TrialJudgement[];
+  const seen: string[] = [];
+  const usage: RunJudgement["llm"] = { calls: 0, cost_usd: 0, wall_ms: 0 };
+  await recheckMissing(trialStores(store), trials, [x,y,artifact], reader(seen), parts, usage);
+  assert.equal(seen.length, 2);
+  assert.equal(artifact.rechecks, undefined);
+  assert.deepEqual([x.k,x.n,y.k,y.n,y.not_reached], [2,3,1,2,1]);
+  assert.deepEqual(x.rechecks?.[0].facts, ["f0001"]);
+  assert.deepEqual(x.trials, [1,2]);
+  assert.equal(x.members.length, 1);
+  writeJson(store, "analysis.json", analysis);
+  writeJson(store, "judge.json", { n: 3, trials, clusters: analysis.clusters, model: "reader", provider: "reader" });
+  const { res } = await compare(store, run("b", [{},{}], []));
+  assert.equal(res.recheck?.calls, 2);
+  assert.equal(rowOf(res,"Y").counts?.a.not_reached, 1);
+  const bad = reader();
+  const missing = { ...y, rechecks: undefined };
+  await recheckMissing(trialStores(store), trials, [missing], { ...bad, complete: async req => ({ ...await bad.complete(req), text: '{"results":[]}' }) }, parts, usage);
+  assert.deepEqual([missing.unknown, missing.n], [2,1]);
+  await recheckMissing(trialStores(store), trials, [y], { ...bad, complete: async req => ({ ...await bad.complete(req), error: "429" }) }, parts, usage);
+  assert.match(usage.error!, /判定できなかった.*429/);
+});
+
+test("壊れた日本語の付近を添えて再度頼み、両方の費用を数える", async () => {
+  const seen: string[] = [];
+  const model = reader(seen);
+  let calls = 0;
+  const result = await askJson({ ...model, complete: async req => {
+    const reply = await model.complete(req);
+    return calls ? reply : { ...reply, text: '{"pairs":["引用"壊れた""]}' };
+  } }, { actorId: "compare", prompt: "照合", system: "" }, () => calls++);
+  assert.equal(calls, 2);
+  assert.match(seen[1], /壊れた/);
+  assert.deepEqual(JSON.parse(result.text), { pairs: [] });
 });

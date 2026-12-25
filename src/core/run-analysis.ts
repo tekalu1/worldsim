@@ -173,7 +173,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   if (!issues.length) L.push("\nJudge が摩擦を見つけませんでした。");
   for (const c of issues) {
     L.push("");
-    L.push(`### ${c.id}. ${c.title} — ${c.k}/${c.n}（${c.cause}${kindOf(c)} / ${c.severity}）`);
+    L.push(`### ${c.id}. ${c.title} — ${c.k}/${c.n}（場面未到達 ${c.not_reached ?? 0}、不明 ${c.unknown ?? 0}） （${c.cause}${kindOf(c)} / ${c.severity}）`);
     for (const m of c.members) {
       const t = j.trials.find((x) => x.trial === m.trial);
       const f = t?.findings[m.index];

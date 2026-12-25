@@ -309,3 +309,11 @@ test("analyze の上限は、run のときの指定と使った額（summary.jso
   assert.deepEqual([b.limitUsd, b.spentUsd], [1, 0.9]);
   assert.equal(runBudget(dir, 3)!.limitUsd, 3);
 });
+
+test("構造化出力は指定した依頼だけに付け、考える量の設定を残す", () => {
+  const opts = { model: "claude-sonnet-5-6", maxTokens: 128, effort: "low" as const };
+  const schema = { type: "object", properties: {}, additionalProperties: false };
+  assert.deepEqual(buildRequestBody(opts, ask).output_config, { effort: "low" });
+  assert.deepEqual(buildRequestBody(opts, { ...ask, responseSchema: schema }).output_config,
+    { effort: "low", format: { type: "json_schema", schema } });
+});

@@ -60,7 +60,7 @@ export interface Handoff {
   category: string;
   severity: string;
   run: { id: string; world: string; scenario: string; trials: number; apps: { id: string; version: string }[] };
-  frequency: { k: number; n: number; trials: number[] };
+  frequency: { not_reached?: number; unknown?: number; rechecks?: Cluster["rechecks"]; k: number; n: number; trials: number[] };
   /** 誰のどの仕事が止まったか。 */
   blocked: { trial: number; actor: string; name: string; role: string; goals: { name: string; reached: boolean }[]; completed: boolean | null; effect: string; detour?: { steps: number; minutes: number } }[];
   /** 記録された事実。 */
@@ -245,7 +245,7 @@ export function buildHandoff(input: HandoffInput): Handoff {
     category: c.cause,
     severity: c.severity,
     run: { id: input.runId, world, scenario, trials: j.n, apps: input.apps },
-    frequency: { k: c.k, n: c.n, trials: c.trials },
+    frequency: { not_reached: c.not_reached, unknown: c.unknown, rechecks: c.rechecks, k: c.k, n: c.n, trials: c.trials },
     blocked,
     records: { steps, facts, screenshots, exchanges },
     readings,
@@ -268,7 +268,7 @@ export function renderHandoff(h: Handoff): string {
   L.push("");
   L.push(h.kind === "app" ? "- 直す対象: アプリ" : "- 直す対象: 人と仕事の流れ。アプリの直しとは限らない（決まり・手順書・役割の見直しで直すこともある）");
   L.push(`- 分類: ${h.category}（重さ ${h.severity}）`);
-  L.push(`- 起きた回数: ${h.frequency.n} 回中 ${h.frequency.k} 回（試行 ${h.frequency.trials.join(", ")}）`);
+  L.push(`- 起きた回数: ${h.frequency.n} 回中 ${h.frequency.k} 回（試行 ${h.frequency.trials.join(", ")}、場面未到達 ${h.frequency.not_reached ?? 0}、不明 ${h.frequency.unknown ?? 0}）`);
   L.push(`- 世界とシナリオ: ${h.run.world} × ${h.run.scenario}（run ${h.run.id}）`);
   for (const a of h.run.apps) L.push(`- アプリ ${a.id} の版: ${a.version}`);
   L.push("");

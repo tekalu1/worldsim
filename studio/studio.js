@@ -559,7 +559,7 @@ function renderTransport() {
 /* ================= render: analyze ================= */
 function causeChip(c) { return '<span class="cause-chip">' + esc(CAUSE_LABEL[c] || c || '') + '</span>'; }
 function clusterSev(c) { return c.severity === 'high' && c.cause !== 'simulation_artifact' ? 'error' : (c.severity === 'low' ? null : 'warn'); }
-const rateTxt = (c) => c.k + '/' + c.n;
+const rateTxt = (c) => c.k + '/' + c.n + (c.not_reached ? ' 未到達' + c.not_reached : '') + (c.unknown ? ' 不明' + c.unknown : '');
 
 function specStatusHtml(s) {
   if (!s) return '<span class="sp-res">—</span>';
@@ -592,7 +592,7 @@ function renderAnalyze() {
   if (groupingFailed || failed.length || !an) {
     const isTrial = entry && entry.kind === 'trial';
     const busy = state.job && state.job.status === 'running';
-    el.innerHTML = head + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '試行をまとめられませんでした' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : 'この Run はまだ分析していない') + '</div>' +
+    el.innerHTML = head + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '判定できなかった（試行のまとめ・割合の見直し）' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : 'この Run はまだ分析していない') + '</div>' +
       '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>' +
       (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>' +
       (!groupingFailed && !failed.length && rv.digest ? '<div class="sec"><div class="fr-head"><span class="fr-title">Digest</span></div><div class="digest">' + esc0(rv.digest) + '</div></div>' : '');
@@ -674,7 +674,7 @@ function cmpRows() {
   return (c.compare.frictions || []).map((f, i) => ({ i, f, st: f.status }));
 }
 /** 見直しで数えた「起きた回/場面まで進んだ回」。見直していなければ、評価役の一覧の k/N。 */
-const sideTxt = (f, side) => (f.counts ? (f.counts[side].reached ? f.counts[side].k + '/' + f.counts[side].reached : '場面なし') : f[side] ? rateTxt(f[side]) : '—');
+const sideTxt = (f, side) => (f.counts ? (f.counts[side].reached ? rateTxt({ ...f.counts[side], n: f.counts[side].reached }) : f.counts[side].unknown ? '不明' : '場面なし') : f[side] ? rateTxt(f[side]) : '—');
 const rowTitle = (f) => (f.b ? f.b.title : f.a.title);
 const rowCause = (f) => (f.b || f.a).cause;
 

@@ -2,13 +2,14 @@
 // - 課題: A か B の評価役が挙げた課題を、A と B の全部の試行で同じ聞き方で見直し（recheck.ts）、起きた回の割合で比べる
 // - 目標・完了した割合・時間・やり直しなど: 試行ごとの記録の数で比べる
 // - 差があると言うかは、回数のばらつきを踏まえて決める（verdict.ts）
+import { askJson } from "./judge-json.ts";
 import { extractJson } from "./actions.ts";
 import { computeMetrics, readRunMeta, type Metrics } from "./analyze.ts";
 import { extractCauseKey, type CauseHints } from "./cause-key.ts";
 import { requireJudged, trialStores, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import { createParts, type WorldParts } from "./parts.ts";
-import { countChecks, recheckTrial, type IssueCounts, type TrialRecheck } from "./recheck.ts";
+import { describeIssue, countChecks, recheckTrial, type IssueCounts, type TrialRecheck } from "./recheck.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { RunAggregate, RunAnalysis } from "./run-analysis.ts";
 import { readJson, readJsonl, writeJson, type RecordStore } from "./store.ts";
@@ -154,7 +155,7 @@ export function groupByCause(cs: Cluster[], hints: CauseHints[] = []): CauseGrou
   return [...by].map(([key, members]) => {
     const rep = [...members].sort((x, y) => y.rate - x.rate || sevRank[y.severity] - sevRank[x.severity])[0];
     const trials = new Set(members.flatMap((m) => m.trials ?? []));
-    const n = rep.n;
+    const n = groupReached(members, rep);
     const k = members.length === 1 ? rep.k : trials.size || Math.max(...members.map((m) => m.k));
     return { key, rep, members, k, n, rate: n ? round(k / n) : rep.rate };
   });
@@ -216,9 +217,8 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
         return `- ${p}:${rep.id} [${rep.cause}/${rep.severity}] 題名=${rep.title}\n${JSON.stringify(details?.length ? details : rep.signatures ?? [])}`;
       }).join("\n");
     const intro = "A と B の摩擦を突き合わせる。";
-    const r = await llm.complete({ actorId: "compare", system: MATCH_SYSTEM, prompt: `${intro}\n\n## A\n${list("a", restA)}\n\n## B\n${list("b", restB)}` });
+    const r = await askJson(llm, { actorId: "compare", system: MATCH_SYSTEM, prompt: `${intro}\n\n## A\n${list("a", restA)}\n\n## B\n${list("b", restB)}` }, result => { cost += result.costUsd; });
     if (r.error) throw new CompareError("課題の照合に失敗: " + r.error);
-    cost = r.costUsd;
     try {
       const raw = extractJson(r.text) as { pairs?: unknown[] };
       if (!Array.isArray(raw.pairs)) throw new Error();
@@ -238,6 +238,11 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
   return { pairs: decisions.map((d) => [d.a, d.b]), method: usedLlm ? "llm" : "cause", cost, decisions, groups };
 }
 
+function groupReached(members: Cluster[], rep: Cluster) {
+  if (members.length === 1 || members.some(c => c.not_reached === undefined)) return rep.n;
+  return new Set(members.flatMap(c => [...c.trials, ...(c.rechecks ?? []).filter(r => r.result === "not_occurred").map(r => r.trial)])).size;
+}
+
 const brief = (c: Cluster) => ({ id: c.id, title: c.title, k: c.k, n: c.n, rate: c.rate, cause: c.cause, severity: c.severity });
 
 /** 同じ原因でまとめたまとまりの代表を、まとめた全体の再現率（試行の和集合）で書く。 */
@@ -247,7 +252,8 @@ function briefGroup(c: Cluster, all: Cluster[], ids?: string[]) {
   const trials = new Set(ms.flatMap((m) => m.trials ?? []));
   const k = trials.size || c.k;
   const severity = ms.map((m) => m.severity).sort((x, y) => sevRank[y] - sevRank[x])[0];
-  return { ...brief(c), k, rate: c.n ? round(k / c.n) : c.rate, severity };
+  const n = groupReached(ms, c);
+  return { ...brief(c), k, n, rate: n ? round(k / n) : c.rate, severity };
 }
 
 export function diffFrictions(a: Cluster[], b: Cluster[], pairs: [string, string][], decisions: MatchDecision[] = [], groups: MatchOutcome["groups"] = { a: {}, b: {} }): FrictionDiff[] {
@@ -297,16 +303,6 @@ export interface CompareOptions {
 /** 試行 1 回分の、比べる数。 */
 function trialNumbers(store: RecordStore): Metrics {
   return readJson<Metrics>(store, "metrics.json") ?? computeMetrics(readJsonl<FactBase>(store, "facts.jsonl"), readJsonl<ActorStepRecord>(store, "actors.jsonl"), readRunMeta(store));
-}
-
-/** 課題の中身を、見直し役に伝える文にする（どちらの Run で見つかったかは書かない）。 */
-function describeIssue(sides: { cluster?: Cluster; findings: Finding[] }[]): string {
-  const lines = sides.flatMap(({ cluster, findings }) =>
-    findings.slice(0, 2).map((f) => `- ${f.signature || cluster?.title || f.title}${f.observed ? `。${f.observed}` : ""}`),
-  );
-  const fallback = sides.flatMap(({ cluster }) => (cluster ? [`- ${cluster.signatures?.join(" / ") || cluster.title}`] : []));
-  // 事実の id は試行ごとに別の意味なので、書かない
-  return [...new Set(lines.length ? lines : fallback)].map((l) => l.replace(/(事実\s*)?\bf\d{3,}\b/g, "（記録の事実）").slice(0, 400)).join("\n");
 }
 
 async function pool<T, R>(items: T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -388,7 +384,39 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
             .flatMap((cluster) => cluster ? [{ cluster, findings: evidence.get(cluster) ?? [] }] : []),
         ]),
       }));
-      const all = await pool([...trialsA, ...trialsB], o.concurrency ?? 3, (t) => recheckTrial(t, questions, llm, o.parts ?? createParts()));
+      // 同じモデルで評価済みの単独のまとまりは、その Run の分子・分母と根拠を使う。
+      // 相手側だけにある課題、まとめ直した課題、旧記録は比較時に調べる。
+      const tasks = ([["a", A, aStore, trialsA], ["b", B, bStore, trialsB]] as const).flatMap(([side, analysis, store, trials]) => {
+        const j = readJson<RunJudgement>(store, "judge.json");
+        return trials.map((t, index) => {
+          const saved: TrialRecheck["results"] = [];
+          const prior = j?.trials[index];
+          const trial = prior?.trial;
+          const open = questions.filter(({ key }, i) => {
+            const id = listed[i][side]?.id;
+            const c = analysis.clusters.find(x => x.id === id);
+            const original = j?.clusters?.find(x => x.id === id);
+            if (!trial || !j || prior.dir?.split(/[\\/]/).pop() !== t.label.split(/[\\/]/).pop() ||
+                !original || original.title !== c?.title || original.k !== c.k || original.n !== c.n ||
+                j.model !== o.model || j.provider !== llm.name || j.n !== trials.length ||
+                c?.not_reached === undefined || (matched.groups[side][c.id]?.length ?? 0) > 1) return true;
+            const check = c.rechecks?.find(r => r.trial === trial);
+            const member = c.members.find(m => m.trial === trial);
+            const facts = member && prior.findings[member.index]?.evidence.facts;
+            if (check) saved.push({ ...check, key });
+            else if (facts?.length) saved.push({ key, facts, result: "occurred", reason: "初回の判定" });
+            else return true;
+            return false;
+          });
+          return { t, open, saved };
+        });
+      });
+      const all = await pool(tasks, o.concurrency ?? 3, async ({ t, open, saved }) => {
+        if (!open.length) return { results: saved, llm: { calls: 0, cost_usd: 0, wall_ms: 0, error: undefined } };
+        const checked = await recheckTrial(t, open, llm, o.parts ?? createParts());
+        checked.results.push(...saved);
+        return checked;
+      });
       // AI の呼び出しが失敗した見直しでは結論を出さない。答えが揃わなかっただけの課題は unknown として「確かめる」に回す
       const failed = all.filter((t) => t.llm.error);
       if (failed.length) throw new CompareError(`見直しに失敗した試行が ${failed.length} 件あります。比較をやり直してください（${failed[0].llm.error}）`);
@@ -585,7 +613,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   L.push("");
   L.push(
     r.recheck
-      ? `- 課題は、A か B で挙がったものを 1 件ずつ、A と B の全部の試行で同じ聞き方で見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。起きうる場面まで進まなかった回は、分母に入れない。`
+      ? `- 課題は、A か B で挙がったものを 1 件ずつ、各試行の判定を使い、足りない分を見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。起きうる場面まで進まなかった回は、分母に入れない。`
       : "- 課題は見直していない（AI を使わない指定）。評価役の一覧の突き合わせだけでは、挙げ忘れと解消を区別できないので、判定を出さない。",
   );
   if (r.target) L.push(`- 指定課題 ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);

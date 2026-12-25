@@ -11,6 +11,7 @@ export interface LlmRequest {
   system: string;
   prompt: string;
   images?: LlmImage[];
+  responseSchema?: Record<string, unknown>;
 }
 
 export interface LlmUsage {

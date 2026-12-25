@@ -129,9 +129,12 @@ export interface Issue {
   title: string;
   cause: "app_ux" | "system_error" | "work_process";
   severity: "high" | "medium" | "low";
-  /** 起きた試行の数 / 調べた試行の数。 */
+  /** 起きた試行の数 / 場面に進み判定できた試行の数。 */
   reached: number;
   trials: number;
+  notReached?: number;
+  unknown?: number;
+  rechecks?: { trial: number; result: string; facts: string[]; reason: string }[];
   rate: number;
   examples: {
     trial: number;

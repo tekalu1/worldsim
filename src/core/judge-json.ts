@@ -1,0 +1,51 @@
+import { extractJson } from "./actions.ts";
+import type { LlmProvider, LlmRequest, LlmResult } from "./llm.ts";
+
+type Schema = Record<string, unknown>;
+const str = { type: "string" }, int = { type: "integer" }, bool = { type: "boolean" };
+const array = (items: Schema) => ({ type: "array", items });
+const strings = array(str);
+const object = (properties: Schema, required = Object.keys(properties)) =>
+  ({ type: "object", properties, required, additionalProperties: false });
+const body = { title: str, signature: str, observed: str, actor_view: str, root_cause: str, impact: str, fix: str, effect: str };
+const finding = { ...body, cause: str, work_process_kind: str, actor: str, steps: array(int),
+  evidence: object({ facts: strings, screenshots: strings, time: str }, ["facts"]) };
+const findings = object({ findings: array(object(finding, ["title", "signature", "observed", "impact", "root_cause", "fix", "effect", "cause", "actor", "steps", "evidence"])) });
+
+export const schemas: Record<string, Schema> = {
+  judge: findings,
+  "judge-work": findings,
+  "judge-screen": object({ findings: array(object({ step: int, quotes: strings, title: str, observed: str, root_cause: str, fix: str })) }),
+  "judge-verify": object({ reviews: array(object({
+    i: int, verdict: str, reason: str, into: int, cause: str, work_process_kind: str,
+    changes: object(body, []), parts: array(object(finding, ["title", "root_cause", "fix", "signature", "observed", "impact"])),
+  }, ["i", "verdict"])) }),
+  "judge-visual": object({ decision: str, reason: str, screen: str, element: str }),
+  "judge-cluster": object({ clusters: array(object({ title: str, members: strings })) }),
+  recheck: object({ results: array(object({ id: str, reached: bool, occurred: bool, facts: strings, reason: str })) }),
+  compare: object({ pairs: array(object({ a: str, b: str, reason: str })) }),
+};
+
+export function retryNote(text: string, error: unknown) {
+  const pos = /position (\d+)/.exec(String(error));
+  const start = Math.max(0, text.indexOf("{"));
+  const at = pos ? start + Number(pos[1]) : text.length;
+  const excerpt = JSON.stringify(text.slice(Math.max(0, at - 55), at + 55));
+  return `\n前の答えは JSON として読めませんでした。壊れた箇所の付近（資料）: ${excerpt}\n引用には「」を使い、区切りと閉じ括弧を確認して、短い JSON 全体を返してください。`;
+}
+
+/** 独自の再試行がない段用。費用には失敗した返事も含める。 */
+export async function askJson(llm: LlmProvider, req: LlmRequest, account: (r: LlmResult) => void) {
+  const request = { ...req, responseSchema: schemas[req.actorId] };
+  const r = await llm.complete(request);
+  account(r);
+  if (r.error) return r;
+  try {
+    extractJson(r.text);
+    return r;
+  } catch (e) {
+    const retry = await llm.complete({ ...request, prompt: req.prompt + retryNote(r.text, e) });
+    account(retry);
+    return retry;
+  }
+}
