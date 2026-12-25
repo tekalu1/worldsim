@@ -1,5 +1,5 @@
 // 実行環境の口。中核の繰り返し（run.ts）と人物の 1 手（actor.ts）は、この形だけを知る。
-// 実装: メモリの上で動くもの（memory-env.ts）と、コンテナで立てるもの（src/env/）。
+// 実装: メモリの上で動くもの（memory-env.ts）と、コンテナで立てるもの（中核の外の src/infra/）。
 import type { ActorRuntime, ActorState } from "./actor.ts";
 import type { RunMeta } from "./analyze.ts";
 import type { EngineNext, EngineSnapshot, StopReason } from "./engine.ts";
