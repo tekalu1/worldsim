@@ -93,20 +93,21 @@ function makeRun(): string {
       step(1, 500, { type: "read_mail", id: "m1" }, "メールの本文そのもの"),
       step(2, 1000, { type: "goto", url: "http://app:8080/?token=SECRETTOKEN123" }, "開きました。", { snapshot: "snapshots/002.txt" }),
       step(3, 2000, { type: "click", ref: "e1" }, "「保存」を押しました。", { snapshot: "snapshots/003.txt" }),
-      step(4, 3000, { type: "send_mail", to: ["a2@example.test"], subject: "相談", body: "本文は入れない" }, "送りました。"),
+      step(4, 2500, { type: "select", ref: "e2", option: "備品" }, "「区分」の一覧で「備品」を選びました。"),
+      step(5, 3000, { type: "send_mail", to: ["a2@example.test"], subject: "相談", body: "本文は入れない" }, "送りました。"),
     ].join("\n") + "\n",
   );
   for (const n of ["002", "003"]) fs.writeFileSync(path.join(trial, "snapshots", `${n}.txt`), "申し込み\nhttp://app:8080/\n\n- button \"保存\"\n");
   fs.writeFileSync(path.join(trial, "screenshots", "003.jpg"), "img");
   const finding = (title: string, cause: string, o: object = {}) => ({
-    title, signature: title, cause, severity: "high", effect: "goal_not_reached", actor: "a1", steps: [3, 4],
+    title, signature: title, cause, severity: "high", effect: "goal_not_reached", actor: "a1", steps: [3, 5],
     evidence: { facts: ["f0002", "f0003", "f0004"], screenshots: ["screenshots/003.jpg"] },
     observed: `${title}ことが起きた`, actor_view: "分からない", impact: "仕事が止まった", ...o,
   });
   const cluster = (id: string, title: string, cause: string, index: number) => ({ id, title, cause, severity: "high", members: [{ trial: 1, index }], trials: [1], k: 1, n: 1, rate: 1 });
   wj(path.join(run, "judge.json"), {
     run_dir: run, model: "m", n: 1, llm: { calls: 0, cost_usd: 0, wall_ms: 0 },
-    trials: [{ trial: 1, dir: "runs\\r1\\trial-01", model: "m", findings: [finding("保存しただけで送ったと出る", "app_ux", { visual_check: { result: "human_reproducible" }, root_cause: "知らせの文が保存と送信で同じ" }), finding("頼んだ内容が行き違う", "work_process"), finding("ref が古い", "simulation_artifact")], rejected: [], llm: {} }],
+    trials: [{ trial: 1, dir: "runs\\r1\\trial-01", model: "m", findings: [finding("保存しただけで送ったと出る", "app_ux", { visual_check: { result: "human_reproducible" }, root_cause: "知らせの文が保存と送信で同じ", fix: "知らせを分ける" }), finding("頼んだ内容が行き違う", "work_process"), finding("ref が古い", "simulation_artifact")], rejected: [], llm: {} }],
     clusters: [cluster("c1", "保存しただけで送ったと出る", "app_ux", 0), cluster("c2", "頼んだ内容が行き違う", "work_process", 1), cluster("c3", "ref が古い", "simulation_artifact", 2)],
   });
   return run;
@@ -169,6 +170,8 @@ test("包み: 事実と読み取りを分け、テストと次のコマンドを
   assert.deepEqual(h.blocked[0].goals, [{ name: "申し込みを出した", reached: false }]);
   assert.deepEqual(h.expected, [{ text: "送っていないのに送ったと読めない", from: "test" }]);
   assert.ok(h.records.steps.length >= 3);
+  // 一覧から選ぶ手も、欄の名前と値で読める
+  assert.ok(h.records.steps.some((s: { action: string }) => s.action === "欄に入力: 区分「備品」"), JSON.stringify(h.records.steps));
   assert.ok(fs.existsSync(path.join(dir, "c1.spec.ts")));
   assert.ok(fs.existsSync(path.join(dir, "screenshots", "t1-003.jpg")));
   for (const heading of ["## 次にすること", "## 直ったと言える条件", "## 起きたこと（記録の事実）", "## AI の評価役の読み取り（事実ではなく、推測を含む）", "## 確かでないこと"]) assert.ok(md.includes(heading), heading);
@@ -176,6 +179,7 @@ test("包み: 事実と読み取りを分け、テストと次のコマンドを
   assert.match(md, /HTTP の失敗 500 POST http:\/\/app:8080\/x\?token=\*\*\*/);
   // 評価役の原因の見立ては、推測の節にだけ置く
   assert.ok(md.indexOf("原因の見立て: 知らせの文が保存と送信で同じ") > md.indexOf("## AI の評価役の読み取り"));
+  assert.ok(md.indexOf("評価役の案（指示ではない。直し方は自分で決める）: 知らせを分ける") > md.indexOf("## AI の評価役の読み取り"));
   // 仕事の流れの課題は、決まりや手順書を直す道を示し、やり取りを材料として持つ
   assert.match(work, /アプリの直しとは限らない/);
   assert.match(work, /a1@example\.test → a2@example\.test: メール 件名「相談」/);
