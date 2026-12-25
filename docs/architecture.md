@@ -34,7 +34,8 @@ WorldSim は、ほかのアプリの中の機能としても組み込めるよ�
 | 世界の部品（サービスの種類・イベントの種類） | `core/parts.ts` の `WorldParts` | `src/parts/`（`pleiad`・`mailpit`・`web_app`・`shared_folder`・`pleiad_config`。足すときは `parts/index.ts` に 1 行） |
 
 - 中核の schema は、サービスとイベントの `kind` だけを持ち、中身の検証は登録された定義に渡す。対象アプリの説明（評価役に渡す文）と、摩擦の原因の鍵の規則も、その定義が持つ。
-- 中核が持つイベントは、`mail`・`file` と、途中の変化（`core/changes.ts`: `app_version`・`permission_change`・`absence`・`return`・`request_burst`・`rule_change`）の形だけ。起こすのは実行環境で、`eventKinds` に無い種類を使う Scenario は、始める前に誤りになる。コンテナの環境が起こせるのは、今は `pleiad_config` だけ。
+- 中核が起こすイベントは、`mail`・`file` と、途中の変化のうち `absence`・`return`・`request_burst`・`rule_change`（`core/changes.ts`）。メールを届ける口とファイルを書く口だけで起こせるので、どの実行環境でも同じに動く。`app_version`・`permission_change` は形だけがあり、起こすのは実行環境。`eventKinds` に無い種類を使う Scenario は、始める前に誤りになる。コンテナの環境が起こせるのは、今は `pleiad_config` だけ。
+- 欠勤した人は、エンジンが止める（予定を持たず、起こされても動かない）。手の途中なら、その手が終わる時刻からいなくなる。欠勤の状態（いなくなる時刻・待っているメール・自動返信を済ませた相手）は Actor の状態の一部で、Checkpoint に残る。声は届かず、同じ部屋の人の観察には席に誰もいないことが出る。
 - 費用の上限の数え方は中核（`core/budget.ts`）。AI の口をそれで包むのは周り（`src/run.ts`・`src/run-analysis.ts`・`src/specs.ts`）で、中核の実行（`core/run.ts`）は上限に達したら止まる。
 - `test/boundary.test.ts` が、中核が外側を読み込むことと、中核に製品の名前（Docker・Claude・Pleiad・Mailpit・Playwright）が入ることを落とす。
 - 記録には形の版（`run_meta.record_version`）がある。版の合わない古い記録は、読めないと分かる誤りになる。
@@ -80,6 +81,7 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 `engine.ts` は (時刻, 種別[イベント < Actor], 連番) の順に取り出す。仮想時計は「各 Actor の `next_available_at` と Scenario event の `at` の早い方」へ飛ぶ。
 1 手の仮想所要時間は `actions.ts` の `durationMs`（click 3 秒、read_mail 20 秒、wait は指定分…）。**LLM の待ち時間は仮想時間に入れない**（実時間でだけ計る）。
 メールが届く・同室の Actor が `say` するなど、他の Actor に影響する出来事は `wake()` で待機中（idle / `wait`）の Actor を起こす。手の途中の Actor は邪魔しない。
+同じ時刻の出来事では、欠勤と復帰を先に起こす（その時刻に届く依頼は、いない人には待たされ、戻った人はそのまま受け取る）。条件（`when`）の出来事は、Actor の手の後と出来事の後に調べるので、誰も動けない間でも起きる。復帰の予定（`at` の出来事）があれば時計はそこへ飛び、無ければ欠勤した人を待たずに静止で終わる。
 停止は `stop.at` の到達、StopCondition（`message_exists` / `mail_exists` / `new_files`。`message_exists` はメールでもその場の発言でも「X から Y へ〜を伝えた」を数える。判定は facts と世界の中身だけで、`actors.jsonl` は見ない）、全員が finish して静止、Run ごとの上限（`limits`）のどれか。上限を超えたら `limit_exceeded` を記録して止める。
 
 ### Docker の構成（`compose.ts`）
@@ -171,7 +173,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 ### 指標（`metrics.json`）
 
-`wall`（実時間と LLM 待ちの割合）、`llm`（呼び出し数・トークン・コスト）、`goals`（目標ごとに達したか。終わりまで進んだかの `outcome.completed` とは別）、`browser_ops`（成功率・失敗コード別・平均 rtt）、`actor_blocked`（件数・率・理由別）、`app_signals`、`friction_signals`、`driver_signals`（`ref_recovered` / `ref_gone`）、`mails`、`files`、`infra`（`up_to_ready_ms`・`teardown_ms` など）。
+`wall`（実時間と LLM 待ちの割合）、`llm`（呼び出し数・トークン・コスト）、`goals`（目標ごとに達したか。終わりまで進んだかの `outcome.completed` とは別）、`absence`（欠勤した人ごとの、動けなかった時間と待たせたメールの数）、`browser_ops`（成功率・失敗コード別・平均 rtt）、`actor_blocked`（件数・率・理由別）、`app_signals`、`friction_signals`、`driver_signals`（`ref_recovered` / `ref_gone`）、`mails`、`files`、`infra`（`up_to_ready_ms`・`teardown_ms` など）。
 
 ### 課題の分類（Judge の `cause`）
 
@@ -306,7 +308,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
   3. tar.gz                   名前付きボリュームごと（helper コンテナ、:ro）。sha256 を manifest に書く
   4. 読み取り専用の観測       共有フォルダーのファイル sha256、Mailpit・Pleiad の SQLite の表ごとの行ダイジェスト、Pleiad の JSON
   5. docker unpause
-  6. state.json               Actor の記憶（履歴・読んだメール・メモ・待ち・読んだものの控え・受動 Actor の対応中）、ブラウザー（storageState と開いていた URL）、親の通算
+  6. state.json               Actor の記憶（履歴・読んだメール・メモ・待ち・読んだものの控え・受動 Actor の対応中・欠勤の控え）、ブラウザー（storageState と開いていた URL）、親の通算
   → <out>/checkpoints/<id>/   manifest.json・state.json・secret.json・resolved_world.json・scenario.json・volumes/*.tar.gz
 
 戻す（run.ts / infra.ts、--from のとき）
