@@ -6,7 +6,12 @@ export class ScriptedProvider implements LlmProvider {
   private cursor = new Map<string, number>();
   calls: LlmRequest[] = [];
 
-  constructor(private scripts: Record<string, (string | object | ((req: LlmRequest) => string | object))[]>) {}
+  constructor(
+    private scripts: Record<string, (string | object | ((req: LlmRequest) => string | object))[]>,
+    actors: Record<string, { steps: number }> = {},
+  ) {
+    for (const [id, actor] of Object.entries(actors)) this.cursor.set(id, actor.steps);
+  }
 
   async complete(req: LlmRequest): Promise<LlmResult> {
     this.calls.push(req);

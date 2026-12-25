@@ -16,7 +16,7 @@ import { runWorld } from "./core/run.ts";
 import { parseClock, type Scenario, type World } from "./core/schema.ts";
 import { DockerEnvironment } from "./infra/docker-env.ts";
 import { gitResolveRef, Infra, toSlash } from "./infra/infra.ts";
-import { actorTuning, createProvider } from "./llm/index.ts";
+import { actorTuning, createProvider, type ProviderOptions } from "./llm/index.ts";
 import { resolveWorld, type ResolvedWorld } from "./load.ts";
 import { fsStore } from "./store-fs.ts";
 
@@ -58,8 +58,11 @@ export interface RunOptions {
   resolved?: ResolvedWorld;
 }
 
-export function makeProvider(o: Pick<RunOptions, "llm" | "model" | "profile" | "provider">): LlmProvider {
-  return o.provider ?? createProvider({ kind: o.llm, model: o.model, profile: o.profile, ...actorTuning() });
+export function makeProvider(
+  o: Pick<RunOptions, "llm" | "model" | "profile" | "provider">,
+  demo?: ProviderOptions["demo"],
+): LlmProvider {
+  return o.provider ?? createProvider({ kind: o.llm, model: o.model, profile: o.profile, demo, ...actorTuning() });
 }
 
 export interface TrialSummary {
@@ -110,7 +113,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
 
   const infra = new Infra(rw, runId, outDir);
   const si = infra.standIn;
-  const llm = withBudget(makeProvider(o), o.budget);
+  const llm = withBudget(makeProvider(o, { scenario: scenario.name, actors: state?.actors }), o.budget);
   // AI の代役の返事を作る口（relay）。Actor とは別の呼び出しとして数える
   const scripted = llm.name === "scripted" || Boolean(o.provider);
   const relayLlm = si && si.mode === "relay" && !scripted ? withBudget(createProvider({ kind: o.llm, model: si.model, profile: "isolated" }), o.budget) : null;

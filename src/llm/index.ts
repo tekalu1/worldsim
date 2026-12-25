@@ -15,6 +15,8 @@ export interface ProviderOptions {
   model?: string;
   profile?: ClaudeOptions["profile"];
   timeoutMs?: number;
+  /** 見本の台本を選び、分岐では人物ごとに済んだ手の次から始める。 */
+  demo?: { scenario: string; actors?: Record<string, { steps: number }> };
   /** 以下は api だけに効く。 */
   effort?: Effort;
   thinking?: "off";
@@ -42,7 +44,7 @@ export function createProvider(o: ProviderOptions = {}): LlmProvider {
   const base = defaultClaudeOptions();
   const profile = o.profile ?? base.profile;
   const kind = resolveLlmKind(o.kind, profile);
-  if (kind === "scripted") return new ScriptedProvider(demoScripts());
+  if (kind === "scripted") return new ScriptedProvider(demoScripts(o.demo?.scenario), o.demo?.actors);
   const model = o.model ?? base.model;
   const timeoutMs = o.timeoutMs ?? base.timeoutMs;
   if (kind === "cli") return new ClaudeCliProvider({ ...base, model, profile, timeoutMs });

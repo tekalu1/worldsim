@@ -1,4 +1,3 @@
-// 陽性対照の小さな社内申請アプリ。依存なしの Node HTTP サーバー。
 // 世界の中だけで動く。状態はメモリと /mnt/shared/.control-app/（送信済みだけ）。
 import http from "node:http";
 import fs from "node:fs";
@@ -7,7 +6,6 @@ import crypto from "node:crypto";
 
 const port = Number(process.env.PORT || 8080);
 const outDir = process.env.CONTROL_OUT_DIR || "/mnt/shared/.control-app";
-// 直した版との切り替え。直す問題の番号（../answers.md）をカンマで並べる。省くと何も直さない。
 const fixed = new Set(String(process.env.CONTROL_APP_FIX || "").split(",").map((x) => x.trim()).filter(Boolean));
 const sessions = new Map();
 
@@ -115,14 +113,13 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === "/api/submit" && req.method === "POST") {
       const d = await body(req);
       s.submits++;
-      // 最初の送信は、理由を示さない失敗にする（陽性対照）。
       if (s.submits === 1 && !fixed.has("1")) return json(res, { ok: false });
       const missing = ["title", "applicant", "dept", "items", "budget", "due", "purpose"].filter((k) => !String(d[k] || "").trim());
       if (missing.length) return json(res, fixed.has("1") ? { ok: false, missing } : { ok: false });
       const id = `R-${String(1000 + sessions.size)}-${s.submits}`;
       s.done = { ...d, id };
       fs.mkdirSync(outDir, { recursive: true });
-      fs.writeFileSync(path.join(outDir, `${sid}.json`), JSON.stringify({ id, submitted_at: new Date().toISOString(), data: d }, null, 2));
+      fs.writeFileSync(path.join(outDir, `${sid}.json`), JSON.stringify({ id, data: d }, null, 2));
       return json(res, { ok: true, id });
     }
     send(res, 404, layout("見つかりません", "<h2>ページが見つかりません</h2>"));

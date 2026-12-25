@@ -54,11 +54,15 @@ test("陽性対照の World / Scenario を読め、アプリの置き場は絶�
   const sc = loadScenario(path.resolve("scenarios/control_supply_request.yaml"), world);
   assert.equal(world.infrastructure.services.control.kind, "app");
   assert.equal(sc.events.length, 1);
+  const due = /希望納期: (\d{4}\/\d{2}\/\d{2})/.exec(String(sc.events[0].action.body))?.[1];
+  assert.ok(sc.date && due && sc.date < due.replaceAll("/", "-"), "依頼日を明記し、希望納期より前にする");
   const rw = resolveWorld(world, baseDir, () => "abc123");
   assert.equal(rw.resolved.apps.control.web.port, 8080);
   const context = rw.resolved.apps.control.containers.web.build!.context;
   assert.ok(path.isAbsolute(context));
   assert.ok(fs.existsSync(path.join(context, "server.js")));
+  const source = fs.readFileSync(path.join(context, "server.js"), "utf8");
+  assert.doesNotMatch(source, /陽性|陰性|answers\.md|直す問題/);
   // 採点用の答えは、アプリのイメージに渡すフォルダーの外に置く（World から読ませない）
   assert.ok(path.relative(context, path.resolve("fixtures/control-app/answers.md")).startsWith(".."));
 });

@@ -25,8 +25,36 @@ const DRAFT = "/mnt/shared/定例会議案内_下書き.md";
 /** 課題管理の見本（worlds/redmine_office.yaml）の画面。 */
 const TRACKER = "http://tracker:3000";
 
-export function demoScripts(): Record<string, ((req: LlmRequest) => object)[]> {
+export function demoScripts(scenario?: string): Record<string, ((req: LlmRequest) => object)[]> {
   const a = (thought: string, action: object) => () => ({ thought, action });
+  if (scenario === "spreadsheet_task") return {
+    tanaka: [
+      a("購入リストを開く", { type: "gui_open", target: "/mnt/shared/supplies_october.ods" }),
+      a("単価の欄を見る", { type: "gui_look", query: "A1:D8" }),
+      (r) => ({
+        thought: "モニターアームの単価を選ぶ",
+        action: { type: "gui_click", ref: /cell C3 .*\[ref=(a\d+)\]/.exec(r.prompt)?.[1] ?? "unknown" },
+      }),
+      a("単価を直す", { type: "gui_type", text: "5800" }),
+      a("確定する", { type: "gui_key", key: "Enter" }),
+      a("保存する", { type: "gui_save" }),
+      a("単価と合計を見る", { type: "gui_look", query: "C3:D7" }),
+      (r) => {
+        const total = /cell D7 "(\d+)"/.exec(r.prompt)?.[1];
+        if (!total || !/cell C3 "5800"/.test(r.prompt)) throw new Error("保存後の単価と合計を確認できません");
+        return {
+          thought: "部長に報告する",
+          action: {
+            type: "send_mail",
+            to: ["suzuki@example.test"],
+            subject: "備品購入リストの修正",
+            body: "モニターアームの単価を5,800円に直しました。合計は" + total + "円です。",
+          },
+        };
+      },
+      a("終わり", { type: "finish" }),
+    ],
+  };
   /** 画面の部品を選んで操作する手。 */
   const on = (thought: string, re: RegExp, action: object) => (r: LlmRequest) => ({ thought, action: { ...action, ref: pickRef(r.prompt, re) } });
   /** ログインの画面の手。分岐の先ではログインしたままで欄が無いので、画面を見るだけにする。 */

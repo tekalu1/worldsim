@@ -14,8 +14,21 @@ import {
 import type { ActorState } from "../src/core/actor.ts";
 import { Engine, type EngineActor, type TurnResult } from "../src/core/engine.ts";
 import { parseClock, ScenarioSchema } from "../src/core/schema.ts";
+import { makeProvider } from "../src/run.ts";
 
 const t = (s: string) => parseClock(s);
+
+test("依頼直後の分岐では人物ごとに台本の続きを読み、確認依頼の後に再び待機しない", async () => {
+  const provider = makeProvider({ llm: "scripted" }, {
+    scenario: "first_task_branch_preconfig",
+    actors: { tanaka: { steps: 5 }, sato: { steps: 3 } },
+  });
+  const next = async (actorId: string, prompt = "") =>
+    JSON.parse((await provider.complete({ actorId, prompt, system: "" })).text).action;
+  assert.equal((await next("tanaka")).type, "inbox");
+  assert.equal((await next("sato")).type, "inbox");
+  assert.deepEqual(await next("sato", "- [m1] 田中 件名: 下書きの確認のお願い"), { type: "read_mail", id: "m1" });
+});
 
 test("--checkpoint-at / --checkpoint-on の指定を読む", () => {
   const specs = parseCheckpointSpecs(["09:30", "10:00,10:30"], ["work-request", "deploy-pleiad:before"]);
