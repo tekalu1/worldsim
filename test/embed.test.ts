@@ -86,7 +86,7 @@ const judge: ScriptStep[] = [
     const m = /事実 (f\d+) 失敗 APP_REJECTED/.exec(req.prompt) ?? /(f\d+)[^\n]*APP_REJECTED/.exec(req.prompt);
     return {
       findings: m
-        ? [{ title: "上限で断られる", signature: "submit: 上限で断られる", cause: "app_ux", effect: "goal_not_reached", actor: "sato", evidence: { facts: [m[1]] }, observed: "申請が断られた", impact: "承認まで進まない" }]
+        ? [{ title: "上限で断られる", signature: "submit: 上限で断られる", cause: "app_ux", effect: "goal_not_reached", actor: "sato", evidence: { facts: [m[1]] }, observed: "申請が断られた", impact: "承認まで進まない", root_cause: "入力時に上限が見えない", fix: "入力欄に上限を示す" }]
         : [],
     };
   },
@@ -135,6 +135,8 @@ test("比較: 決まりを変えた前後で、目標と課題の違いが出る
   const after = await simulate(base(5000));
   assert.equal(before.issues.length, 1);
   assert.equal(before.issues[0].examples[0].actor, "sato");
+  assert.equal(before.issues[0].examples[0].rootCause, "入力時に上限が見えない");
+  assert.equal(before.issues[0].examples[0].fix, "入力欄に上限を示す");
   assert.equal(before.trials[0].timeline[0].ok, false);
   assert.match(before.trials[0].timeline[0].result, /受け付けません/);
   const d = await compare(JSON.parse(JSON.stringify(before)), after);

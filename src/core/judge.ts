@@ -464,7 +464,10 @@ const WINDOW_NOTE = `記録は、摩擦の候補（エラー・失敗した操�
 /** 対象のソフトと、World の道具を、Judge に伝える文。サービスの種類ごとの言い方は、登録された部品が持つ。 */
 export function describeTarget(world: any, parts: WorldParts): string {
   const services = Object.entries<any>(world?.infrastructure?.services ?? {});
-  const target = services.flatMap(([name, s]) => parts.services.get(s?.kind)?.describe?.(name, s) ?? []);
+  const target = services.flatMap(([name, s]) => {
+    const service = parts.services.get(s?.kind);
+    return (service ? service.describe?.(name, s) : parts.recordedDescriptions.get(s?.kind)?.(name)) ?? [];
+  });
   const tools = services.flatMap(([, s]) => parts.services.get(s?.kind)?.tool ?? []);
   return `- 対象のソフト（摩擦の原因が「ソフトの作り」になりうるのは、これだけ）: ${target.join("、") || "（世界の中のアプリ）"}
 - 職場の人が使う道具（対象ではない。ここでの詰まりは app_ux にしない）: ${[...tools, "声での連絡（say）"].join("・")}`;

@@ -37,6 +37,8 @@ export interface EventKind<A extends { kind: string } = any> {
 
 export class WorldParts {
   readonly services = new Map<string, ServiceKind>();
+  /** 記録の分析だけに使う旧形式の説明。新しい世界の検証では受け付けない。 */
+  readonly recordedDescriptions = new Map<string, (name: string) => string>();
   readonly events = new Map<string, EventKind>();
 
   service<S extends { kind: string }>(def: ServiceKind<S>): this {

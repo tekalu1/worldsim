@@ -5,5 +5,7 @@ import { registerBasics } from "./basic.ts";
 import { registerPleiad } from "./pleiad.ts";
 
 export function defaultParts(): WorldParts {
-  return registerPleiad(registerBasics(createParts()).service(appKind));
+  const parts = registerPleiad(registerBasics(createParts()).service(appKind));
+  parts.recordedDescriptions.set("web_app", (name) => `${name}（ブラウザーで使う業務アプリ）`);
+  return parts;
 }

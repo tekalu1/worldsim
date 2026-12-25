@@ -419,6 +419,14 @@ test("judgeTrial: mode=full は全部の行を渡す。窓より長い", async (
   assert.equal(a.calls.length, 1, "判定が無ければ確かめる段は呼ばない");
 });
 
+test("describeTarget: 旧形式の記録でも対象を落とさず、新しい世界では旧形式を受け付けない", () => {
+  const parts = defaultParts();
+  const services = { portal: { kind: "web_app", path: "./app", port: 8080 }, desk: { kind: "app", description: "予約窓口" } };
+  const target = describeTarget({ infrastructure: { services } }, parts);
+  assert.match(target, /portal（ブラウザーで使う業務アプリ）、予約窓口/);
+  assert.equal(parts.services.has("web_app"), false);
+});
+
 test("describeTarget: kind=pleiad だけが対象。メール・共有フォルダーは道具", () => {
   const t = describeTarget({ infrastructure: { services: { pleiad: { kind: "pleiad", repo: "/x" }, mail: { kind: "mailpit" }, shared: { kind: "shared_folder" } } } }, defaultParts());
   assert.match(t, /対象のソフト.*: pleiad/);

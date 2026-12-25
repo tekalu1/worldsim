@@ -222,7 +222,11 @@ export async function simulate(o: SimulateOptions): Promise<SimulationResult> {
                 rate: c.rate,
                 examples: c.members.flatMap((m) => {
                   const f = j.trials.find((t) => t.trial === m.trial)?.findings[m.index];
-                  return f ? [{ trial: m.trial, actor: f.actor, time: f.evidence.time ?? "", observed: f.observed, impact: f.impact }] : [];
+                  if (!f) return [];
+                  return [{
+                    trial: m.trial, actor: f.actor, time: f.evidence.time ?? "", observed: f.observed, impact: f.impact,
+                    rootCause: f.root_cause, fix: f.fix,
+                  }];
                 }),
               } satisfies Issue,
             ],

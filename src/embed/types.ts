@@ -133,7 +133,16 @@ export interface Issue {
   reached: number;
   trials: number;
   rate: number;
-  examples: { trial: number; actor: string; time: string; observed: string; impact: string }[];
+  examples: {
+    trial: number;
+    actor: string;
+    time: string;
+    observed: string;
+    impact: string;
+    /** 評価役がこの事例で挙げた原因と改善案。 */
+    rootCause?: string;
+    fix?: string;
+  }[];
 }
 
 export interface SimulationResult {
