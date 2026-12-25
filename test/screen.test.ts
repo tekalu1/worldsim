@@ -110,6 +110,48 @@ describe("composeScreen（文字だけ）", () => {
   });
 });
 
+describe("選択の一覧と日付の欄（文字だけ）", () => {
+  const items = [
+    { label: "選んでください", value: "", disabled: false },
+    { label: "消耗品", value: "a", disabled: false },
+    { label: "事務用の消耗品", value: "b", disabled: false },
+    { label: "廃止", value: "c", disabled: true },
+  ];
+  test("項目の文字の一致、値の一致、1 件だけの部分一致の順で選ぶ。無ければ選べる項目を返す", () => {
+    assert.deepEqual(S.pickOptions(items, ["消耗品"], false), [1]);
+    assert.deepEqual(S.pickOptions(items, ["b"], false), [2]);
+    assert.deepEqual(S.pickOptions(items, ["事務用"], false), [2]);
+    assert.throws(() => S.pickOptions(items, ["消耗"], false), /「消耗」という項目は一覧にありません。選べる項目: 選んでください、消耗品、事務用の消耗品/);
+    assert.throws(() => S.pickOptions(items, ["廃止"], false), /今は選べない項目/);
+    assert.throws(() => S.pickOptions(items, ["消耗品", "b"], false), /1 つだけ/);
+    assert.deepEqual(S.pickOptions(items, ["消耗品", "b"], true), [1, 2]);
+  });
+
+  test("日付・時刻・数は、人の書き方を欄の受け取る形にする", () => {
+    assert.equal(S.normalizeInput("date", "2027/1/5"), "2027-01-05");
+    assert.equal(S.normalizeInput("date", "２０２７年１月５日"), "2027-01-05");
+    assert.equal(S.normalizeInput("time", "9時30分"), "09:30");
+    assert.equal(S.normalizeInput("month", "2027/1"), "2027-01");
+    assert.equal(S.normalizeInput("datetime-local", "2027/1/5 9:30"), "2027-01-05T09:30");
+    assert.equal(S.normalizeInput("number", "１,２００"), "1200");
+    assert.equal(S.normalizeInput("text", "2027/1/5"), "2027/1/5");
+    assert.equal(S.normalizeInput("date", ""), "");
+    assert.throws(() => S.normalizeInput("date", "来週の月曜"), /日付の欄です。2027-01-05 の形で入れてください/);
+  });
+
+  test("長い選択の一覧は、先頭と選ばれている項目だけ残す。番号のある項目（画面に出ている一覧）はまとめない", () => {
+    const many = Array.from({ length: 100 }, (_, i) => `  - option "項目${i}"${i === 90 ? " [selected]" : ""}`);
+    const out: string = S.trimSnapshot(['- combobox "地域" [ref=e1]:', ...many, '- button "保存" [ref=e2]'].join("\n"));
+    const lines = out.split("\n");
+    assert.equal(lines.length, 1 + 40 + 1 + 1 + 1);
+    assert.ok(out.includes('- option "項目90" [selected]'));
+    assert.ok(out.includes("ほか 59 件の項目"), out);
+    assert.equal(lines.at(-1), '- button "保存" [ref=e2]');
+    const shown = Array.from({ length: 50 }, (_, i) => `  - option "行${i}" [ref=e${i + 10}]`).join("\n");
+    assert.equal(S.trimSnapshot(shown), shown);
+  });
+});
+
 const EXE = [
   process.env.WORLDSIM_CHROME,
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -386,6 +428,37 @@ describe("ブラウザーで（ホストの Chrome）", { skip: EXE ? false : "C
     await page.waitForTimeout(1500);
     const { text } = await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }));
     assert.equal(text.split("\n")[0], "［少し前に画面に出て、今は消えている知らせ:「送りました」］");
+  });
+
+  test("選択の一覧・チェックボックス・ラジオ・日付の欄", async () => {
+    await open(`
+      <label for="s">区分</label><select id="s"><option value="">選んでください</option><option value="a">消耗品</option><option value="b">備品</option></select>
+      <label><input type="checkbox" id="c"> 至急</label>
+      <label><input type="radio" name="r" checked> 郵送</label><label><input type="radio" name="r" id="r2"> 手渡し</label>
+      <label>希望日 <input type="date" id="d"></label>`);
+    const snap = async () => (await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }))).text as string;
+    const before = await snap();
+    assert.match(before, /option "選んでください" \[selected\]/);
+    assert.match(before, /option "備品"/);
+    assert.ok(before.includes("（空。薄い字で「年/月/日」と表示）"), before);
+
+    const select = loc(refOf(before, /combobox "区分"/));
+    assert.equal(await S.fieldType(select), "select");
+    await S.preflight(select, "select");
+    assert.deepEqual(await S.selectOptions(select, "備品"), ["備品"]);
+    await loc(refOf(before, /checkbox "至急"/)).click();
+    await loc(refOf(before, /radio "手渡し"/)).click();
+    const date = loc(refOf(before, /textbox "希望日"/));
+    const text = S.normalizeInput(await S.fieldType(date), "2027/1/5");
+    await date.fill(text);
+    assert.equal(await S.verifyFill(date, text, "", async () => {}), null);
+
+    const after = await snap();
+    assert.match(after, /option "備品" \[selected\]/);
+    assert.match(after, /checkbox "至急" \[checked\]/);
+    assert.match(after, /radio "手渡し" \[checked\]/);
+    assert.match(after, /textbox "希望日".*2027-01-05/);
+    assert.equal(await code(S.selectOptions(date, "備品")), "NOT_A_LIST");
   });
 
   test("キーを押す前の、選ばれている所", async () => {

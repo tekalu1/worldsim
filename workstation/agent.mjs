@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { buildRefTable, pickRecovered } from "./refs.mjs";
-import { focusWords, liveRegionWatcher, preflight, readScreen, trimSnapshot, verifyFill } from "./screen.mjs";
+import { fieldType, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, trimSnapshot, verifyFill } from "./screen.mjs";
 
 const HOME = process.env.HOME || os.homedir();
 const MAILPIT = process.env.WS_MAILPIT_URL || "http://mailpit:8025";
@@ -171,19 +171,30 @@ async function browserOp(op, a) {
     await settle();
     return { ...(await observePage(shot)), action_note: target?.name ? `「${target.name}」を押しました。` : "押しました。" };
   }
-  if (op === "browser.fill") {
+  if (op === "browser.fill" || op === "browser.select") {
     let note = null;
     let target = null;
+    let chosen = null;
     try {
       const loc = await resolveRef(a.ref, { noRecover: a.no_recover });
-      target = await preflight(loc, "fill");
-      await loc.fill(String(a.text ?? ""), { timeout: 5000 });
-      // 入れた後に欄の中身を読み直す。入っていなければ失敗（Playwright は入らなくても成功を返すことがある）
-      note = await verifyFill(loc, a.text, target?.value, settle);
+      const type = await fieldType(loc);
+      // 選択の一覧に文字を打つと、人はその項目が選ばれる。fill で来ても同じに扱う
+      const picking = op === "browser.select" || type === "select";
+      target = await preflight(loc, picking ? "select" : "fill");
+      if (picking) {
+        chosen = await selectOptions(loc, op === "browser.select" ? a.option : String(a.text ?? ""));
+        await settle();
+      } else {
+        const text = normalizeInput(type, a.text);
+        await loc.fill(text, { timeout: 5000 });
+        // 入れた後に欄の中身を読み直す。入っていなければ失敗（Playwright は入らなくても成功を返すことがある）
+        note = await verifyFill(loc, text, target?.value, settle);
+      }
     } catch (e) {
       throw classify(e);
     }
-    const head = target?.name ? `「${target.name}」の欄に入れました。` : "欄に入れました。";
+    const name = target?.name ? `「${target.name}」` : "";
+    const head = chosen ? `${name ? `${name}の一覧で` : ""}「${chosen.join("」「")}」を選びました。` : name ? `${name}の欄に入れました。` : "欄に入れました。";
     return { ...(await observePage(shot)), action_note: note ? `${head}${note}` : head };
   }
   if (op === "browser.press") {
@@ -207,7 +218,7 @@ function classify(e) {
   const msg = full.split("\n")[0].slice(0, 300);
   // Playwright の call log（「何に遮られたか」「何回リトライしたか」）は診断に要るので detail に残す
   const detail = full.slice(0, 2000);
-  if (["BAD_REF", "ELEMENT_GONE", "INERT", "DISABLED", "READONLY", "CLICK_INTERCEPTED", "VALUE_NOT_SET"].includes(e.code)) return e;
+  if (["BAD_REF", "ELEMENT_GONE", "INERT", "DISABLED", "READONLY", "CLICK_INTERCEPTED", "VALUE_NOT_SET", "NOT_A_LIST", "NO_SUCH_OPTION"].includes(e.code)) return e;
   // 手前に別の要素（ダイアログなど）が重なって押せない = アプリの画面の事実。Actor には見たままを返し、原因の要素は detail にだけ残す
   if (/intercepts pointer events/.test(full)) return Object.assign(new Error("押せませんでした（手前に別の要素が重なっています）"), { code: "CLICK_INTERCEPTED", detail });
   if (/Timeout/.test(msg)) return Object.assign(new Error(`要素を操作できませんでした（見つからない/隠れている/時間切れ）: ${msg}`), { code: "ELEMENT_TIMEOUT", detail });

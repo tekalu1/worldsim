@@ -5,6 +5,8 @@ export const ActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goto"), url: z.string().min(1) }),
   z.object({ type: z.literal("click"), ref: z.string().min(1) }),
   z.object({ type: z.literal("fill"), ref: z.string().min(1), text: z.string() }),
+  /** 選択の一覧から項目を選ぶ（option は項目の文字。複数選べる一覧は配列）。 */
+  z.object({ type: z.literal("select"), ref: z.string().min(1), option: z.union([z.string(), z.array(z.string()).min(1)]) }),
   z.object({ type: z.literal("press"), key: z.string().min(1) }),
   z.object({ type: z.literal("look") }),
   // デスクトップ付き Workstation の GUI（LibreOffice など）。ref は gui_look の出力の番号。
@@ -122,7 +124,7 @@ function parseAppCall(def: CustomAction, raw: unknown): { ok: true; call: AppCal
   return { ok: true, call: { type: "app", name: def.name, args, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 30 } };
 }
 
-export const isBrowserAction = (a: Action): boolean => ["goto", "click", "fill", "press", "look"].includes(a.type);
+export const isBrowserAction = (a: Action): boolean => ["goto", "click", "fill", "select", "press", "look"].includes(a.type);
 export const isGuiAction = (a: Action): boolean => a.type.startsWith("gui_");
 
 /** 1 手が仮想時間で何ミリ秒かかるか（論理的な所要時間。LLM の待ちは入れない）。 */
@@ -132,6 +134,7 @@ export function durationMs(a: Action): number {
     case "goto": return 8 * s;
     case "click": return 3 * s;
     case "fill": return 6 * s + Math.min(a.text.length * 80, 120 * s);
+    case "select": return 4 * s;
     case "press": return 2 * s;
     case "look": return 1 * s;
     case "gui_open": return 15 * s;
