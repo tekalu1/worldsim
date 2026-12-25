@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { retryNote, schemas } from "./judge-json.ts";
 import { extractJson } from "./actions.ts";
-import { type Cluster, type Finding, buildTimeline, describeTarget } from "./judge.ts";
+import { type Cluster, type Finding, timelineWithScreens, renderTimeline, describeTarget } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import type { WorldParts } from "./parts.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
@@ -95,7 +95,7 @@ ${people}
 ${meta.stop_reason ?? "?"}
 
 ## 記録（時刻順）
-${buildTimeline(facts, steps)}`;
+${renderTimeline(timelineWithScreens(store, world, parts, facts, steps).rows).text}`;
   const usage: TrialRecheck["llm"] = { calls: 0, cost_usd: 0, wall_ms: 0 };
   const done = new Map<string, IssueCheck>();
   const ordered = blindOrder(issues);

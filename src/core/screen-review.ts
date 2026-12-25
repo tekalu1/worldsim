@@ -10,7 +10,7 @@ export const SCREEN_SYSTEM = `対象アプリの操作直後の画面を点検�
 人の反応は問わない。同じ原因は代表1件。JSONのみ。なければ findings は空配列。
 {"findings":[{"step":1,"quotes":["原文A","原文B"],"title":"短い題","observed":"なぜ両立しないか","root_cause":"原因","fix":"改善案"}]}`;
 
-interface Screen {
+export interface Screen {
   step: number;
   actor: string;
   fact: string;
@@ -22,30 +22,63 @@ interface Screen {
 
 const clean = (s: string) => s.replace(/ \[(?:ref=(?:f\d+)?e\d+|active)\]/g, "").trim();
 
-export function collectScreens(store: RecordStore, steps: ActorStepRecord[], facts: FactBase[], hosts: Set<string>) {
+// 同じ文字が複数回出ても、出現順に対応付ける。挿入で後続の行番号がずれただけなら移動ではない。
+function difference(before: string[], after: string[], route: string) {
+  const positions = new Map<string, number[]>();
+  for (let i = before.length - 1; i >= 0; i--) {
+    const line = before[i];
+    if (!positions.has(line)) positions.set(line, []);
+    positions.get(line)!.push(i);
+  }
+  const used = new Set<number>();
+  const added: string[] = [], moved: string[] = [];
+  let last = -1;
+  for (const [i, line] of after.entries()) {
+    const old = positions.get(line)?.pop();
+    if (old === undefined) added.push(`+${i + 1} ${line}`);
+    else {
+      used.add(old);
+      if (old < last) moved.push(`順序 ${old + 1}→${i + 1} ${line}`);
+      last = Math.max(last, old);
+    }
+  }
+  if (used.size * 2 < Math.max(before.length, after.length))
+    return `大幅変更（差は省略） ${route} ${after[0] ?? ""} ${after.find(l => l.startsWith("- heading")) ?? ""}`;
+  const removed = before.flatMap((line, i) => used.has(i) ? [] : [`−${i + 1} ${line}`]);
+  // 最初の入れ替わりは、長い一覧でも新旧を並べて残す。
+  return [moved.shift(), removed.shift(), added.shift(), ...moved, ...removed, ...added].filter(Boolean).join(" / ");
+}
+
+export function collectScreens(store: RecordStore, steps: ActorStepRecord[], facts: FactBase[], hosts: Set<string>, changes?: Map<ActorStepRecord, string>) {
   const results = new Map(facts.filter(f => f.type === "action_result").map(f => [f.step, f]));
   const seen = new Set<string>();
-  const previous = new Map<string, string>();
+  const previous = new Map<string, { raw: string; lines: string[] }>();
   const screens: Screen[] = [];
   for (const s of steps) {
     const a = s.action as { type?: string; ref?: string };
     if (!s.snapshot || !/^snapshots\/[^/\\]+\.txt$/.test(s.snapshot) || a?.type?.startsWith("gui_")) continue;
+    const before = previous.get(s.actor);
+    previous.delete(s.actor);
     const raw = store.readText(s.snapshot);
     if (!raw) continue;
     const [title, address, ...lines] = raw.split(/\r?\n/);
-    const before = previous.get(s.actor);
-    previous.delete(s.actor);
     if (!URL.canParse(address)) continue;
     const url = new URL(address);
     if (!hosts.has(url.hostname) || !/^https?:$/.test(url.protocol)) continue;
-    previous.set(s.actor, raw);
-    const result = results.get(s.step);
-    if (!result?.id || result.actor !== s.actor || result.ok === false) continue;
-    const control = a.ref ? before?.split("\n").find(l => l.includes("[ref=" + a.ref + "]")) ?? "" : "";
     // スクロールの案内に写した見出しは、アプリが二度表示した証拠にはしない。
     const body = [title, ...lines.map(l => /^  …\((?:上部|中ほど|下部)は省略\)/.test(l) ? "…" : l)].join("\n");
     const text = body.split("\n").map(clean).filter(l => l && l !== "- generic:").join("\n");
     const route = url.origin + url.pathname.replace(/\/(?:\d+|[a-f0-9-]{24,})(?=\/|$)/gi, "/:id");
+    const current = text.split("\n");
+    previous.set(s.actor, { raw, lines: current });
+    const result = results.get(s.step);
+    if (!result?.id || result.actor !== s.actor) continue;
+    const control = a.ref ? before?.raw.split("\n").find(l => l.includes("[ref=" + a.ref + "]")) ?? "" : "";
+    if (before && changes) {
+      const diff = difference(before.lines, current, route);
+      if (diff) changes.set(s, (control ? clean(control).slice(0, 50) + " → " : "") + diff);
+    }
+    if (result.ok === false) continue;
     const key = route + "\n" + text;
     if (!text || seen.has(key)) continue;
     seen.add(key);

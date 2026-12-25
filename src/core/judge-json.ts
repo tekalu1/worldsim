@@ -17,9 +17,9 @@ export const schemas: Record<string, Schema> = {
   "judge-work": findings,
   "judge-screen": object({ findings: array(object({ step: int, quotes: strings, title: str, observed: str, root_cause: str, fix: str })) }),
   "judge-verify": object({ reviews: array(object({
-    i: int, verdict: str, reason: str, into: int, cause: str, work_process_kind: str,
+    i: int, verdict: str, simulation_quote: str, simulation: { type: "string", enum: ["explained", "possible", "no"] }, reason: str, into: int, cause: str, work_process_kind: str,
     changes: object(body, []), parts: array(object(finding, ["title", "root_cause", "fix", "signature", "observed", "impact"])),
-  }, ["i", "verdict"])) }),
+  }, ["i", "verdict", "simulation"])) }),
   "judge-visual": object({ decision: str, reason: str, screen: str, element: str }),
   "judge-cluster": object({ clusters: array(object({ title: str, members: strings })) }),
   recheck: object({ results: array(object({ id: str, reached: bool, occurred: bool, facts: strings, reason: str })) }),
