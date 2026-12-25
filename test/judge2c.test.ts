@@ -1,5 +1,7 @@
 // Phase 2c の Judge: 窓の取り出し・重さの数字・cause の自己矛盾の検査・同じまとまりの cause をそろえる。
 // LLM は使わない（決まった答えを返す偽物）。
+import { defaultParts } from "../src/parts/index.ts";
+import { fsStore } from "../src/store-fs.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -21,7 +23,7 @@ import {
   type TrialJudgement,
 } from "../src/judge.ts";
 import type { LlmProvider, LlmRequest } from "../src/llm/types.ts";
-import type { ActorStepRecord, FactBase } from "../src/logs.ts";
+import type { ActorStepRecord, FactBase } from "../src/core/records.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-j2c-"));
 
@@ -176,16 +178,16 @@ test("checkCauses: 本文から引用できる食い違いだけ cause を直す
     baseFinding({ title: "依頼メールを見落とした", cause: "app_ux", observed: "メールの作りに問題は無く、読み落としが主因だった。", impact: "部長へ聞き直した" }),
     baseFinding({ title: "ボタンが無い", cause: "app_ux", observed: "送信ボタンが画面の外にあった。" }),
     baseFinding({ title: "引用が嘘", cause: "app_ux", observed: "画面の言葉が分かりにくい。" }),
-    baseFinding({ title: "同じ cause", cause: "agent_blocked", observed: "読み落とした。" }),
+    baseFinding({ title: "同じ cause", cause: "simulation_artifact", observed: "読み落とした。" }),
   ];
   const llm = new ScriptedProvider({
     "judge-cause-check": [
       {
         checks: [
-          { i: 0, contradiction: true, quote: "メールの作りに問題は無く、読み落としが主因", suggested_cause: "agent_blocked", reason: "本文が人の側の読み落としと書いている" },
+          { i: 0, contradiction: true, quote: "メールの作りに問題は無く、読み落としが主因", suggested_cause: "simulation_artifact", reason: "本文が人の側の読み落としと書いている" },
           { i: 1, contradiction: false },
-          { i: 2, contradiction: true, quote: "ソフトの作りは完璧だった", suggested_cause: "agent_blocked", reason: "本文に無い" },
-          { i: 3, contradiction: true, quote: "読み落とした", suggested_cause: "agent_blocked" },
+          { i: 2, contradiction: true, quote: "ソフトの作りは完璧だった", suggested_cause: "simulation_artifact", reason: "本文に無い" },
+          { i: 3, contradiction: true, quote: "読み落とした", suggested_cause: "simulation_artifact" },
         ],
       },
     ],
@@ -193,8 +195,8 @@ test("checkCauses: 本文から引用できる食い違いだけ cause を直す
   const u = usage();
   const n = await checkCauses(findings, "- 対象のソフト: Pleiad", llm, u);
   assert.equal(n, 1);
-  assert.equal(findings[0].cause, "agent_blocked");
-  assert.deepEqual(findings[0].cause_check, { result: "changed", from: "app_ux", to: "agent_blocked", quote: "メールの作りに問題は無く、読み落としが主因", reason: "本文が人の側の読み落としと書いている" });
+  assert.equal(findings[0].cause, "simulation_artifact");
+  assert.deepEqual(findings[0].cause_check, { result: "changed", from: "app_ux", to: "simulation_artifact", quote: "メールの作りに問題は無く、読み落としが主因", reason: "本文が人の側の読み落としと書いている" });
   assert.equal(findings[1].cause, "app_ux");
   assert.equal(findings[2].cause, "app_ux", "本文に無い引用では直さない");
   assert.equal(findings[2].cause_check?.result, "kept");
@@ -217,9 +219,9 @@ test("checkAppUxVisually: app_ux の候補だけ画面の写真を渡し、設�
   const f = baseFinding({ title: "ようこそダイアログが入力欄を覆う", steps: [20], evidence: { facts: ["f0002"], screenshots: ["screenshots/020-tanaka.jpg"] } });
   const llm = new ScriptedProvider({ "judge-visual": [{ decision: "designed_behavior", reason: "中央のようこそモーダルで進め方が分かる", screen: "会話", element: "onboarding" }] });
   const u = usage();
-  const r = await checkAppUxVisually(f, d, steps, "- 対象のソフト: Pleiad", llm, u);
+  const r = await checkAppUxVisually(f, fsStore(d), steps, "- 対象のソフト: Pleiad", llm, u);
   assert.equal(r.changed, true);
-  assert.equal(f.cause, "agent_blocked");
+  assert.equal(f.cause, "simulation_artifact");
   assert.equal(f.visual_check?.input, "image");
   assert.equal(f.visual_check?.result, "designed_behavior");
   assert.match(f.observed, /WorldSim の見え方の差/);
@@ -229,7 +231,7 @@ test("checkAppUxVisually: app_ux の候補だけ画面の写真を渡し、設�
   assert.equal(u.calls, 1);
 
   const g = baseFinding({ evidence: { facts: ["f0002"], screenshots: [] } });
-  const r2 = await checkAppUxVisually(g, d, [], "", llm, usage());
+  const r2 = await checkAppUxVisually(g, fsStore(d), [], "", llm, usage());
   assert.equal(r2.called, false);
   assert.equal(g.visual_check?.result, "unavailable");
 });
@@ -246,7 +248,7 @@ test("checkAppUxVisually: 写真ごとに、その手と同じ人の直前の操
   ];
   const f = baseFinding({ actor: "endo", steps: [19, 20], evidence: { facts: [], screenshots: ["screenshots/020-endo.jpg"] } });
   const llm = new ScriptedProvider({ "judge-visual": [{ decision: "human_reproducible", reason: "r" }] });
-  await checkAppUxVisually(f, d, steps, "", llm, usage());
+  await checkAppUxVisually(f, fsStore(d), steps, "", llm, usage());
   const p = llm.calls[0].prompt;
   assert.match(p, /screenshots\/020-endo\.jpg: 手 #20（endo）の後の画面。直近の操作: #18 「申請一覧」を押しました。 → #19 「内容を確認・修正」を押しました。 → #20 画面を見ました。/);
   assert.doesNotMatch(p, /待ちました/, "別の人の手は混ぜない");
@@ -274,7 +276,7 @@ test("judgeTrial: cause の自己矛盾の検査を先に行い、画面確認�
   const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: tmp() });
   assert.deepEqual(order.filter((x) => x !== "judge"), ["judge-cause-check", "judge-visual"]);
   assert.equal(j.findings[0].visual_check?.result, "worldsim_artifact");
-  assert.equal(j.findings[0].cause, "agent_blocked", "最後の判定は画面確認");
+  assert.equal(j.findings[0].cause, "simulation_artifact", "最後の判定は画面確認");
 });
 
 // ---------- 1 試行の判定 ----------
@@ -315,7 +317,7 @@ test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）�
   const d = trialOnDisk();
   const llm = new ScriptedProvider({
     judge: [{ findings: [judged()] }],
-    "judge-cause-check": [{ checks: [{ i: 0, contradiction: true, quote: "メールの作りに問題は無く", suggested_cause: "agent_blocked", reason: "本文が人の側と書いている" }] }],
+    "judge-cause-check": [{ checks: [{ i: 0, contradiction: true, quote: "メールの作りに問題は無く", suggested_cause: "simulation_artifact", reason: "本文が人の側と書いている" }] }],
   });
   const out = tmp();
   const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: out, visualCheck: false });
@@ -325,7 +327,7 @@ test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）�
   assert.equal(f.severity_by_judge, "high", "Judge が書いた重さは残す");
   // 手 20（sato）→ 22 が 2 分、手 21（tanaka）→ 23 が 2 分
   assert.deepEqual(f.detour, { steps: 2, minutes: 4 });
-  assert.equal(f.cause, "agent_blocked");
+  assert.equal(f.cause, "simulation_artifact");
   assert.equal(f.cause_check?.result, "changed");
   assert.deepEqual(j.fixes, { severity_changed: 1, cause_changed: 1 });
   assert.equal(j.input?.mode, "window");
@@ -357,7 +359,7 @@ test("judgeTrial: mode=full は全部の行を渡す。窓より長い", async (
 });
 
 test("describeTarget: kind=pleiad だけが対象。メール・共有フォルダーは道具", () => {
-  const t = describeTarget({ infrastructure: { services: { pleiad: { kind: "pleiad", repo: "/x" }, mail: { kind: "mailpit" }, shared: { kind: "shared_folder" } } } });
+  const t = describeTarget({ infrastructure: { services: { pleiad: { kind: "pleiad", repo: "/x" }, mail: { kind: "mailpit" }, shared: { kind: "shared_folder" } } } }, defaultParts());
   assert.match(t, /対象のソフト.*: pleiad/);
   assert.match(t, /メール・共有フォルダー・声での連絡/);
 });
@@ -373,16 +375,16 @@ test("alignClusterCauses: 同じまとまりで cause が割れたら多数に�
     llm: usage(),
     findings: [baseFinding({ cause, signature: "同じメールを何度も読み直した", title: "同じメールを何度も読み直した" })],
   });
-  const trials = [mkTrial(1, "agent_blocked"), mkTrial(2, "app_ux"), mkTrial(3, "agent_blocked")];
+  const trials = [mkTrial(1, "simulation_artifact"), mkTrial(2, "app_ux"), mkTrial(3, "simulation_artifact")];
   const clusters: Cluster[] = await clusterFindings(trials, 3, null);
   assert.equal(clusters.length, 1);
   const n = alignClusterCauses(trials, clusters);
   assert.equal(n, 1);
-  assert.equal(trials[1].findings[0].cause, "agent_blocked");
+  assert.equal(trials[1].findings[0].cause, "simulation_artifact");
   assert.equal(trials[1].findings[0].cause_check?.result, "changed");
-  assert.equal(clusters[0].cause, "agent_blocked");
+  assert.equal(clusters[0].cause, "simulation_artifact");
 
-  const tie = [mkTrial(1, "agent_blocked"), mkTrial(2, "app_ux")];
+  const tie = [mkTrial(1, "simulation_artifact"), mkTrial(2, "app_ux")];
   const tc = await clusterFindings(tie, 2, null);
   assert.equal(alignClusterCauses(tie, tc), 0, "同数は決められないので変えない");
 });

@@ -1,43 +1,14 @@
 // World / Scenario の定義（仕様 02 章）。Rules 層・Preconditions 層は置かない。
-// 硬い制約は Docker/OS/アプリの現実に置き、業務上の決まりは世界の中の情報（共有フォルダーの手順書・お知らせメール・Actor の初期知識）に置く。
+// 硬い制約は実行環境と対象アプリの現実に置き、業務上の決まりは世界の中の情報（共有フォルダーの手順書・お知らせメール・Actor の初期知識）に置く。
+// サービスの種類とイベントの種類は、ここでは kind という名前だけを持つ。中身の検証は、登録された種類ごとの定義（parts.ts）に渡す。
 import { z } from "zod";
-import { AiStandInSchema } from "./standin.ts";
 
 const id = z.string().regex(/^[a-z][a-z0-9_-]*$/, "id は小文字英数・_・- のみ（先頭は英字）");
 const proficiency = z.enum(["low", "mid", "high"]);
 
 // ---------- World ----------
-export const ServiceSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("pleiad"),
-    /** 対象アプリのリポジトリ（git archive の元）。 */
-    repo: z.string(),
-    /** 版を固定する git の ref。省略は HEAD。 */
-    ref: z.string().default("HEAD"),
-    port: z.number().int().default(7420),
-    env: z.record(z.string(), z.string()).default({}),
-    /** AI バックエンドの代役（.cache の写しにだけ当てる差し替え。src/standin.ts）。省くと fake のまま。 */
-    ai_stand_in: AiStandInSchema.optional(),
-  }),
-  z.object({ kind: z.literal("mailpit") }),
-  z.object({
-    kind: z.literal("web_app"),
-    /** 小さな対象 Web アプリの置き場（World YAML からの相対パス可）。server.js を workstation イメージの node で動かす。 */
-    path: z.string(),
-    port: z.number().int().default(8080),
-  }),
-  z.object({
-    kind: z.literal("shared_folder"),
-    /** 初期ファイル。source は World YAML からの相対パス。 */
-    files: z
-      .array(
-        z
-          .object({ path: z.string(), source: z.string().optional(), content: z.string().optional(), content_base64: z.string().optional() })
-          .refine((f) => [f.source, f.content, f.content_base64].filter((x) => x !== undefined).length === 1, "source・content・content_base64 のどれか 1 つ"),
-      )
-      .default([]),
-  }),
-]);
+/** 世界に立てるサービス。kind 以外の項目は、その種類の定義（parts.ts の ServiceKind）が決める。 */
+export const ServiceSchema = z.looseObject({ kind: z.string().min(1) });
 
 export const WorkstationAppSchema = z.enum(["chromium", "libreoffice", "mail-cli"]);
 
@@ -151,38 +122,8 @@ export const ConditionSchema: z.ZodType<Condition> = z.lazy(() =>
   ]),
 );
 
-export const EventActionSchema = z.discriminatedUnion("kind", [
-  /** メールを世界に差し込む。本文では {{service.<id>.url}} を使える。 */
-  z.object({
-    kind: z.literal("mail"),
-    from: z.string(),
-    from_name: z.string().optional(),
-    to: z.array(z.string()).min(1),
-    subject: z.string(),
-    body: z.string(),
-  }),
-  /** ファイルを共有フォルダー（または端末）に置く。 */
-  z.object({
-    kind: z.literal("file"),
-    workstation: id,
-    path: z.string(),
-    content: z.string(),
-  }),
-  /**
-   * 管理者が前もって済ませた Pleiad の設定を、世界の状態として置く（Deploy / Config）。
-   * Actor には何も告げない（画面とアプリの状態が変わるだけ）。
-   */
-  z.object({
-    kind: z.literal("pleiad_config"),
-    service: id,
-    /** AI のログインを済ませておく。 */
-    login: z.boolean().default(false),
-    /** 作業フォルダーを作り、そこで会話を 1 つ始めておく。 */
-    work_folder: z.string().optional(),
-    /** その会話で最初に送っておく一言（管理者の動作確認）。 */
-    first_message: z.string().optional(),
-  }),
-]);
+/** 世界に起こす出来事。kind 以外の項目は、その種類の定義（parts.ts の EventKind）が決める。 */
+export const EventActionSchema = z.looseObject({ kind: z.string().min(1) });
 
 export const EventSchema = z
   .object({
@@ -209,6 +150,11 @@ export const ScenarioSchema = z.object({
   /** 仮想時計の開始時刻。 */
   start: clock,
   events: z.array(EventSchema).default([]),
+  /**
+   * 目的の達成を見る名前つきの条件。stop.when（終わりまで進んだか）とは別の数字になる。
+   * 名前ごとに、達した Trial の割合が出る。
+   */
+  goals: z.array(z.strictObject({ name: z.string().min(1), when: ConditionSchema })).default([]),
   stop: z.object({ at: clock, when: ConditionSchema.optional() }),
   limits: LimitsSchema,
 });
@@ -219,6 +165,7 @@ export type Actor = z.infer<typeof ActorSchema>;
 export type World = z.infer<typeof WorldSchema>;
 export type Scenario = z.infer<typeof ScenarioSchema>;
 export type ScenarioEvent = z.infer<typeof EventSchema>;
+export type Goal = Scenario["goals"][number];
 export type EventAction = z.infer<typeof EventActionSchema>;
 export type Limits = z.infer<typeof LimitsSchema>;
 

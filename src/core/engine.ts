@@ -93,12 +93,19 @@ export interface EngineHooks {
    * 予定の先頭が決まった、世界が静止している瞬間（手の途中の Actor も、発火の最中のイベントも無い）。Checkpoint を取る場所。
    * 返した StopReason でそこで止める。"again" なら予定を見直してからもう一度ここへ来る（待っている間に予定が変わったとき）。
    */
-  atRest?(now: number, next: { at: number; kind: "event" | "actor"; id: string } | null): Promise<StopReason | "again" | null | void>;
+  atRest?(now: number, next: EngineNext | null): Promise<StopReason | "again" | null | void>;
 }
 
 type Item = { at: number; order: number; seq: number; kind: "event" | "actor"; id: string; version: number };
 
 /** Checkpoint に残すエンジンの状態。仮想時計・各 Actor の次に動ける時刻と待ちの種類・キューに残った未発火のイベント。 */
+/** 次に動く予定。 */
+export interface EngineNext {
+  at: number;
+  kind: "event" | "actor";
+  id: string;
+}
+
 export interface EngineSnapshot {
   now: number;
   actors: Record<string, { next_at: number | null; idle: boolean; interruptible: boolean }>;

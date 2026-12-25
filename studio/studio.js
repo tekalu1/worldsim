@@ -53,7 +53,7 @@ const STATUS = {
   resolved: { label: '解消', ic: 'i-ok', c: 'c-ok', order: 2 },
 };
 const stIcon = (s) => si(STATUS[s].ic, STATUS[s].c, STATUS[s].label);
-const CAUSE_LABEL = { app_ux: 'app_ux', system_error: 'system_error', agent_blocked: 'agent_blocked' };
+const CAUSE_LABEL = { app_ux: 'app_ux', system_error: 'system_error', work_process: 'work_process', simulation_artifact: 'simulation_artifact' };
 
 /* ================= 読み込み ================= */
 async function loadIndex() { state.index = await api('/index'); return state.index; }
@@ -75,7 +75,7 @@ function parseJsonl(text) {
 }
 
 const ERR_TYPES = new Set(['http_error', 'request_failed', 'nav_failed', 'js_console_error', 'js_page_error', 'run_error']);
-const WARN_TYPES = new Set(['outside_target', 'js_dialog', 'repeated_action', 'no_visible_change', 'same_screen_dwell', 'agent_blocked', 'llm_retry', 'actor_gave_up', 'actor_step_cap', 'limit_exceeded', 'checkpoint_missed']);
+const WARN_TYPES = new Set(['outside_target', 'js_dialog', 'repeated_action', 'no_visible_change', 'same_screen_dwell', 'actor_blocked', 'llm_retry', 'actor_gave_up', 'actor_step_cap', 'limit_exceeded', 'checkpoint_missed']);
 // Environment の行に出す事実。分岐の印（branch_restored）は buildTrial が run_meta.branch と合わせて 1 つ作る
 const ENV_TYPES = new Set(['event_fired', 'stop_condition_met', 'limit_exceeded', 'run_error', 'checkpoint_taken', 'checkpoint_missed']);
 const rank = { error: 2, warn: 1 };
@@ -88,7 +88,7 @@ function factSev(f) {
   if (f.type === 'branch_restored' && f.ok === false) return 'error';
   return null;
 }
-function findingSev(f) { return f.severity === 'high' && f.cause !== 'agent_blocked' ? 'error' : 'warn'; }
+function findingSev(f) { return f.severity === 'high' && f.cause !== 'simulation_artifact' ? 'error' : 'warn'; }
 
 const KIND_ICON = {
   inbox: 'i-mail', read_mail: 'i-mail', send_mail: 'i-mail', reply: 'i-mail',
@@ -554,7 +554,7 @@ function renderTransport() {
 
 /* ================= render: analyze ================= */
 function causeChip(c) { return '<span class="cause-chip">' + esc(CAUSE_LABEL[c] || c || '') + '</span>'; }
-function clusterSev(c) { return c.severity === 'high' && c.cause !== 'agent_blocked' ? 'error' : (c.severity === 'low' ? null : 'warn'); }
+function clusterSev(c) { return c.severity === 'high' && c.cause !== 'simulation_artifact' ? 'error' : (c.severity === 'low' ? null : 'warn'); }
 const rateTxt = (c) => c.k + '/' + c.n;
 
 function specStatusHtml(s) {

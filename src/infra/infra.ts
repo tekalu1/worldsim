@@ -7,7 +7,8 @@ import { containerName, generateCompose, projectName } from "./compose.ts";
 import { docker, dockerOk, exec } from "./docker.ts";
 import { connectWorkstation, type RpcClient } from "./rpc.ts";
 import { applyStandIn, SETUP_FILE, standInHash, type AiStandIn } from "../standin.ts";
-import { workstationApps } from "../schema.ts";
+import { workstationApps } from "../core/schema.ts";
+import type { PleiadService } from "../parts/pleiad.ts";
 
 export function findRoot(from = process.cwd()): string {
   let d = path.resolve(from);
@@ -91,11 +92,11 @@ export class Infra {
   }
   get pleiadPort(): number {
     const s = this.services[this.pleiadId];
-    return s.kind === "pleiad" ? s.port : 7420;
+    return s.kind === "pleiad" ? (s as unknown as PleiadService).port : 7420;
   }
   get standIn(): AiStandIn | undefined {
     const s = this.services[this.pleiadId];
-    return s.kind === "pleiad" ? s.ai_stand_in : undefined;
+    return s.kind === "pleiad" ? (s as unknown as PleiadService).ai_stand_in : undefined;
   }
   /** Pleiad のトークン（世界の中の管理者の設定にだけ使う。記録には残さない）。 */
   get token(): string {

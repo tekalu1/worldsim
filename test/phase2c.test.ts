@@ -1,20 +1,21 @@
 // Phase 2c: 作業記憶・中身と順番の終わりの条件・返事をするだけの Actor・交互ループの計測。
+import { fsStore } from "../src/store-fs.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ActorRuntime, type RunContext } from "../src/actor.ts";
+import { ActorRuntime, type RunContext } from "../src/core/actor.ts";
 import { countAlternations, countRereads } from "../src/analyze.ts";
 import { actorDigest, compareActorStates } from "../src/checkpoint.ts";
-import { conditionDirs, evalCondition, fileNameKeys, mailMatches, needsMailBodies, type CondEnv, type MailRec } from "../src/conditions.ts";
+import { conditionDirs, evalCondition, fileNameKeys, mailMatches, needsMailBodies, type CondEnv, type MailRec } from "../src/core/conditions.ts";
 import type { RpcClient, RpcResponse } from "../src/infra/rpc.ts";
 import { loadScenario, loadWorld, parseScenario } from "../src/load.ts";
 import { ScriptedProvider } from "../src/llm/scripted.ts";
-import { RunLog, type ActorStepRecord } from "../src/logs.ts";
-import { READ_MEMORY_LIMITS, readMemoryChars, upsertReadMemory, type ReadMemoryEntry } from "../src/memory.ts";
-import { buildPrompt, renderReadMemory } from "../src/prompt.ts";
-import type { Condition } from "../src/schema.ts";
+import { RunLog, type ActorStepRecord } from "../src/core/records.ts";
+import { READ_MEMORY_LIMITS, readMemoryChars, upsertReadMemory, type ReadMemoryEntry } from "../src/core/memory.ts";
+import { buildPrompt, renderReadMemory } from "../src/core/prompt.ts";
+import type { Condition } from "../src/core/schema.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-p2c-"));
 const world = loadWorld(path.resolve("worlds/pleiad_team.yaml")).world;
@@ -234,7 +235,7 @@ function fakeRpc(f: Fake): RpcClient {
 }
 
 function rig(actorId: string, scripts: ConstructorParameters<typeof ScriptedProvider>[0], fake: Fake) {
-  const log = new RunLog(tmp());
+  const log = new RunLog(fsStore(tmp()));
   const llm = new ScriptedProvider(scripts);
   const woken: string[] = [];
   const ctx: RunContext = {

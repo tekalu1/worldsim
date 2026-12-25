@@ -1,26 +1,12 @@
 // Workstation コンテナの中の agent.mjs と、docker exec -i の標準入出力（JSON Lines）で話す。ポートは開けない。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
+import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "../core/environment.ts";
 
-export interface RpcEvent {
-  ts: string;
-  type: string;
-  [k: string]: unknown;
-}
+export type RpcEvent = WorkstationEvent;
+export type RpcResponse<T = any> = WorkstationResponse<T>;
 
-export interface RpcResponse<T = any> {
-  ok: boolean;
-  result?: T;
-  error?: { code: string; message: string; detail?: string };
-  events: RpcEvent[];
-  /** コンテナ内での処理時間。 */
-  ms: number;
-  /** ホストから見た往復時間。 */
-  rtt: number;
-}
-
-export interface RpcClient {
-  call<T = any>(op: string, args?: Record<string, unknown>, timeoutMs?: number): Promise<RpcResponse<T>>;
+export interface RpcClient extends WorkstationPort {
   close(): Promise<void>;
 }
 

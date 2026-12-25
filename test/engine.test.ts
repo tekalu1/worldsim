@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHeap, Engine, type EngineActor, type TurnResult } from "../src/engine.ts";
+import { createHeap, Engine, type EngineActor, type TurnResult } from "../src/core/engine.ts";
 
 test("ヒープは小さい順に取り出す", () => {
   const h = createHeap<number>((a, b) => a < b);

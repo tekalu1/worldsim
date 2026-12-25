@@ -5,7 +5,8 @@
 //  - プロジェクト名は worldsim- で始める
 import { stringify } from "yaml";
 import type { ResolvedWorld } from "../load.ts";
-import { workstationApps } from "../schema.ts";
+import { workstationApps } from "../core/schema.ts";
+import type { PleiadService } from "../parts/pleiad.ts";
 
 export interface ComposeInput {
   rw: ResolvedWorld;
@@ -32,7 +33,7 @@ export function generateCompose(input: ComposeInput): { project: string; compose
   const ws = rw.world.infrastructure.workstations;
   const pleiadId = Object.keys(services).find((k) => services[k].kind === "pleiad")!;
   const mailId = Object.keys(services).find((k) => services[k].kind === "mailpit")!;
-  const pleiad = services[pleiadId] as Extract<(typeof services)[string], { kind: "pleiad" }>;
+  const pleiad = services[pleiadId] as unknown as PleiadService;
   const webApps = Object.entries(rw.resolved.web_apps ?? {});
   const targetHosts = [pleiadId, ...webApps.map(([id]) => id)];
   const slash = (p: string) => p.replace(/\\/g, "/");

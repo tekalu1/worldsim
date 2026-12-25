@@ -47,7 +47,7 @@ export function buildSystem(actor: Actor, world: World): string {
 - {"type":"inbox"} 自分のメールの一覧を見る
 - {"type":"read_mail","id":"..."} メールを読む（読んだ中身は、あとで見返せるよう「読んだもの」に残る）
 - {"type":"send_mail","to":["a@example.test"],"subject":"...","body":"..."} メールを送る${guiLines}
-- {"type":"say","text":"..."} 同じ部屋にいる人に話しかける
+- {"type":"say","to":"相手の名前","text":"..."} 同じ部屋にいる人に話しかける（to は話しかける相手の名前。部屋の全員に向けるときは省く）
 - {"type":"note","text":"..."} 自分用のメモに書き足す（書いたメモは、この先ずっと見えている）
 - {"type":"wait","minutes":5} しばらく待つ（新しいメール・声かけ・開いている画面の変化があれば、そこで切り上げる）
 - {"type":"finish"} 今やることが全部終わった、またはこれ以上できることが無いとき
@@ -68,7 +68,7 @@ export interface ObservationInput {
   newMailCount: number;
   /** 新しく届いたメールの通知（差出人・件名だけ。メールソフトの通知と同じ程度）。 */
   newMail?: { from: string; subject: string }[];
-  heard: { from: string; text: string }[];
+  heard: { from: string; to?: string; text: string }[];
   lastResult: string | null;
   browser: { url: string; title: string; snapshot: string | null } | null;
   /** 待っている間に、開いていた画面が変わった。 */
@@ -98,7 +98,7 @@ export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: 
     news.push(`新しいメールが ${o.newMailCount} 通届いています。`);
     for (const m of o.newMail ?? []) news.push(`  新着: 差出人 ${m.from} / 件名「${m.subject}」`);
   }
-  for (const h of o.heard) news.push(`${h.from}が話しかけてきました: 「${h.text}」`);
+  for (const h of o.heard) news.push(`${h.from}が${h.to ? `${h.to}に` : ""}話しかけてきました: 「${h.text}」`);
   if (o.screenChanged) news.push("開いているブラウザーの画面が変わりました。");
   if (news.length) obs.push(`## 新しいできごと\n${news.map((n) => (n.startsWith("  ") ? n : `- ${n}`)).join("\n")}`);
   if (o.lastResult !== null) obs.push(`## 直前の操作の結果\n${o.lastResult}`);

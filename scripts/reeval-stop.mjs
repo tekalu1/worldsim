@@ -6,7 +6,7 @@
 // 使い方: node scripts/reeval-stop.mjs <Run のフォルダー> --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml [--json out.json]
 import fs from "node:fs";
 import path from "node:path";
-import { evalCondition, mailCondAsMessage, mailOrderFromFacts, messageMatches, saysFromFacts } from "../dist/src/conditions.js";
+import { evalCondition, mailCondAsMessage, mailOrderFromFacts, messageMatches, saysFromFacts } from "../dist/src/core/conditions.js";
 import { loadScenario, loadWorld } from "../dist/src/load.js";
 
 const args = process.argv.slice(2);

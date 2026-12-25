@@ -4,7 +4,7 @@
 // 規則は、まず Judge が書いた題名・signature（と画面確認で見えた画面・部品）に当て、当たらないときだけ
 // observed・impact・事実の文字に当てる（observed や事実には、別の原因の言葉が混ざりやすいため）。
 import type { Finding } from "./judge.ts";
-import type { FactBase } from "./logs.ts";
+import type { FactBase } from "./records.ts";
 
 export interface CauseKey {
   key: string;
@@ -21,22 +21,37 @@ export interface CauseKey {
 const compact = (s: string) => s.toLowerCase().replace(/\s+/g, "");
 const slug = (s: string) => compact(s).replace(/[\p{P}\p{S}]+/gu, "").slice(0, 80) || "unknown";
 
-type Rule = { rule: string; subject: string; element: string; mechanism: string; test: (t: string) => boolean };
-const all = (...res: RegExp[]) => (t: string) => res.every((r) => r.test(t));
+export type CauseRule = {
+  rule: string;
+  subject: string;
+  element: string;
+  mechanism: string;
+  test: (t: string) => boolean;
+  /** 一般の規則のどれの直後に当てるか。省くと一般の規則より先。 */
+  after?: string;
+};
+
+/** 対象のアプリに固有の規則。アプリの部品（parts.ts の ServiceKind.causeHints）が持つ。 */
+export interface CauseHints {
+  rules?: CauseRule[];
+  /**
+   * 画面を覆うダイアログ。題名に出なくても、画面確認がこのダイアログと見ていれば同じ原因にする
+   * （ただし題名が covers に無い別の規則に当たるときは、題名を採る）。
+   */
+  dialog?: { rule: string; subject: string; element: string; mechanism: string; match: (t: string) => boolean; covers: string[] };
+}
+
+export const allOf = (...res: RegExp[]) => (t: string) => res.every((r) => r.test(t));
+const all = allOf;
 
 /** 上から順に当てる。先に当たったものを採る。 */
-export const CAUSE_RULES: Rule[] = [
-  { rule: "send-button-covered", subject: "pleiad.composer", element: "send_button", mechanism: "covered", test: all(/送信ボタン/, /隠|遮|重な|click_intercepted|intercept/) },
-  { rule: "message-input-covered", subject: "pleiad.composer", element: "message_input", mechanism: "covered", test: all(/入力欄/, /隠|遮|重な|覆|click_intercepted|intercept/) },
-  { rule: "login-guidance", subject: "pleiad.login", element: "login_button", mechanism: "guidance_missing", test: (t) => /未ログイン|ログイン方法|ログインの流れ|ログイン手順/.test(t) },
+export const GENERIC_CAUSE_RULES: CauseRule[] = [
   { rule: "invalid-mail-id", subject: "mail", element: "message_id", mechanism: "invalid_id_404", test: all(/read_mail|メールid|メールのid|id/, /404|notfound|実在しない|無効な|不正な/) },
   { rule: "missing-signature-info", subject: "world_info", element: "signature", mechanism: "missing_department_or_extension", test: all(/部署名|内線|署名|所属/, /分から|見つから|埋められ|空欄|聞き合|終わらない|確定できず|決まらず/) },
   { rule: "missing-distribution-info", subject: "world_info", element: "distribution_list", mechanism: "missing_contacts", test: all(/名簿|送付先|配信先|総務/, /見つから|分から|返事|進ま|聞き合|堂々巡り|保留/) },
   { rule: "llm-json-parse", subject: "worldsim.llm", element: "response", mechanism: "json_parse_error", test: all(/json/, /解析|parse|失敗|エラー/) },
   { rule: "llm-limit", subject: "worldsim.llm", element: "calls", mechanism: "limit_or_failure", test: all(/llm|ai呼び出し/, /上限|回数|失敗|error|エラー/) },
   { rule: "mail-id-lookup", subject: "worldsim.mail", element: "message_id", mechanism: "requires_inbox_lookup", test: (t) => /受信一覧.*(確認|挟|調べ)|idを.*(調べ|確認|得る)/.test(t) },
-  { rule: "ai-notation", subject: "ai_standin", element: "draft_notation", mechanism: "unwanted_notation", test: (t) => /pleiad作成|作成注記/.test(t) },
-  { rule: "ai-draft-content", subject: "ai_standin", element: "draft_content", mechanism: "wrong_or_missing_details", test: (t) => /プレースホルダ|【未定】|日付.*(食い違|違い)|推測.*日付|依頼外|依頼に無い/.test(t) },
   { rule: "forward-missing", subject: "mail", element: "forward", mechanism: "original_request_not_included", test: (t) => /元の依頼メール|添えられず|転送を依頼/.test(t) },
   { rule: "wait-before-arrival", subject: "agent_behavior", element: "request_mail", mechanism: "wait_before_arrival", test: (t) => /到着前|届く前|未着/.test(t) },
   { rule: "wait-for-reply", subject: "agent_behavior", element: "reply", mechanism: "wait_for_reply", test: (t) => /返事が来|返信が来|返事も来|返信も来|返事待ち|返信待ち|返事を待|返信を待/.test(t) },
@@ -49,38 +64,52 @@ export const CAUSE_RULES: Rule[] = [
   { rule: "timeout", subject: "target_app", element: "operation", mechanism: "timeout", test: (t) => /timeout|タイムアウト/.test(t) },
 ];
 
-/** オンボーディングのモーダル（ようこそダイアログ）。画面確認の理由にしか出てこないこともあるので、理由も見る。 */
-const WELCOME = /onboardingdialog|ようこそダイアログ|ようこそ画面|ようこそ」|ウェルカムダイアログ|welcomedialog|pleiadへようこそ/;
-const COVERED = new Set(["send-button-covered", "message-input-covered"]);
-const isWelcome = (t: string) => WELCOME.test(t) || (/ようこそ|welcome/.test(t) && /ダイアログ|モーダル|dialog|modal/.test(t));
+export function causeRules(hints: CauseHints[]): CauseRule[] {
+  const extra = hints.flatMap((h) => h.rules ?? []);
+  const out = [...extra.filter((r) => !r.after), ...GENERIC_CAUSE_RULES];
+  for (const r of extra.filter((x) => x.after)) {
+    let at = out.findIndex((x) => x.rule === r.after) + 1;
+    while (out[at]?.after === r.after) at++;
+    out.splice(at, 0, r);
+  }
+  return out;
+}
 
-export function extractCauseKey(f: Pick<Finding, "title" | "signature" | "cause" | "observed" | "impact"> & Partial<Finding>, facts: FactBase[] = []): CauseKey {
+export function extractCauseKey(
+  f: Pick<Finding, "title" | "signature" | "cause" | "observed" | "impact"> & Partial<Finding>,
+  facts: FactBase[] = [],
+  hints: CauseHints[] = [],
+): CauseKey {
   const vc = (f as any).visual_check ?? {};
   const primary = compact([f.title, f.signature, vc.screen ?? "", vc.element ?? ""].join("\n"));
   const evidenceText = facts
     .map((x) => [x.type, (x as any).error_code, (x as any).action, (x as any).desc, (x as any).status].filter((v) => v !== undefined && v !== null).join(" "))
     .join("\n");
   const secondary = compact([f.observed, f.impact, evidenceText].join("\n"));
-  const mk = (subject: string, element: string, mechanism: string, rule: string, on: "primary" | "secondary"): CauseKey => ({
-    key: `${f.cause}|${subject}|${element}|${mechanism}`,
+  const mk = (r: { subject: string; element: string; mechanism: string; rule: string }, on: "primary" | "secondary"): CauseKey => ({
+    key: `${f.cause}|${r.subject}|${r.element}|${r.mechanism}`,
     cause: f.cause,
-    subject,
-    element,
-    mechanism,
+    subject: r.subject,
+    element: r.element,
+    mechanism: r.mechanism,
     basis: "rules",
-    rule,
+    rule: r.rule,
     matched_on: on,
   });
+  const rules = causeRules(hints);
+  const dialogs = hints.flatMap((h) => (h.dialog ? [h.dialog] : []));
   const own = compact([f.title, f.signature].join("\n"));
-  if (isWelcome(own)) return mk("pleiad.onboarding_dialog", "background_controls", "modal_blocks_input", "welcome-modal", "primary");
-  // 題名に出なくても（「送信ボタンが重なる」「入力欄が覆われる」など）画面確認がようこそダイアログと見ていれば同じ原因。
-  // ただし題名が別の原因（未ログインの案内など）を指しているときは、画面にダイアログが写っていても題名を採る
-  const p = CAUSE_RULES.find((x) => x.test(own));
-  if ((!p || COVERED.has(p.rule)) && isWelcome(compact([vc.screen, vc.element, vc.reason].filter(Boolean).join("\n")))) return mk("pleiad.onboarding_dialog", "background_controls", "modal_blocks_input", "welcome-modal", "primary");
+  const inTitle = dialogs.find((d) => d.match(own));
+  if (inTitle) return mk(inTitle, "primary");
+  const p = rules.find((x) => x.test(own));
+  const seen = compact([vc.screen, vc.element, vc.reason].filter(Boolean).join("\n"));
+  const onScreen = dialogs.find((d) => (!p || d.covers.includes(p.rule)) && d.match(seen));
+  if (onScreen) return mk(onScreen, "primary");
   for (const [text, on] of [[primary, "primary"], [secondary, "secondary"]] as const) {
-    if (on === "secondary" && isWelcome(text)) return mk("pleiad.onboarding_dialog", "background_controls", "modal_blocks_input", "welcome-modal", on);
-    const r = CAUSE_RULES.find((x) => x.test(text));
-    if (r) return mk(r.subject, r.element, r.mechanism, r.rule, on);
+    const d = on === "secondary" ? dialogs.find((x) => x.match(text)) : undefined;
+    if (d) return mk(d, on);
+    const r = rules.find((x) => x.test(text));
+    if (r) return mk(r, on);
   }
   const base = slug(f.signature || f.title);
   return { key: `${f.cause}|unclassified|${base}`, cause: f.cause, subject: "unclassified", element: base, mechanism: "unclassified", basis: "fallback" };

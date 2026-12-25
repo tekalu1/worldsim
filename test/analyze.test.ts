@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { fsStore } from "../src/store-fs.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { analyzeDir, computeMetrics, renderDigest, type RunMeta } from "../src/analyze.ts";
-import { RunLog, type ActorStepRecord, type FactBase } from "../src/logs.ts";
+import { RunLog, type ActorStepRecord, type FactBase } from "../src/core/records.ts";
 
 const meta = (over: Partial<RunMeta> = {}): RunMeta => ({
   run_id: "r1",
@@ -20,7 +21,9 @@ const meta = (over: Partial<RunMeta> = {}): RunMeta => ({
   llm_wall_ms: 60_000,
   cost_usd: 0.004,
   limits: {},
-  pleiad_commit: "0123456789abcdef",
+  app_commit: "0123456789abcdef",
+  record_version: 2,
+  goals: [],
   infra: { up_to_ready_ms: 3000 },
   ...over,
 });
@@ -30,7 +33,7 @@ const step = (n: number, actor: string, action: unknown, over: Partial<ActorStep
   ({ step: n, t: 9 * 3600_000 + n * 1000, w: "", actor, observation_excerpt: "", thought: "", action, result: "ok", llm: llm(1000, 0.001), ...over }) as ActorStepRecord;
 const fact = (type: string, over: Record<string, unknown> = {}): FactBase => ({ t: 9 * 3600_000, tc: "09:00:00", w: "", type, ...over }) as FactBase;
 
-test("computeMetrics: ブラウザー操作の成功率・agent_blocked・トークン・LLM の待ち割合", () => {
+test("computeMetrics: ブラウザー操作の成功率・actor_blocked・トークン・LLM の待ち割合", () => {
   const steps = [
     step(1, "tanaka", { type: "goto" }),
     step(2, "tanaka", { type: "click" }),
@@ -58,9 +61,9 @@ test("computeMetrics: ブラウザー操作の成功率・agent_blocked・トー
   assert.equal(m.browser_ops.success_rate, 0.5);
   assert.deepEqual(m.browser_ops.failed_by_code, { ELEMENT_TIMEOUT: 1 });
   assert.equal(m.browser_ops.avg_rtt_ms, 200);
-  assert.equal(m.agent_blocked.count, 2);
-  assert.equal(m.agent_blocked.rate, 0.5);
-  assert.deepEqual(m.agent_blocked.by_reason, { bad_ref: 1, llm_parse: 1 });
+  assert.equal(m.actor_blocked.count, 2);
+  assert.equal(m.actor_blocked.rate, 0.5);
+  assert.deepEqual(m.actor_blocked.by_reason, { bad_ref: 1, llm_parse: 1 });
   assert.equal(m.steps.by_action["(決められなかった)"], 1);
   assert.equal(m.steps.per_actor.sato.blocked, 1);
   assert.equal(m.llm.input_tokens, 12);
@@ -80,7 +83,7 @@ test("computeMetrics: ブラウザー操作の成功率・agent_blocked・トー
 test("computeMetrics: 何も無い Run でも壊れない（率は null）", () => {
   const m = computeMetrics([], [], meta({ llm_calls: 0, llm_wall_ms: 0, wall_ms: 0 }));
   assert.equal(m.browser_ops.success_rate, null);
-  assert.equal(m.agent_blocked.rate, null);
+  assert.equal(m.actor_blocked.rate, null);
   assert.equal(m.wall.llm_share, 0);
   assert.equal(m.friction_signals.same_screen_dwell_max, 0);
 });
@@ -107,7 +110,7 @@ test("computeMetrics: デスクトップ（GUI）操作は browser_ops と別に
   assert.ok(!/デスクトップ（GUI）操作/.test(renderDigest([], [], none)));
 });
 
-test("renderDigest: 摩擦の候補に、その手の Actor の考えと画面を並べる。agent_blocked は別の節", () => {
+test("renderDigest: 摩擦の候補に、その手の Actor の考えと画面を並べる。actor_blocked は別の節", () => {
   const steps = [
     step(1, "tanaka", { type: "click", ref: "e3" }, { thought: "送信ボタンを押したのに何も起きない。なぜだろう", screenshot: "screenshots/001-tanaka.jpg" }),
     step(2, "tanaka", null, { blocked: "llm_error", result: "claude が空の出力" }),
@@ -123,7 +126,7 @@ test("renderDigest: 摩擦の候補に、その手の Actor の考えと画面�
   assert.match(md, /screenshots\/001-tanaka\.jpg/);
   const [head, blocked] = md.split("## Driver / LLM 側の詰まり");
   const candidates = head.slice(head.indexOf("## 摩擦の候補"));
-  assert.ok(!/llm_error/.test(candidates), "agent_blocked が摩擦の候補に混ざっている");
+  assert.ok(!/llm_error/.test(candidates), "actor_blocked が摩擦の候補に混ざっている");
   assert.match(blocked, /llm_error/);
 });
 
@@ -135,7 +138,7 @@ test("renderDigest: 拾えるものが無い Run", () => {
 test("RunLog と analyzeDir: facts / actors を書き、そこから metrics.json と digest.md を作り直せる", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-test-"));
   try {
-    const log = new RunLog(dir);
+    const log = new RunLog(fsStore(dir));
     log.fact(9 * 3600_000, "action_result", { kind: "browser", ok: true, rtt: 50 });
     log.step({ step: 1, t: 9 * 3600_000, actor: "tanaka", observation_excerpt: "", thought: "t", action: { type: "look" }, result: "ok", llm: llm(10, 0.001) });
     fs.writeFileSync(path.join(dir, "run_meta.json"), JSON.stringify(meta()));

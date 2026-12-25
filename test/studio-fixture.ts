@@ -1,6 +1,6 @@
 // Studio の試験用データ。Run Artifact（docs/artifact-schema.md）の形をした小さな runs/ を tmp に作る。
 // 本物の runs/ は git に入れないので、試験と Playwright の smoke はこれで動く。
-// - fx-a: 試行 2 本・摩擦 2 つ（c1 high app_ux・c2 low agent_blocked）・spec 1 つ（再現した）
+// - fx-a: 試行 2 本・摩擦 2 つ（c1 high app_ux・c2 low work_process）・spec 1 つ（再現した）
 // - fx-b: 試行 2 本・摩擦 2 つ（c1' は fx-a の c1 と題が同じ = 継続、c3 は新規）。c2 は解消
 // - 画面の写真は小さな PNG（zlib で作る）
 import fs from "node:fs";
@@ -50,7 +50,7 @@ const wj = (f: string, v: unknown) => fs.writeFileSync(f, JSON.stringify(v, null
 interface ClusterSpec {
   id: string;
   title: string;
-  cause: "app_ux" | "system_error" | "agent_blocked";
+  cause: "app_ux" | "system_error" | "work_process" | "simulation_artifact";
   severity: "high" | "mid" | "low";
   /** どの試行に出たか（1 始まり） */
   trials: number[];
@@ -192,7 +192,8 @@ function writeRun(runsDir: string, runId: string, clusters: ClusterSpec[], compl
     outside_target_rate: 0,
     retries_total: 0,
     retries_per_trial: [0, 0],
-    agent_blocked_rate: 0,
+    actor_blocked_rate: 0,
+    goals: [],
     notes_total: 0,
     reread_ratio: null,
     cost: { actor_usd: 0, ai_stand_in_usd: 0, judge_usd: 0, spec_usd: 0, total_usd: 0, per_trial_usd: [0, 0] },
@@ -399,7 +400,7 @@ export function makeFixture(root: string): Fixture {
     "fx-a",
     [
       { id: "c1", title: FIXTURE_TITLE_SHARED, cause: "app_ux", severity: "high", trials: [1, 2], step: 4 },
-      { id: "c2", title: "AI の下書きに確認メモが残る", cause: "agent_blocked", severity: "low", trials: [1], step: 5 },
+      { id: "c2", title: "AI の下書きに確認メモが残る", cause: "work_process", severity: "low", trials: [1], step: 5 },
     ],
     [2],
   );

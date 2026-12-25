@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ActionSchema, durationMs, extractJson, isGuiAction, parseDecision } from "../src/actions.ts";
-import { MAIL_RE, describeAction, screenSignature } from "../src/actor.ts";
+import { ActionSchema, durationMs, extractJson, isGuiAction, parseDecision } from "../src/core/actions.ts";
+import { MAIL_RE, describeAction, screenSignature } from "../src/core/actor.ts";
 import { pickMailId, pickUrl } from "../src/llm/demo.ts";
 import { renderTemplate } from "../src/run.ts";
 

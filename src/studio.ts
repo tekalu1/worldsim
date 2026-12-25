@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { runIdWithoutTrialSuffix } from "./checkpoint.ts";
-import { maskSecrets } from "./logs.ts";
+import { maskSecrets } from "./core/records.ts";
 import { listRuns } from "./mcp.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -192,8 +192,8 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
           analyzed: r.analyzed,
           completed: r.completed ?? null,
           cost_usd: r.cost_usd ?? null,
-          clusters: an ? clusters.length : null,
-          clusters_high: an ? clusters.filter((c) => c.n > 0 && c.k / c.n >= 2 / 3 - 1e-9 && c.cause !== "agent_blocked").length : null,
+          clusters: an ? clusters.filter((c) => c.cause !== "simulation_artifact").length : null,
+          clusters_high: an ? clusters.filter((c) => c.n > 0 && c.k / c.n >= 2 / 3 - 1e-9 && c.cause !== "simulation_artifact").length : null,
           running: running.has(r.id),
           mtime: fs.statSync(r.dir).mtimeMs,
         };

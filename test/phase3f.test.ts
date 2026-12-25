@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { evalCondition, mailOrderFromFacts, needsMailBodies, needsSays, saysFromFacts, type CondEnv, type FactLike, type MessageRec } from "../src/conditions.ts";
+import { evalCondition, mailOrderFromFacts, needsMailBodies, needsSays, saysFromFacts, type CondEnv, type FactLike, type MessageRec } from "../src/core/conditions.ts";
 import { loadScenario, loadWorld, parseScenario } from "../src/load.ts";
-import type { Condition } from "../src/schema.ts";
+import type { Condition } from "../src/core/schema.ts";
 
 const world = loadWorld(path.resolve("worlds/pleiad_team.yaml")).world;
 const addrOf = (id: string) => {

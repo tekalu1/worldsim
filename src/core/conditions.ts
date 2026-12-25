@@ -1,6 +1,6 @@
 // Scenario の StopCondition / イベントの when を、「伝達の控え」と「ファイルの控え」に当てて真偽を出す純粋関数。
 // 伝達 = 世界の中で実際に起きた「X から Y へ、〜という中身を伝えた」こと（メールでも、その場の発言でも）。控えは facts（客観の記録）と、それに対応する世界の中身（メールの本文）からだけ作る。actors.jsonl の考え・自己申告は使わない。
-// 実走（run.ts: Mailpit・共有フォルダー・この試行の facts から控えを作る）と、終わった Run の記録の再評価（scripts/reeval-stop.mjs: facts / actors から控えを作る）が同じ関数を使う。
+// 実走（run.ts: 実行環境のメール・共有フォルダー・この試行の facts から控えを作る）と、終わった Run の記録の再評価（scripts/reeval-stop.mjs: facts / actors から控えを作る）が同じ関数を使う。
 import type { Condition, MailPattern, MessagePattern } from "./schema.ts";
 
 export interface MessageRec {
@@ -162,7 +162,7 @@ export function saysFromFacts(facts: FactLike[], addrOf: (actorId: string) => st
   return out;
 }
 
-/** メールの控えの id（Mailpit の id）→ facts の mail_sent の並び順。メールと発言を同じ物差しで並べるため。 */
+/** メールの控えの id（メールのサーバーの id）→ facts の mail_sent の並び順。メールと発言を同じ物差しで並べるため。 */
 export function mailOrderFromFacts(facts: FactLike[]): Map<string, number> {
   const m = new Map<string, number>();
   facts.forEach((f, i) => {

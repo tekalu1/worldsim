@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { loadScenario, loadWorld, resolveWorld, ValidationError, type ResolvedWorld } from "./load.ts";
 import { gitResolveRef, Infra } from "./infra/infra.ts";
 import { loadCheckpoint, parseCheckpointSpecs, type CheckpointSpec } from "./checkpoint.ts";
-import type { Scenario } from "./schema.ts";
+import type { Scenario } from "./core/schema.ts";
 
 const USAGE = `worldsim — World に Actor を置いて、シナリオどおりに業務をさせ、対象アプリの摩擦を観測する
 

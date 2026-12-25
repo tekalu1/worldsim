@@ -11,9 +11,9 @@ import {
   runIdWithoutTrialSuffix,
   type Observation,
 } from "../src/checkpoint.ts";
-import type { ActorState } from "../src/actor.ts";
-import { Engine, type EngineActor, type TurnResult } from "../src/engine.ts";
-import { parseClock, ScenarioSchema } from "../src/schema.ts";
+import type { ActorState } from "../src/core/actor.ts";
+import { Engine, type EngineActor, type TurnResult } from "../src/core/engine.ts";
+import { parseClock, ScenarioSchema } from "../src/core/schema.ts";
 
 const t = (s: string) => parseClock(s);
 

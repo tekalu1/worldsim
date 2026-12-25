@@ -103,7 +103,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
         say(`[runs ${id}] ${name} 終わり: ${s.stop_reason} 手数 ${s.steps} $${s.cost_usd}`);
       } catch (e) {
         const msg = String((e as Error).message ?? e).slice(0, 800);
-        results.push({ run_id: runId, trial: k, stop_reason: "error", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, agent_blocked_rate: null, status: "error", error: msg, completed: false, completion_min: null });
+        results.push({ run_id: runId, trial: k, stop_reason: "error", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, status: "error", error: msg, completed: false, completion_min: null });
         say(`[runs ${id}] ${name} 失敗: ${msg}`);
       }
     }

@@ -2,14 +2,21 @@
 import { createHash } from "node:crypto";
 import { durationMs, isBrowserAction, isGuiAction, parseDecision, type Action, type Decision } from "./actions.ts";
 import type { EngineActor, TurnResult } from "./engine.ts";
-import type { LlmProvider } from "./llm/types.ts";
-import type { RunLog } from "./logs.ts";
+import type { LlmProvider } from "./llm.ts";
+import type { RunLog } from "./records.ts";
 import { upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
 import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
-import type { RpcClient, RpcEvent, RpcResponse } from "./infra/rpc.ts";
+import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "./environment.ts";
 import type { Actor, Limits, World } from "./schema.ts";
 
 /** Run 全体で共有するもの。 */
+/** 聞こえた発言。to は話しかけられた相手の名前（自分なら「あなた」、全員に向けたものは無し）。 */
+export interface HeardRecord {
+  from: string;
+  to?: string;
+  text: string;
+}
+
 export interface RunContext {
   log: RunLog;
   llm: LlmProvider;
@@ -18,7 +25,7 @@ export interface RunContext {
   /** 立てると、エンジンが次の反復で `limit:<理由>` で止める。 */
   limitHit: string | null;
   /** 聞こえた say（宛先 Actor ごとの待ち行列）。 */
-  heard: Map<string, { from: string; text: string }[]>;
+  heard: Map<string, HeardRecord[]>;
   wake(actorId: string): void;
   /** この Actor の声が届く（同じ Location、または access で繋がる）ほかの Actor。 */
   listenersOf(actorId: string): { id: string; name: string }[];
@@ -81,9 +88,9 @@ interface ExecOutcome {
   /** Actor に返す文字列。 */
   text: string;
   errorCode?: string;
-  /** 失敗の詳細（Playwright の call log など）。facts にだけ残す。 */
+  /** 失敗の詳細（ブラウザーを動かす道具の呼び出しの記録など）。facts にだけ残す。 */
   errorDetail?: string;
-  /** agent_blocked の理由（Driver / LLM 側で止まったもの。アプリのせいではないもの）。 */
+  /** actor_blocked の理由（Driver / LLM 側で止まったもの。アプリのせいではないもの）。 */
   blocked?: string;
   kind: "browser" | "file" | "mail" | "say" | "wait" | "finish" | "note" | "desktop";
   rpcMs?: number;
@@ -114,6 +121,15 @@ export interface ActorState {
   readMemory?: ReadMemoryEntry[];
   /** Phase 2c: reactive の Actor が対応の最中。false なら出さない。 */
   engaged?: boolean;
+}
+
+/** 呼び名（id・名前・名前の一部に「さん」を付けたもの）から、1 人に決まる人。 */
+function findPerson(world: World, called: string): World["actors"][number] | undefined {
+  const exact = world.actors.find((x) => x.id === called || x.name === called);
+  if (exact) return exact;
+  const short = called.replace(/(さん|様|君)$/, "").trim();
+  const hit = short ? world.actors.filter((x) => x.name.replace(/\s/g, "").includes(short.replace(/\s/g, ""))) : [];
+  return hit.length === 1 ? hit[0] : undefined;
 }
 
 export class ActorRuntime implements EngineActor {
@@ -159,7 +175,7 @@ export class ActorRuntime implements EngineActor {
   constructor(
     private actor: Actor,
     private world: World,
-    private rpc: RpcClient,
+    private rpc: WorkstationPort,
     private ctx: RunContext,
   ) {
     this.id = actor.id;
@@ -287,7 +303,7 @@ export class ActorRuntime implements EngineActor {
       ctx.log.fact(now, "llm_retry", { actor: this.id, reason: blocked, message: p.message.slice(0, 200) });
     }
     if (ctx.counters.costUsd >= L.max_cost_usd && !ctx.limitHit) ctx.limitHit = "max_cost_usd";
-    // 上限で考える前に止まった手は、詰まり（agent_blocked）ではない。手として数えず、止まるのは run の側が limit_exceeded で記録する
+    // 上限で考える前に止まった手は、詰まり（actor_blocked）ではない。手として数えず、止まるのは run の側が limit_exceeded で記録する
     if (!decision && usage.calls === 0 && ctx.limitHit) return { durationMs: 0, idle: true };
 
     this.steps++;
@@ -306,7 +322,7 @@ export class ActorRuntime implements EngineActor {
     if (!decision) {
       this.consecutiveBlocked++;
       const reason = blocked ?? "llm_error";
-      ctx.log.fact(now, "agent_blocked", { actor: this.id, step, reason, message: blockedMsg.slice(0, 300) });
+      ctx.log.fact(now, "actor_blocked", { actor: this.id, step, reason, message: blockedMsg.slice(0, 300) });
       ctx.log.step({ step, t: now, actor: this.id, observation_excerpt: excerpt, thought: "", action: null, result: `(決められなかった: ${reason})`, llm: usage.calls ? llm : null, blocked: reason });
       this.lastWasBrowser = false;
       if (this.consecutiveBlocked >= 6) {
@@ -324,7 +340,7 @@ export class ActorRuntime implements EngineActor {
     const blockedNow = out.blocked;
     if (blockedNow) {
       this.consecutiveBlocked++;
-      ctx.log.fact(now, "agent_blocked", { actor: this.id, step, reason: blockedNow, message: out.text.slice(0, 300), action: desc });
+      ctx.log.fact(now, "actor_blocked", { actor: this.id, step, reason: blockedNow, message: out.text.slice(0, 300), action: desc });
     } else this.consecutiveBlocked = 0;
 
     ctx.log.fact(now, "action_result", {
@@ -402,11 +418,13 @@ export class ActorRuntime implements EngineActor {
         return { ok: true, kind: "finish", text: "作業を終えました。", idle: true };
       case "say": {
         const ls = ctx.listenersOf(this.id);
-        ctx.log.fact(now, "say", { actor: this.id, step, text: a.text, heard_by: ls.map((l) => l.id) });
+        const target = a.to ? findPerson(this.world, a.to) : undefined;
+        // to は話しかけた相手（World の人なら id、当てはまらなければ書かれたまま、全員に向けたものは null）
+        ctx.log.fact(now, "say", { actor: this.id, step, to: target?.id ?? a.to ?? null, text: a.text, heard_by: ls.map((l) => l.id) });
         if (!ls.length) return { ok: true, kind: "say", text: "（声が届く範囲に誰もいない）" };
         for (const l of ls) {
           const q = ctx.heard.get(l.id) ?? [];
-          q.push({ from: this.actor.name, text: a.text });
+          q.push({ from: this.actor.name, ...(a.to ? { to: l.id === target?.id ? "あなた" : (target?.name ?? a.to) } : {}), text: a.text });
           ctx.heard.set(l.id, q);
           ctx.wake(l.id);
         }
@@ -523,7 +541,7 @@ export class ActorRuntime implements EngineActor {
     if ((a.type === "click" || a.type === "fill") && !(this.lastBrowser && new RegExp(`\\[ref=${a.ref}\\]`).test(this.lastBrowser.snapshot))) {
       return { ok: false, kind: "browser", errorCode: "BAD_REF", blocked: "bad_ref", text: `ref「${a.ref}」は今の画面にありません。画面にある [ref=…] の番号で指定してください。` };
     }
-    const r: RpcResponse = await this.rpc.call(op, args, 45_000);
+    const r: WorkstationResponse = await this.rpc.call(op, args, 45_000);
     if (a.type === "click" || a.type === "press") ctx.noteBrowserAction?.();
     this.recordEvents(r.events, step, now);
     const base = { kind: "browser" as const, rpcMs: r.ms, rtt: r.rtt };
@@ -587,7 +605,7 @@ export class ActorRuntime implements EngineActor {
     // 共有フォルダーのファイルの変化は、この 1 手の前後の差で拾う（保存・名前を付けて保存・ダイアログのボタンのどれでも）
     const mayWrite = a.type === "gui_save" || a.type === "gui_key" || a.type === "gui_click" || a.type === "gui_type";
     const before = mayWrite ? await this.sharedIndex() : null;
-    const r: RpcResponse = await this.rpc.call(op, args, op === "gui.open" ? 110_000 : 100_000);
+    const r: WorkstationResponse = await this.rpc.call(op, args, op === "gui.open" ? 110_000 : 100_000);
     this.recordEvents(r.events, step, now);
     const base = { kind: "desktop" as const, rpcMs: r.ms, rtt: r.rtt };
     if (!r.ok) {
@@ -693,7 +711,7 @@ export class ActorRuntime implements EngineActor {
   }
 
   /** Workstation のブラウザーが拾った出来事（HTTP エラー・JS エラー・対象外への移動など）を facts にする。 */
-  private recordEvents(events: RpcEvent[], step: number, now: number): void {
+  private recordEvents(events: WorkstationEvent[], step: number, now: number): void {
     for (const e of events) {
       const { ts, type, ...rest } = e;
       this.ctx.log.fact(now, type, { actor: this.id, step, browser_ts: ts, ...rest });

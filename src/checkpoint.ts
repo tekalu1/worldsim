@@ -8,11 +8,11 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ActorState } from "./actor.ts";
-import type { EngineSnapshot } from "./engine.ts";
+import type { ActorState } from "./core/actor.ts";
+import type { EngineSnapshot } from "./core/engine.ts";
 import { docker, dockerOk, exec } from "./infra/docker.ts";
 import { toSlash, type Infra } from "./infra/infra.ts";
-import { formatClock, parseClock, type Scenario, type ScenarioEvent } from "./schema.ts";
+import { formatClock, parseClock, type Scenario, type ScenarioEvent } from "./core/schema.ts";
 
 export const CHECKPOINT_SCHEMA = 1;
 

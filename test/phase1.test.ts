@@ -9,7 +9,7 @@ import { countRereads, countRetries } from "../src/analyze.ts";
 import { CompareError, compareMetrics, compareRuns, diffFrictions, matchClusters } from "../src/compare.ts";
 import { clusterFindings, judgeTrial, type Cluster, type RunJudgement, type TrialJudgement } from "../src/judge.ts";
 import type { LlmProvider, LlmRequest } from "../src/llm/types.ts";
-import { maskSecrets, type ActorStepRecord } from "../src/logs.ts";
+import { maskSecrets, type ActorStepRecord } from "../src/core/records.ts";
 import { median, type RunAggregate } from "../src/run-analysis.ts";
 import { parsePwJson, pickClusters } from "../src/specs.ts";
 import { AiStandInSchema, applyStandIn, RELAY_FILE, SETUP_FILE, standInPatches } from "../src/standin.ts";
@@ -125,7 +125,7 @@ test("pickClusters: agent_blocked と再現の少ないものは spec にしな�
   const human = { visual_check: { result: "human_reproducible" } };
   const notHuman = { visual_check: { result: "designed_behavior" } };
   const c = (id: string, k: number, cause: Cluster["cause"], memberIndex = 0): Cluster => ({ ...cl(id, k, 3, cause), members: [{ trial: 1, index: memberIndex }] });
-  const j = { n: 3, clusters: [c("c1", 3, "app_ux"), c("c2", 3, "agent_blocked"), c("c3", 1, "app_ux"), c("c4", 2, "system_error"), c("c5", 3, "app_ux", 1)], trials: [{ trial: 1, findings: [human, notHuman] }] } as unknown as RunJudgement;
+  const j = { n: 3, clusters: [c("c1", 3, "app_ux"), c("c2", 3, "simulation_artifact"), c("c3", 1, "app_ux"), c("c4", 2, "system_error"), c("c5", 3, "app_ux", 1)], trials: [{ trial: 1, findings: [human, notHuman] }] } as unknown as RunJudgement;
   const r = pickClusters(j);
   assert.equal(r.minK, 2);
   assert.deepEqual(r.picked.map((c) => c.id), ["c1", "c4"]);
@@ -176,8 +176,8 @@ test("matchClusters: 規則で決まるものを先に組にし、迷う残り�
   assert.equal(r.method, "cause+llm");
   assert.equal(r.decisions[0].by, "llm");
 
-  const ka = [{ ...cl("c1", 1, 3, "app_ux", "ようこそダイアログで入力欄を遮る"), cause_key: { key: "agent_blocked|pleiad.onboarding_dialog|background_controls|modal_blocks_input", cause: "agent_blocked" as const, subject: "pleiad.onboarding_dialog", element: "background_controls", mechanism: "modal_blocks_input", basis: "rules" as const }, cause_keys: ["agent_blocked|pleiad.onboarding_dialog|background_controls|modal_blocks_input"] }];
-  const kb = [{ ...cl("c9", 1, 3, "agent_blocked", "ようこそ画面でメッセージ入力を使えない"), cause_key: { key: "agent_blocked|pleiad.onboarding_dialog|background_controls|modal_blocks_input", cause: "agent_blocked" as const, subject: "pleiad.onboarding_dialog", element: "background_controls", mechanism: "modal_blocks_input", basis: "rules" as const }, cause_keys: ["agent_blocked|pleiad.onboarding_dialog|background_controls|modal_blocks_input"] }];
+  const ka = [{ ...cl("c1", 1, 3, "app_ux", "ようこそダイアログで入力欄を遮る"), cause_key: { key: "simulation_artifact|pleiad.onboarding_dialog|background_controls|modal_blocks_input", cause: "simulation_artifact" as const, subject: "pleiad.onboarding_dialog", element: "background_controls", mechanism: "modal_blocks_input", basis: "rules" as const }, cause_keys: ["simulation_artifact|pleiad.onboarding_dialog|background_controls|modal_blocks_input"] }];
+  const kb = [{ ...cl("c9", 1, 3, "simulation_artifact", "ようこそ画面でメッセージ入力を使えない"), cause_key: { key: "simulation_artifact|pleiad.onboarding_dialog|background_controls|modal_blocks_input", cause: "simulation_artifact" as const, subject: "pleiad.onboarding_dialog", element: "background_controls", mechanism: "modal_blocks_input", basis: "rules" as const }, cause_keys: ["simulation_artifact|pleiad.onboarding_dialog|background_controls|modal_blocks_input"] }];
   const d = await matchClusters(ka, kb, null);
   assert.deepEqual(d.pairs, [["c1", "c9"]], "題名が違っても cause key が同じなら同じ摩擦");
   assert.equal(d.method, "cause");

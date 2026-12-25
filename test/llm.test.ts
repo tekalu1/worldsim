@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildArgs, buildStdin, buildStreamJsonStdin, parseClaudeJson, parseClaudeStreamJson, scrubbedEnv, type ClaudeOptions } from "../src/llm/claude.ts";
 import { ScriptedProvider } from "../src/llm/scripted.ts";
-import { buildPrompt, buildSystem } from "../src/prompt.ts";
+import { buildPrompt, buildSystem } from "../src/core/prompt.ts";
 import { loadWorld } from "../src/load.ts";
 import path from "node:path";
 

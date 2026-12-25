@@ -4,15 +4,16 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ActorStepRecord, FactBase } from "./logs.ts";
-import { maskSecrets } from "./logs.ts";
-import type { Cluster, Finding, RunJudgement, TrialJudgement } from "./judge.ts";
+import type { ActorStepRecord, FactBase } from "./core/records.ts";
+import { maskSecrets } from "./core/records.ts";
+import type { Cluster, Finding, RunJudgement, TrialJudgement } from "./core/judge.ts";
 import { findRoot, Infra, toSlash } from "./infra/infra.ts";
 import { docker, dockerOk } from "./infra/docker.ts";
 import type { ResolvedWorld } from "./load.ts";
-import type { Scenario } from "./schema.ts";
+import type { Scenario } from "./core/schema.ts";
+import type { PleiadConfigAction } from "./parts/pleiad.ts";
 import { AiRelay, cannedReply } from "./standin.ts";
-import { ClaudeCliProvider, defaultClaudeOptions } from "./llm/claude.ts";
+import { createProvider } from "./llm/index.ts";
 import type { LlmProvider, LlmResult } from "./llm/types.ts";
 
 export interface SpecResult {
@@ -53,13 +54,13 @@ function confirmedAppUxMembers(j: RunJudgement, c: Cluster): { trial: number; in
   });
 }
 
-/** spec にする摩擦の選び方: ソフトの側の摩擦（agent_blocked 以外）で、k が min_k 以上。app_ux は画面を見る人でも起きると確かめたものだけ。 */
+/** spec にする摩擦の選び方: ソフトの側の摩擦（app_ux と system_error）で、k が min_k 以上。app_ux は画面を見る人でも起きると確かめたものだけ。 */
 export function pickClusters(j: RunJudgement, minK?: number, max = 3): { picked: Cluster[]; skipped: SpecsReport["skipped_clusters"]; minK: number } {
   const need = minK ?? (j.n >= 2 ? Math.max(2, Math.ceil(j.n / 2)) : 1);
   const picked: Cluster[] = [];
   const skipped: SpecsReport["skipped_clusters"] = [];
   for (const c of j.clusters) {
-    if (c.cause === "agent_blocked") skipped.push({ cluster: c.id, title: c.title, reason: "agent_blocked（記録の仕組みの側の詰まり）" });
+    if (c.cause !== "app_ux" && c.cause !== "system_error") skipped.push({ cluster: c.id, title: c.title, reason: `${c.cause}（ソフトの側の摩擦ではない）` });
     else if (c.k < need) skipped.push({ cluster: c.id, title: c.title, reason: `再現 ${c.k}/${c.n} が ${need} 未満` });
     else if (!confirmedAppUxMembers(j, c).length) skipped.push({ cluster: c.id, title: c.title, reason: "画面を見る人でも起きると確かめられなかった app_ux" });
     else if (picked.length >= max) skipped.push({ cluster: c.id, title: c.title, reason: `上限 ${max} 件を超えた` });
@@ -100,7 +101,7 @@ function worldStateText(scenario: Scenario | null): string {
   if (!cfg.length) return "Pleiad は導入したばかりの状態（ログインも作業フォルダーの設定もしていない）。";
   return cfg
     .map((e) => {
-      const a = e.action as { login?: boolean; work_folder?: string; first_message?: string };
+      const a = e.action as PleiadConfigAction;
       return [
         "管理者が前もって次を済ませた状態:",
         a.login ? "- AI のアカウントにログイン済み" : "",
@@ -191,7 +192,8 @@ export async function runSpecInFreshWorld(opts: { rw: ResolvedWorld; scenario: S
     }
     for (const e of opts.scenario?.events ?? []) {
       if (e.action.kind !== "pleiad_config") continue;
-      await infra.pleiadConfig({ login: e.action.login, work_folder: e.action.work_folder, first_message: e.action.first_message });
+      const a = e.action as PleiadConfigAction;
+      await infra.pleiadConfig({ login: a.login, work_folder: a.work_folder, first_message: a.first_message });
       await relay?.settle();
     }
     const outDir = path.join(opts.workDir, "out");
@@ -244,7 +246,7 @@ export async function generateAndRunSpecs(
 ): Promise<SpecsReport> {
   const say = opts.log ?? ((m: string) => console.error(m));
   const model = opts.model ?? process.env.WORLDSIM_SPEC_MODEL ?? "sonnet";
-  const llm = opts.llm ?? new ClaudeCliProvider({ ...defaultClaudeOptions(), model, profile: "isolated", timeoutMs: 600_000 });
+  const llm = opts.llm ?? createProvider({ model, profile: "isolated", timeoutMs: 600_000 });
   const usage = { calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 };
   const add = (r: LlmResult) => {
     usage.calls++;
@@ -304,7 +306,7 @@ export async function generateAndRunSpecs(
     }
     res.reproduced = res.status === "passed";
   }
-  if (llm instanceof ClaudeCliProvider) llm.dispose();
+  llm.dispose?.();
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   const report: SpecsReport = {
     run_dir: path.resolve(runDir),

@@ -29,7 +29,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
     subject: z.string(),
     body: z.string(),
   }),
-  z.object({ type: z.literal("say"), text: z.string().min(1) }),
+  z.object({ type: z.literal("say"), /** 話しかける相手の名前。部屋の全員に向けるなら省く。 */ to: z.string().optional(), text: z.string().min(1) }),
   /** 自分用のメモ（作業記憶）。書いたものは毎回の観察に出る。Actor が自分で書いて読むだけ（こちらからは何も書き足さない）。 */
   z.object({ type: z.literal("note"), text: z.string().min(1).max(1500) }),
   z.object({ type: z.literal("wait"), minutes: z.number().min(1).max(120).default(5) }),

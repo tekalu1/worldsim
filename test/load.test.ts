@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { loadScenario, loadWorld, parseScenario, parseWorld, resolveWorld, ValidationError } from "../src/load.ts";
-import { formatClock, parseClock } from "../src/schema.ts";
+import { formatClock, parseClock } from "../src/core/schema.ts";
 
 const worldFile = path.resolve("worlds/pleiad_team.yaml");
 const scenarioFile = path.resolve("scenarios/first_task.yaml");
