@@ -35,16 +35,17 @@
 | 同じ世界を何度も並列に流す・途中の時点から分岐する | 動く |
 | つまずきを拾い、何回中何回起きたかを出す | 動くが、見落としがある |
 | 変える前と後を比べる | 動くが、「直したら、直ったと出るか」は確かめていない |
-| 人どうしの行き違いや確認待ちを、課題として数える | まだ |
+| 目的を果たしたかを、名前つきの目標ごとの割合で出す | 動く |
+| 人どうしの行き違いや確認待ちを、課題として数える | 分類はあるが、拾えるかは確かめていない |
 | アプリの入れ替え・権限の変更・欠勤などを途中で起こす | まだ |
 | 任意のアプリを載せる | [Pleiad](https://github.com/OzEngineJP/pleiad) と、小さな Web アプリだけ |
-| 別のアプリに組み込む | まだ（今は Docker が要る） |
+| 別のアプリに組み込む | まだ（中核は Docker なしで動くが、組み込むための入口と見本が無い） |
 
 ## しくみ
 
 「世界（World）」を立て、AI の人物（Actor）にシナリオどおり業務をさせて、起きたことを観測する。今の実行環境は Docker。中核（`src/core/`）は、特定のアプリ・実行環境・AI の提供元を知らない（[docs/architecture.md](docs/architecture.md) の「境目」）。
 
-- 仕様: World（Infrastructure / Actors / Topology）+ Scenario（Events / StopCondition）
+- 仕様: World（Infrastructure / Actors / Topology）+ Scenario（Events / 目標 / StopCondition）
 - 操作: Run(World, Scenario) × N / Analyze(Run) / Compare(Run A, Run B)
 - 見る: `worldsim studio`（記録を Web の画面で読む・比べる・実行を始める）
 
