@@ -21,6 +21,11 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: README の経費見本で、台本の申請が断られた理由を確認
+        run: |
+          npm run demo | tee "$RUNNER_TEMP/expense.log"
+          grep -F '500円を超える申請には領収書番号が必要です' "$RUNNER_TEMP/expense.log"
+        shell: bash
       - name: 型と単体の試験
         run: npm test
       - run: npm run check:css

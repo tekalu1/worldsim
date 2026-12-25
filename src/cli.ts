@@ -10,6 +10,7 @@ import { loadCheckpoint, parseCheckpointSpecs, type CheckpointSpec } from "./che
 import type { RunOptions } from "./run.ts";
 import type { Scenario } from "./core/schema.ts";
 import { CostBudget } from "./core/budget.ts";
+import { startupError } from "./preflight.ts";
 
 const USAGE = `worldsim — World に Actor を置いて、シナリオどおりに業務をさせ、対象アプリの摩擦を観測する
 
@@ -218,6 +219,8 @@ async function main(): Promise<number> {
 
   if (cmd === "infra") {
     if (!values.out) return (console.error("--out が要る"), 2);
+    const error = await startupError();
+    if (error) return (console.error(error), 2);
     fs.mkdirSync(values.out, { recursive: true });
     const rw = resolveWorld(world, baseDir, gitResolveRef);
     const infra = new Infra(rw, runIdFrom(values.out), values.out);
@@ -250,6 +253,8 @@ async function main(): Promise<number> {
     } catch (e) {
       return (console.error((e as Error).message), 2);
     }
+    const error = await startupError(values);
+    if (error) return (console.error(error), 2);
     const common = {
       world,
       baseDir,
@@ -288,7 +293,8 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (e) => {
-    console.error(e instanceof ValidationError ? e.message : e);
+    if (e.code === "EADDRINUSE") console.error(`ポート ${e.port} は使用中です。npm run studio で --port を省くと空きポートを選びます。`);
+    else console.error(e instanceof ValidationError ? e.message : e);
     process.exit(1);
   },
 );

@@ -1,5 +1,5 @@
 // 「この決まりに変えたらどうなるか」: 今の決まりと新しい決まりで、同じ人たちに同じ仕事をしてもらって比べる。
-import { claudeApi, compare, office, scripted, SHARED_DIR, simulate } from "worldsim";
+import { claudeApi, compare, office, scripted, SHARED_DIR, simulate } from "../../dist/src/index.js";
 import { createExpenseApp } from "./app.mjs";
 
 const world = office({
@@ -77,18 +77,7 @@ export function aiFromEnv(env = process.env) {
  */
 export async function tryRules({ current, proposed, ai = null, signal, onProgress }) {
   const run = async (side, rules) => {
-    const app = createExpenseApp(rules);
-    const result = await simulate({
-      world,
-      scenario,
-      files: filesFor(rules),
-      app: () => app, // 1 回だけ流すので、台本とアプリを共有できる。何回も流すなら () => createExpenseApp(rules)
-      model: ai?.model ?? demoScript(app),
-      judge: ai ? ai.judge : false,
-      limits: { maxCostUsd: ai?.maxCostUsd, maxModelCalls: 60, maxStepsPerPerson: 20, maxWallMinutes: 10 },
-      signal,
-      onProgress: (p) => onProgress?.(side, p),
-    });
+    const result = await tryRule(rules, { ai, signal, onProgress: (p) => onProgress?.(side, p) });
     return { rules, result };
   };
   const [before, after] = await Promise.all([run("current", current), run("proposed", proposed)]);
@@ -96,4 +85,19 @@ export async function tryRules({ current, proposed, ai = null, signal, onProgres
   const names = Object.fromEntries(world.actors.map((a) => [a.id, a.name]));
   const appActions = createExpenseApp(current).actions.map((a) => a.name);
   return { current: before, proposed: after, comparison, names, appActions };
+}
+
+export function tryRule(rules, { ai, signal, onProgress }) {
+  const app = createExpenseApp(rules);
+  return simulate({
+    world,
+    scenario,
+    files: filesFor(rules),
+    app: () => app, // 1 回だけ流すので、台本とアプリを共有できる。何回も流すなら () => createExpenseApp(rules)
+    model: ai?.model ?? demoScript(app),
+    judge: ai ? ai.judge : false,
+    limits: { maxCostUsd: ai?.maxCostUsd, maxCostUsdPerTrial: ai?.maxCostUsdPerTrial, maxModelCalls: 60, maxStepsPerPerson: 20, maxWallMinutes: 10 },
+    signal,
+    onProgress,
+  });
 }
