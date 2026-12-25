@@ -78,7 +78,7 @@ export interface CompareResult {
   metrics: (MetricDiff & { verdict: Better; p: number; more_runs?: number | null })[];
   goals: GoalRow[];
   frictions: IssueRow[];
-  match: { method: "cause" | "cause+llm" | "title"; model?: string; provider?: string; cost_usd: number; decisions?: MatchDecision[]; groups?: MatchOutcome["groups"] };
+  match: { method: MatchOutcome["method"]; model?: string; provider?: string; cost_usd: number; decisions?: MatchDecision[]; groups?: MatchOutcome["groups"] };
   recheck: { model: string; provider: string; calls: number; cost_usd: number; unknown: number } | null;
 }
 
@@ -160,14 +160,18 @@ export function groupByCause(cs: Cluster[], hints: CauseHints[] = []): CauseGrou
 
 export interface MatchOutcome {
   pairs: [string, string][];
-  method: "cause" | "cause+llm" | "title";
+  method: "cause" | "cause+llm" | "llm" | "title";
   cost: number;
   decisions: MatchDecision[];
   /** 片側の中で、同じ原因として 1 つにまとめたまとまり（代表の id → まとめた id の全部）。 */
   groups: { a: Record<string, string[]>; b: Record<string, string[]> };
 }
 
-export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider | null, method: "cause" | "title" | "llm" = "llm", hints: CauseHints[] = []): Promise<MatchOutcome> {
+/**
+ * rules が false なら、原因の鍵で先に組にしたり片側の中でまとめたりせず、全部を LLM に聞く。
+ * 鍵は粗く、別の課題が 1 行になると、見直し役に渡す説明が混ざる（見直す比較はこちら。組にし損ねても行が分かれるだけ）。
+ */
+export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider | null, method: "cause" | "title" | "llm" = "llm", hints: CauseHints[] = [], rules = true): Promise<MatchOutcome> {
   if (method === "title") {
     const decisions: MatchDecision[] = [];
     const usedB = new Set<string>();
@@ -180,15 +184,16 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
     }
     return { pairs: decisions.map((d) => [d.a, d.b]), method: "title", cost: 0, decisions, groups: { a: {}, b: {} } };
   }
-  const ga = groupByCause(a, hints);
-  const gb = groupByCause(b, hints);
+  const single = (cs: Cluster[]): CauseGroup[] => cs.map((c) => ({ key: clusterKey(c, hints), rep: c, members: [c], k: c.k, n: c.n, rate: c.rate }));
+  const ga = rules ? groupByCause(a, hints) : single(a);
+  const gb = rules ? groupByCause(b, hints) : single(b);
   const groups = {
     a: Object.fromEntries(ga.filter((g) => g.members.length > 1).map((g) => [g.rep.id, g.members.map((m) => m.id)])),
     b: Object.fromEntries(gb.filter((g) => g.members.length > 1).map((g) => [g.rep.id, g.members.map((m) => m.id)])),
   };
   // 1) 決まった規則: 原因の鍵が同じなら組にする（fallback の鍵は題名から作った仮のものなので、規則では組にしない）
   const decisions: MatchDecision[] = [];
-  for (const x of ga) {
+  for (const x of rules ? ga : []) {
     if (isFallbackKey(x.key)) continue;
     const y = gb.find((g) => g.key === x.key);
     if (y) decisions.push({ a: x.rep.id, b: y.rep.id, by: "rule", key: x.key, reason: `原因の鍵が一致: ${x.key}` });
@@ -204,7 +209,8 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
     usedLlm = true;
     const list = (p: string, gs: CauseGroup[]) =>
       gs.map((g) => `- ${p}:${g.rep.id} [${g.rep.cause}/${g.rep.severity}] 原因の鍵=${g.key} 題名=${g.members.map((m) => m.title).join(" / ")}${g.rep.signatures?.length ? ` signature=${g.rep.signatures.join(" / ")}` : ""}`).join("\n");
-    const r = await llm.complete({ actorId: "compare", system: MATCH_SYSTEM, prompt: `原因の鍵が一致した組は除いた、残りの摩擦だけを突き合わせる。鍵は規則で付けた目安で、粗いことがある。\n\n## A（残り）\n${list("a", restA)}\n\n## B（残り）\n${list("b", restB)}` });
+    const intro = rules ? "原因の鍵が一致した組は除いた、残りの摩擦だけを突き合わせる。" : "A と B の摩擦を突き合わせる。";
+    const r = await llm.complete({ actorId: "compare", system: MATCH_SYSTEM, prompt: `${intro}鍵は規則で付けた目安で、粗いことがある。\n\n## A\n${list("a", restA)}\n\n## B\n${list("b", restB)}` });
     cost = r.costUsd;
     try {
       const raw = extractJson(r.text) as { pairs?: unknown[] };
@@ -221,7 +227,7 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
       /* 読めなければ、残りは組にしない */
     }
   }
-  return { pairs: decisions.map((d) => [d.a, d.b]), method: usedLlm ? "cause+llm" : "cause", cost, decisions, groups };
+  return { pairs: decisions.map((d) => [d.a, d.b]), method: !usedLlm ? "cause" : rules ? "cause+llm" : "llm", cost, decisions, groups };
 }
 
 const brief = (c: Cluster) => ({ id: c.id, title: c.title, k: c.k, n: c.n, rate: c.rate, cause: c.cause, severity: c.severity });
@@ -351,7 +357,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   let matched: MatchOutcome;
   let listed: FrictionDiff[];
   try {
-    matched = await matchClusters(issues(A), issues(B), llm, requested, hints);
+    matched = await matchClusters(issues(A), issues(B), llm, requested, hints, !llm);
     listed = diffFrictions(issues(A), issues(B), matched.pairs, matched.decisions, matched.groups);
     // 課題ごとに、A と B の全部の試行を同じ聞き方で見直す
     if (llm && listed.length) {
@@ -450,7 +456,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     metrics,
     goals: goalRows,
     frictions,
-    match: { method, ...(method === "cause+llm" ? { model: o.model, provider: llm?.name } : {}), cost_usd: round(cost, 5), decisions, ...(Object.keys(groups.a).length || Object.keys(groups.b).length ? { groups } : {}) },
+    match: { method, ...(method === "cause+llm" || method === "llm" ? { model: o.model, provider: llm?.name } : {}), cost_usd: round(cost, 5), decisions, ...(Object.keys(groups.a).length || Object.keys(groups.b).length ? { groups } : {}) },
     recheck,
   };
   const out = o.out(A.aggregate.run_id, B.aggregate.run_id, requested === "llm" ? "" : `-${requested}`);

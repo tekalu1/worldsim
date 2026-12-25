@@ -197,7 +197,7 @@ CompareResult {
     p?, more_runs?: number|null,          // more_runs: 言い切るまでに片方あたりあと何回（null = 100 回ずつでも見込めない）
     match? {by: "rule"|"llm"|"title", key?, reason}, cause_key?, a_members?: string[], b_members?: string[]
   }[],
-  match { method: "cause"|"cause+llm"|"title", model?, provider?, cost_usd, decisions?: {a,b,by,key?,reason}[], groups?: { a: {[代表 id]: id[]}, b: {…} } },
+  match { method: "cause"|"llm"|"title", model?, provider?, cost_usd, decisions?: {a,b,by,key?,reason}[], groups?: { a: {[代表 id]: id[]}, b: {…} } },
   recheck: {model, provider, calls, cost_usd, unknown} | null     // null = 見直していない（--match title / cause）
 }
 ```
@@ -205,8 +205,8 @@ CompareResult {
 - 判定の考え方は [`architecture.md`](architecture.md) の「比べ方」。
 - `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", facts, reason}[], llm}`。
 - `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`（小さいほど良い）。
-- `frictions`: A と B のまとまりは、原因（`cause_key` の種類・画面/対象・要素・仕組み）の規則で先にまとめ、残りだけ LLM に確かめる。これは同じ課題を 2 回見直さないためで、解消・新規はここでは決めない。
-- 片側の中で `cause_key` が同じまとまり（fallback を除く）は、先に 1 行にまとめる（`match.groups`・`a_members` / `b_members`）。そのとき `a` / `b` の `k`・`rate` は、まとめたまとまりの試行の和集合で数え直したもの。`id`・`title` は代表（最初）のまとまりのもの。
+- `frictions`: 見直す比較（`--match llm`）では、A と B のまとまりは全部 LLM に確かめ、同じ課題だけを組にする。原因の鍵（`cause_key`）は粗いので、鍵だけではまとめない。これは同じ課題を 2 回見直さないためで、解消・新規はここでは決めない。
+- AI を使わない比較（`--match cause`）では、原因の規則で組にし、片側の中で `cause_key` が同じまとまり（fallback を除く）は 1 行にまとめる（`match.groups`・`a_members` / `b_members`）。そのとき `a` / `b` の `k`・`rate` は、まとめたまとまりの試行の和集合で数え直したもの。`id`・`title` は代表（最初）のまとまりのもの。
 - 同じ Run どうしは比べない（Run の中のばらつきは `k/N` で見る）。
 - 分岐の Run（§8）どうしも、ふつうの Run と同じに比べられる（`--runs N` を付けて `trial-NN/` を持たせる）。比べる 2 つが同じ Checkpoint の子なら、分岐の時刻より前は同一なので、差は分岐の後の世界と Actor の動きだけに出る。
 

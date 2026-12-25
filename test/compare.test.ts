@@ -103,12 +103,19 @@ function reader(seen: string[] = []): LlmProvider {
     name: "reader",
     async complete(req) {
       seen.push(req.prompt);
+      const usage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
+      // 一覧の突き合わせは、題名が同じものを組にする
+      if (req.actorId === "compare") {
+        const listed = (side: string) => [...req.prompt.matchAll(new RegExp(`^- ${side}:(\\S+) .*題名=(.+)$`, "gm"))];
+        const pairs = listed("a").flatMap(([, id, title]) => listed("b").filter((x) => x[2] === title).map((x) => [`a:${id}`, `b:${x[1]}`]));
+        return { text: JSON.stringify({ pairs }), costUsd: 0, wallMs: 0, usage };
+      }
       const record = req.prompt.slice(0, req.prompt.indexOf("## 確かめる課題"));
       const results = [...req.prompt.matchAll(/^### (p\d+): 課題 (\S+)$/gm)].map(([, id, x]) => {
         const occurred = record.includes(`[起きた ${x}]`);
         return { id, reached: !record.includes(`[未到達 ${x}]`), occurred, facts: occurred ? ["f0001"] : [], reason: "" };
       });
-      return { text: JSON.stringify({ results }), costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+      return { text: JSON.stringify({ results }), costUsd: 0, wallMs: 0, usage };
     },
   };
 }
@@ -143,6 +150,24 @@ test("評価役が片方で挙げ忘れただけの課題は、直ったこと�
   assert.match(md[1], /直った: 「課題 送信」（6 回中 6 回 → 6 回中 0 回）/);
   assert.match(md[2], /新しく起きた: 「課題 新画面」/);
   assert.equal(readJson<any>(out, "recheck.json").b.length, 6);
+});
+
+test("原因の鍵が同じでも、別の課題は 1 行にまとめない（A と B の同じ課題は、AI が組にする）", async () => {
+  const trials = times(3, () => ({ occurred: ["空欄", "文言"] }));
+  const a = run("a", trials, ["空欄", "文言"]);
+  const b = run("b", trials, ["文言"]);
+  for (const store of [a, b]) {
+    const analysis = readJson<any>(store, "analysis.json");
+    for (const c of analysis.clusters) c.cause_key = { key: "app_ux|agent_behavior|read_materials|reread" };
+    writeJson(store, "analysis.json", analysis);
+  }
+  const seen: string[] = [];
+  const { res } = await compare(a, b, seen);
+  assert.deepEqual(res.frictions.map((f) => [(f.a ?? f.b)!.title, Boolean(f.a), Boolean(f.b)]).sort(), [
+    ["課題 文言", true, true],
+    ["課題 空欄", true, false],
+  ]);
+  assert.equal(res.match.method, "llm");
 });
 
 test("少ない回数の差は、あと何回かを出す。場面まで進まなかった回は、起きなかったことにしない", async () => {
