@@ -105,8 +105,9 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[], llm {calls, cost_usd, wall_ms} }
 TrialJudgement {
   trial, dir, model, findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
+  dropped?: {finding, reason}[],                                                                          // 確かめる段で落としたもの（理由つき）
   input?  { mode: "full" | "window", radius?, rows_total, rows_shown, candidates?, windows?, chars },   // Judge に渡した記録の大きさ（Phase 2c）
-  fixes?  { severity_changed, cause_changed, visual_changed? },                                           // 後処理で直した件数（visual_changed は画面確認で app_ux から変えた件数）
+  fixes?  { severity_changed, cause_changed, visual_changed?, merged?, split? },                          // 後処理で直した件数（visual_changed は画面確認で app_ux から変えた件数。merged / split は確かめる段でまとめた・分けた件数）
   visual? { candidates, checked, changed, images, image_bytes, snapshot_fallback, llm_calls, cost_usd, wall_ms }   // app_ux の画面確認（Phase 3b）
 }
 Finding {
@@ -118,10 +119,11 @@ Finding {
   actor, steps: number[],
   evidence { facts: string[] /* facts.jsonl の id。1 つ以上 */, screenshots: string[], time },
   observed /* 事実から言えること */, actor_view /* Actor の考え（主観） */, impact,
+  root_cause, fix,                        // 何がそうさせたか（1 件に 1 つ）と、防ぐために変える 1 つのこと。まとめるかはこの 2 つで決める
   detour?: { steps, minutes },            // steps に挙げた手の数と、その手に使った仮想の分（同じ Actor の次の手までの時間の合計）
   severity_basis?: string,                // 重さをどの基準で決めたか（文）
   severity_by_judge?: "high" | "medium" | "low",   // Judge が書いた重さが基準と違ったときだけ残す（古い Judge の出力を読んだとき）
-  cause_check?: { result: "kept" | "changed", from?, to?, quote?, reason? },   // cause の自己矛盾の検査（別の LLM 呼び出し。actorId judge-cause-check）
+  cause_check?: { result: "kept" | "changed", from?, to?, reason? },   // 確かめる段（または試行をまたいだ多数合わせ）で cause を直したか
   visual_check?: { input: "image"|"snapshot"|"none", result: "human_reproducible"|"designed_behavior"|"worldsim_artifact"|"uncertain"|"unavailable", screenshots: string[], reason?, screen?, element? },   // app_ux 候補の画面確認（Phase 3b）
   cause_key?: { key, cause, subject, element, mechanism, basis: "rules"|"fallback", rule?, matched_on?: "primary"|"secondary" }   // 原因での突き合わせの鍵（Phase 3b）。matched_on = 規則が題名・signature・画面確認の画面/部品で当たったか（primary）、observed・事実で当たったか（secondary）
 }
@@ -129,12 +131,12 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 ```
 
 - 根拠の事実の id が記録に 1 つも無い判定は `rejected` に入れ、採らない（主観だけの判定を落とす）。
-- まとまりは LLM で作り、答えが壊れていれば `signature` の一致でまとめる。`k` は摩擦が出た試行の数（同じ試行の 2 件は 1 と数える）。
+- まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。`k` は摩擦が出た試行の数。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
 - **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・遠回りの時間が 10 分以上。`medium` = 遠回りの手数が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。
-- **cause の自己矛盾の検査**: 摩擦ごとの本文（title・observed・impact）だけを別の LLM 呼び出しで読ませ、本文に書かれた事実（原文のまま引用できる矛盾）と cause が食い違うときだけ直す。引用が本文に原文のまま無ければ直さない。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。
+- **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。
 - **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を画像として渡し（CLI は `--input-format stream-json`、API は base64 の image）、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
-- **cause_key**: Compare のために、cause・画面/対象・要素・仕組みから作る鍵。オンボーディングのモーダル・送信ボタンの被り・ログイン方法・実在しないメール id・足りない世界の情報・AI の代役の文面などは規則で同じ鍵にし、当てはまらないものは signature/title を正規化した fallback にする。
+- **cause_key**: Compare のために、cause・画面/対象・要素・仕組みから作る鍵。オンボーディングのモーダル・送信ボタンの被り・ログイン方法・実在しないメール id・足りない世界の情報・AI の代役の文面などは規則で同じ鍵にし、当てはまらないものは signature/title を正規化した fallback にする。`work_process` は言葉の規則に当てず、いつも fallback にする。
 - **記録の渡し方（`input.mode`）**: `window`（既定）は、摩擦の候補の前後だけ全文で渡し、その外側は 1 行、さらに外は仕事の流れの目印の事実（届いた・送った・できた・終わり）と「省略 n 行」の印だけにする。候補 = 摩擦の事実（HTTP/JS エラー・対象外への移動・押しても変わらない・同じ手の繰り返し・`simulation_artifact`・上限・諦め）・`blocked` の手・失敗した操作・考え（主観）に詰まりの言葉が出た手・同じメール/ファイルの 3 回目以降の読み・待ちや受信箱が 6 手以上続いたときの最初と最後。`full` は全部を渡す。環境変数 `WORLDSIM_JUDGE_MODE=full|window` で切り替える。
 - 既存の Run を、元の `judge.json` を触らずに別の場所へ判定し直すのは `scripts/rejudge.mjs`（`--out`）。
 

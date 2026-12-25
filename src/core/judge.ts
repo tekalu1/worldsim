@@ -1,4 +1,6 @@
 // 後付けの Judge（Phase 1 §2）。試行が終わってから、facts（客観）と actors（主観）を突き合わせて摩擦を判定する。
+// - 拾う段と確かめる段を分ける。拾う段は、対象のソフトを見る目と、人をまたいだ仕事の流れ（work-flow.ts）を見る目を別々の呼び出しにする。
+//   確かめる段は、候補を根拠の行と照らして、落とす・まとめる（同じ原因）・分ける（原因が違う）を決める。
 // - 根拠は facts の id（と画面の写真・時刻）で示させる。facts に無い id・主観だけの根拠の判定は採らない（rejected に残す）。
 // - 同じ摩擦を試行をまたいでまとめ（cluster）、再現率 k/N を出す。
 // Judge に「起きてほしい摩擦の答え」は渡さない。渡すのは記録だけ。
@@ -11,6 +13,7 @@ import { RECORD_VERSION } from "./analyze.ts";
 import { formatLongDate } from "./schema.ts";
 import type { WorldParts } from "./parts.ts";
 import { readJson, readJsonl, subStore, writeJson, type RecordStore } from "./store.ts";
+import { buildWorkFlow, hasExchange, renderWorkFlow, type WorkFlow } from "./work-flow.ts";
 
 /** 課題の分類。simulation_artifact は模擬の都合で起きたもので、利用者に見せる課題の数には入れない。 */
 export const CAUSES = ["app_ux", "system_error", "work_process", "simulation_artifact"] as const;
@@ -65,6 +68,9 @@ const FindingSchema = z.object({
   actor_view: z.string().default(""),
   /** 何を失ったか（手数・時間・目的に届かなかった等）。 */
   impact: z.string().default(""),
+  /** 何がそうさせたか（1 件に 1 つ）と、それを防ぐために変える 1 つのこと。まとめるかどうかはこの 2 つで決める。 */
+  root_cause: z.string().default(""),
+  fix: z.string().default(""),
   // ---- 以下は Judge の答えではなく、判定のあとに記録から計算して足すもの ----
   /** 記録から数えた遠回り: steps に挙げた手の数と、その手に使った時間（分）。 */
   detour: z.object({ steps: z.number(), minutes: z.number() }).optional(),
@@ -72,13 +78,12 @@ const FindingSchema = z.object({
   severity_basis: z.string().optional(),
   /** Judge が最初に書いた重さ（こちらの基準と違ったときだけ残す）。 */
   severity_by_judge: z.enum(SEVERITIES).optional(),
-  /** cause の自己矛盾の検査の結果。 */
+  /** 確かめる段で cause を直したかどうか。 */
   cause_check: z
     .object({
       result: z.enum(["kept", "changed"]),
       from: z.enum(CAUSES).optional(),
       to: z.enum(CAUSES).optional(),
-      quote: z.string().optional(),
       reason: z.string().optional(),
     })
     .optional(),
@@ -94,11 +99,13 @@ export interface TrialJudgement {
   findings: Finding[];
   /** 根拠が確かめられず採らなかったもの。 */
   rejected: { finding: unknown; reason: string }[];
+  /** 確かめる段で落としたもの（理由つき）。 */
+  dropped?: { finding: Finding; reason: string }[];
   llm: { calls: number; cost_usd: number; input_tokens: number; output_tokens: number; wall_ms: number; error?: string };
   /** 記録の渡し方（full = 全部 / window = 摩擦の候補の前後だけ）と、その大きさ。 */
   input?: { mode: "full" | "window"; radius?: number; rows_total: number; rows_shown: number; candidates?: number; windows?: number; chars: number };
-  /** 後処理で直したもの（重さを基準で決め直した件数・cause を問い直して変えた件数）。 */
-  fixes?: { severity_changed: number; cause_changed: number; visual_changed?: number };
+  /** 後処理で直したもの（重さを基準で決め直した件数・cause を変えた件数・まとめて減った件数・分けて増えた件数）。 */
+  fixes?: { severity_changed: number; cause_changed: number; visual_changed?: number; merged?: number; split?: number };
   visual?: { candidates: number; checked: number; changed: number; images: number; image_bytes: number; snapshot_fallback: number; llm_calls: number; cost_usd: number; wall_ms: number };
 }
 
@@ -353,6 +360,20 @@ const CAUSE_DEFS = `- app_ux: 対象のソフトの作り（表示・言葉・�
 - simulation_artifact: 模擬の都合で起きたもの（返事の形の誤り・存在しない要素の指定・道具の制約・記録を作った仕組みの側の詰まり、AI の見え方・覚え方でだけ起きる読み落としや読み直し）。
 境目: 同じ情報と画面を渡された人にも起こりうるなら課題、AI の見え方・覚え方・道具の都合でだけ起きるなら simulation_artifact。`;
 
+/** 拾う段の答えの形（2 つの目で同じ）。 */
+const FINDING_RULES = `- 1 件には原因を 1 つだけ書く。同じ画面・同じ時間・同じ人に起きたことでも、直し方が違う原因は別の件にする。同じ原因で何人に何度起きても 1 件にまとめ、steps に全部の手の番号を入れる（steps は、その摩擦のために使った手だけ）。
+- root_cause は、何がそうさせたかを 1 文で書く（起きたことの言い換えにしない）。fix は、それを防ぐために変える 1 つのこと。
+- effect は、その摩擦が仕事に与えたことで、次のどれか 1 つ。重さ（severity）は書かない。遠回りの手数と時間は、こちらで記録から数えて決める。
+  - goal_not_reached: 記録の終わりまでに、その人はこの摩擦を越えられず、手順を最後まで進められなかった。
+  - needed_help: 越えるために、別の人（同僚・部長・情報システム）に聞いた・頼んだ。
+  - detour: 越えられたが、遠回りした（無駄な手があった）。
+  - minor: 小さな引っかかりで、遠回りはほぼ無い。
+- signature は、別の記録の同じ摩擦と見比べるための短い名前（どこで・何をして・どうなったか。人の名前や時刻は入れない）。
+- 文の中で言葉を引くときは「」を使う（JSON の文字列に半角の引用符を入れない）。
+
+答えは JSON だけ（前後に説明を書かない）:
+{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|detour|minor","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"...","root_cause":"...","fix":"..."}]}`;
+
 const JUDGE_SYSTEM = `あなたは業務ソフトの使いやすさを調べる評価者です。ある職場で、人がソフトを使って仕事をした記録を読み、
 「仕事の進みを妨げたこと（摩擦）」を見つけて分類します。
 
@@ -370,17 +391,70 @@ ${CAUSE_DEFS}
 - 対象のソフトの中の AI の返事の「中身」（何を書いたか・何を知っていたか・ファイルを作れたか）は、記録の仕組みが用意した代役が作っている。
   返事の中身の良し悪しから来た詰まりは simulation_artifact にする。app_ux にするのは、ソフトの画面・言葉・操作の流れ・既定の状態から来たものだけ。
 - 判定の中で矛盾させない。observed や impact に「ソフトの作りに問題は無い」と書くなら、cause を app_ux にしない。
-- effect は、その摩擦が仕事に与えたことで、次のどれか 1 つ。重さ（severity）は書かない。遠回りの手数と時間は、こちらで記録から数えて決める。
-  - goal_not_reached: 記録の終わりまでに、その人はこの摩擦を越えられず、手順を最後まで進められなかった。
-  - needed_help: 越えるために、別の人（同僚・部長・情報システム）に聞いた・頼んだ。
-  - detour: 越えられたが、遠回りした（無駄な手があった）。
-  - minor: 小さな引っかかりで、遠回りはほぼ無い。
-- 同じ原因で何度も起きたものは 1 件にまとめ、steps に全部の手の番号を入れる（steps は、その摩擦のために使った手だけ。無関係な手を入れない）。
 - 摩擦が無ければ空の配列でよい。無理に作らない。
-- signature は、別の記録の同じ摩擦と見比べるための短い名前（どの画面で・何をして・どうなったか。人の名前や時刻は入れない）。
+${FINDING_RULES}`;
 
-答えは JSON だけ（前後に説明を書かない）:
-{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|detour|minor","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"..."}]}`;
+/** 仕事の流れを別の目で見るとき、対象のソフトを見る目に足す一言。 */
+const APP_ONLY_NOTE = `## 分担
+人と仕事の流れの課題（work_process）は、別の係が同じ記録から調べます。ここでは app_ux・system_error・simulation_artifact だけを挙げてください。`;
+
+/** 仕事の流れの課題にしないもの（拾う段と確かめる段で同じ）。 */
+const NOT_WORK_PROBLEMS = `- （確認待ちの候補で）理由のある確認・承認・手続きで、すぐに返り、仕事が止まらなかったもの。属人化は別で、仕事に要る知識や判断が 1 人にしかなく文書にも無ければ、すぐ返事があっても課題
+- 決めた分担どおりの仕事（同じファイルでも、それぞれが自分の担当の所を書いた）
+- 返事の要らないお知らせに返事が無いこと
+- 一度の確かめの質問にすぐ答えがあり、作り直しにならなかったもの
+- その人の役目そのものを頼み、すぐ対応されたもの
+- 出した物への一度の見直しで済み、先に伝えられた条件の伝え漏れではないもの
+- 本人が念のために足した小さな手間で、ほかの人や仕事の進みに響いていないもの
+- 模擬の都合で起きたもの（無い id の指定、声の届かない相手への声かけ、同じ内容を数秒おきに何度も送る機械的な繰り返しなど）`;
+
+const WORK_SYSTEM = `あなたは職場の仕事の流れを調べる評価者です。ある職場の人たちが仕事をした記録から「人と仕事の流れの課題」を挙げます。
+ソフトの画面や操作の使いにくさは別の係が調べるので、ここでは挙げません。
+
+渡すもの:
+- 人をまたいだ用件の流れ: 誰が誰に何を送り・話し、次の返しがいつだったか。先頭は事実の id。
+- 規則で見つけた目安: 長い待ち・返事の無い依頼・同じ内容の送り直し・1 人に集まる問い・似た仕事など。問題とは限らず、目安に出ない問題もある。
+- 読み書きしたファイル: 決まりや手順が書いてあれば、実際の進め方と比べる。
+- 時系列: 各人の手と考え。考えは本人の思い込みを含むので、根拠は事実に取る。
+
+種類（work_process_kind）:
+- miscommunication（行き違い）: 伝えた中身・宛先・言葉の指すものが食い違い、違う物を作った・違う動きをした。
+- waiting_for_confirmation（確認待ち）: 誰かの確認・承認・返事がそろうまで仕事が止まった。
+- person_dependency（属人化）: 仕事に要る知識・判断・権限が 1 人にしかなく（文書にも無く）、その人に聞く・頼むしかなかった。
+- workaround（決まりを避けた自己流）: 決まった手順や経路があるのに、間に合わない・使えないなどの理由で、外れたやり方をした。
+- duplicate_or_rework（二重作業とやり直し）: 同じ仕事を 2 人以上がした、または一度した仕事をやり直した。
+
+調べ方: 用件ごとに、誰が始め、何を待ち、誰に聞き、どう終わったかを追う。手順書や決まりがあれば、実際の経路と比べる。
+誰がその仕事を持つと決まっていたか、何を知っていればできたか、それがどこに書いてあったかを確かめる。
+起きたことの原因が 2 つ以上あれば（たとえば知識の置き場と分担の決め方）、別の件として挙げる。
+
+次のものは課題にしない:
+${NOT_WORK_PROBLEMS}
+
+決まり:
+- cause は work_process。
+- 根拠には必ず事実の id を挙げる。observed には事実から言えることだけを書き、考えは actor_view に書く。
+- 課題が無ければ空の配列でよい。無理に作らない。
+${FINDING_RULES}`;
+
+const VERIFY_SYSTEM = `あなたは評価の確かめ係です。別の評価者が記録から挙げた「課題の候補」を、根拠の記録と照らして確かめます。
+候補は多めに挙がっています。本物だけを、原因ごとに 1 件ずつ残してください。
+
+候補ごとに verdict を 1 つ決めます。
+- keep: 根拠の記録が、起きたことと原因の両方を支えている。
+- drop: 書かれたことが根拠の記録で起きていない・原因が記録から言えない・設計どおりの確認の画面で人なら意味と進め方が分かる・下の「課題にしないもの」に当たる、のどれか。reason に、どれに当たるかを短く書く。
+課題にしないもの:
+${NOT_WORK_PROBLEMS}
+- merge: ほかの候補と同じ原因（1 つの直しで両方が消える）か、ほかの候補の結果として起きた派生の手間。into に、残す側の番号を書く。
+- split: 1 件の中に、直し方が違う原因が 2 つ以上ある。parts に分けた後の件を書く（変わる項目だけでよい。title・root_cause・fix は必ず書く）。
+原因が違う候補は、同じ画面・同じ時間・同じ人のことでもまとめません。
+
+keep の候補で、cause が本文や根拠と食い違うとき（模擬の都合だけで起きたのに app_ux や work_process など）は、cause に正しい値を書きます。cause の意味:
+${CAUSE_DEFS}
+対象のソフトの中の AI の返事の中身から来た詰まりは simulation_artifact。
+work_process の種類（work_process_kind）が違うときは、work_process_kind に正しい値を書きます。
+
+答えは JSON だけ: {"reviews":[{"i":0,"verdict":"keep"},{"i":1,"verdict":"drop","reason":"..."},{"i":2,"verdict":"merge","into":0,"reason":"..."},{"i":3,"verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]}},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
 
 const WINDOW_NOTE = `記録は、摩擦の候補（エラー・失敗した操作・同じことの繰り返し・詰まりを書いた考え・長い待ち）の前後だけを詳しく渡しています。
 - 詳しい手には、操作・結果・考え・画面があります。1 行だけの手は、操作と結果の頭だけです。
@@ -463,54 +537,118 @@ export function decideSeverity(f: Pick<Finding, "effect" | "steps" | "actor">, s
   return { severity: "low", detour, basis: `${nums}（${medium_steps} 手未満）${effectNote ? `。${effectNote}` : ""}` };
 }
 
-// ---- cause の自己矛盾の検査 ----
+// ---- 仕事の流れを見る目に渡す時系列 ----
 
-const CAUSE_CHECK_SYSTEM = `あなたは評価の見直し係です。ある評価者が書いた「摩擦の判定」の一覧を受け取ります。
-各判定について、cause（原因の分類）が、その判定自身の本文（title・observed・impact）と食い違っていないかだけを調べます。記録は見ません。本文に書いていないことを足して判断しません。
+/**
+ * 仕事の流れを見るときの時系列。待ち・受信箱・画面を見るだけの手は省き（待った長さは用件の流れに出る）、手は短く、考えを添える。
+ * 失敗した手は省かない（模擬の都合で進めなかった仕事を、仕事の課題と読み違えないため）。欠勤と復帰は残す（返事が無い理由になる）。
+ */
+export function buildWorkTimeline(rows: TimelineRow[], steps: ActorStepRecord[], maxChars = 30_000): string {
+  const byStep = new Map(steps.map((s) => [s.step, s]));
+  const render = (withThought: boolean) =>
+    rows
+      .flatMap((r) => {
+        if (r.kind === "fact") return r.reasons.length || / (event_fired|goal_reached|run_finished|actor_absent|actor_returned|mail_held) /.test(r.text) ? [r.brief] : [];
+        const s = byStep.get(r.step!)!;
+        if (!r.reasons.includes("result_failed") && ["wait", "inbox", "look", "finish"].includes(actionTypeOf(s) ?? "")) return [];
+        return [withThought && s.thought ? `${r.brief} ／考え: ${short(s.thought, 80)}` : r.brief];
+      })
+      .join("\n");
+  const full = render(true);
+  return full.length <= maxChars ? full : render(false).slice(0, maxChars);
+}
 
-cause の意味:
-${CAUSE_DEFS}
-- AI の見え方・覚え方・道具の都合でだけ起きる詰まりは simulation_artifact。同じ情報と画面を渡された人にも起こりうる勘違いや読み落としで、周りの仕事に響いたものは work_process。
-- 対象のソフトの中の AI の返事の中身から来た詰まりは simulation_artifact。
+// ---- 確かめる段 ----
 
-食い違い（contradiction=true）にするのは、本文のどこかをそのまま引用して「この文は cause と両立しない」と言えるときだけ。例:
-- app_ux なのに、本文が「ソフトの作りに問題は無い」「読み落とし・見落とし・読み直しが主因」と書いている → simulation_artifact
-- app_ux なのに、本文が、詰まりの元は AI の返事の中身・メールや共有フォルダーなどの道具・記録の仕組みだと書いている → simulation_artifact
-- simulation_artifact なのに、本文が、対象のソフトの画面・言葉・操作の流れが原因だと書いている → app_ux
-- system_error なのに、本文が、エラーは起きていない・画面の作りが原因だと書いている → app_ux
-食い違いが無い・判断に迷うときは false（cause は変えない）。quote は title・observed・impact のどれかから、一字も変えずに写す。
+const FACT_ID = /f\d{3,}/g;
 
-答えは JSON だけ: {"checks":[{"i":0,"contradiction":false},{"i":1,"contradiction":true,"quote":"本文からそのまま写した部分","suggested_cause":"simulation_artifact","reason":"短い理由"}]}`;
+export interface Verification {
+  findings: Finding[];
+  dropped: { finding: Finding; reason: string }[];
+  cause_changed: number;
+  merged: number;
+  split: number;
+}
 
-const squash = (s: string) => s.replace(/\s+/g, "");
-
-/** 判定の本文と cause の食い違いを LLM に調べさせ、引用が本文に本当にあるものだけ cause を直す。直した件数を返す。 */
-export async function checkCauses(findings: Finding[], target: string, llm: LlmProvider, usage: TrialJudgement["llm"]): Promise<number> {
-  if (!findings.length) return 0;
+/**
+ * 候補を根拠の行と照らして、落とす・まとめる・分ける・cause を直す。
+ * 答えが読めない・番号が合わない・分けた後の形が壊れているときは、その候補をそのまま残す。
+ */
+export async function verifyFindings(
+  findings: Finding[],
+  context: { target: string; rows: TimelineRow[]; ledger?: string; factIds: Set<string | undefined> },
+  llm: LlmProvider,
+  usage: TrialJudgement["llm"],
+): Promise<Verification> {
+  const out: Verification = { findings: [], dropped: [], cause_changed: 0, merged: 0, split: 0 };
+  if (!findings.length) return out;
+  const evidenceLines = (f: Finding) => {
+    const ids = new Set(f.evidence.facts);
+    const steps = new Set(f.steps);
+    const hit = context.rows.filter((r) => (r.kind === "fact" ? ids.has(r.id!) : steps.has(r.step!) || (r.text.match(FACT_ID) ?? []).some((id) => ids.has(id))));
+    return hit.slice(0, 14).map((r) => r.text).join("\n") || "（根拠の行が無い）";
+  };
   const list = findings
-    .map((f, i) => `[${i}] cause=${f.cause}\n  title: ${f.title}\n  observed: ${short(f.observed, 500)}\n  impact: ${short(f.impact, 300)}`)
-    .join("\n");
-  const r = await llm.complete({ actorId: "judge-cause-check", system: CAUSE_CHECK_SYSTEM, prompt: `## 対象のソフトと道具\n${target}\n\n## 判定の一覧\n${list}\n\nきまりどおりの JSON で答えてください。` });
+    .map(
+      (f, i) =>
+        `### [${i}] cause=${f.cause}${f.work_process_kind ? ` work_process_kind=${f.work_process_kind}` : ""}\ntitle: ${f.title}\nobserved: ${short(f.observed, 600)}\nimpact: ${short(f.impact, 300)}\nroot_cause: ${short(f.root_cause, 200)}\nfix: ${short(f.fix, 200)}\n根拠の行:\n${evidenceLines(f)}`,
+    )
+    .join("\n\n");
+  const prompt = `## 対象のソフトと道具\n${context.target}\n\n${context.ledger ? `${context.ledger}\n\n` : ""}## 課題の候補\n${list}\n\nきまりどおりの JSON で答えてください。`;
+  const r = await llm.complete({ actorId: "judge-verify", system: VERIFY_SYSTEM, prompt });
   addUsage(usage, r);
-  let checks: { i?: number; contradiction?: boolean; quote?: string; suggested_cause?: string; reason?: string }[] = [];
+  let reviews: any[] = [];
   try {
-    checks = ((extractJson(r.text) as any)?.checks ?? []) as typeof checks;
+    const raw = (extractJson(r.text) as any)?.reviews;
+    if (Array.isArray(raw)) reviews = raw;
   } catch {
-    checks = [];
+    reviews = [];
   }
-  let changed = 0;
+  const reviewOf = (i: number) => reviews.find((x) => x?.i === i);
+  const stays = (i: number) => !["drop", "merge"].includes(reviewOf(i)?.verdict);
+  const union = <T>(a: T[], b: T[]) => [...new Set([...a, ...b])];
+  // まとめる先が残るものだけまとめる。根拠と手は、残す側に足す
+  const mergedAway = new Set<number>();
   findings.forEach((f, i) => {
-    const c = checks.find((x) => x.i === i);
-    const to = c?.suggested_cause as Finding["cause"] | undefined;
-    const body = squash(`${f.title}\n${f.observed}\n${f.impact}`);
-    const quote = String(c?.quote ?? "");
-    if (c?.contradiction === true && to && (CAUSES as readonly string[]).includes(to) && to !== f.cause && squash(quote).length >= 6 && body.includes(squash(quote))) {
-      f.cause_check = { result: "changed", from: f.cause, to, quote, reason: c.reason };
-      f.cause = to;
-      changed++;
-    } else f.cause_check = { result: "kept" };
+    const v = reviewOf(i);
+    const into = v?.verdict === "merge" ? findings[v.into] : undefined;
+    if (!into || v.into === i || !stays(v.into)) return;
+    into.evidence.facts = union(into.evidence.facts, f.evidence.facts);
+    into.evidence.screenshots = union(into.evidence.screenshots, f.evidence.screenshots);
+    into.steps = union(into.steps, f.steps).sort((a, b) => a - b);
+    mergedAway.add(i);
+    out.merged++;
   });
-  return changed;
+  findings.forEach((f, i) => {
+    if (mergedAway.has(i)) return;
+    const v = reviewOf(i);
+    if (v?.verdict === "drop") {
+      out.dropped.push({ finding: f, reason: String(v.reason ?? "") });
+      return;
+    }
+    if (v?.verdict === "split" && Array.isArray(v.parts)) {
+      const parts = v.parts.flatMap((part: any) => {
+        const facts = (part?.evidence?.facts ?? []).filter((id: string) => context.factIds.has(id));
+        const p = FindingSchema.safeParse({ ...f, ...part, severity: undefined, evidence: { ...f.evidence, facts: facts.length ? facts : f.evidence.facts } });
+        return p.success && typeof part?.title === "string" ? [{ ...p.data, signature: String(part.signature ?? part.title) }] : [];
+      });
+      if (parts.length >= 2) {
+        out.findings.push(...parts);
+        out.split += parts.length - 1;
+        return;
+      }
+    }
+    const cause = (CAUSES as readonly string[]).includes(v?.cause) ? (v.cause as Finding["cause"]) : f.cause;
+    if (cause !== f.cause) {
+      f.cause_check = { result: "changed", from: f.cause, to: cause, reason: String(v.reason ?? "") };
+      f.cause = cause;
+      out.cause_changed++;
+    } else f.cause_check = { result: "kept" };
+    if (f.cause !== "work_process") delete f.work_process_kind;
+    else if ((WORK_PROCESS_KINDS as readonly string[]).includes(v?.work_process_kind)) f.work_process_kind = v.work_process_kind;
+    out.findings.push(f);
+  });
+  return out;
 }
 
 const VISUAL_CHECK_SYSTEM = `あなたは業務ソフトの画面を見直す評価者です。ある摩擦について、画面の写真（またはアクセシビリティの文字記録）を見て、
@@ -718,8 +856,8 @@ export interface JudgeOptions {
   parts: WorldParts;
   /** 結果の出力先（既定は記録の置き場。指定すると、元の judge.json は触らない）。 */
   outStore?: RecordStore;
-  /** cause の自己矛盾の検査（既定は行う）。 */
-  causeCheck?: boolean;
+  /** 確かめる段（根拠と照らして落とす・まとめる・分ける。既定は行う）。 */
+  verify?: boolean;
   visualCheck?: boolean;
   visualShots?: number;
 }
@@ -751,42 +889,71 @@ export async function judgeTrial(store: RecordStore, llm: LlmProvider, modelName
     input.chars = plan.text.length;
   }
   const target = describeTarget(world, opts.parts);
-  const prompt = `## 対象のソフトと道具
+  const flow = workFlowOf(store, world, facts, steps);
+  const ledger = flow ? renderWorkFlow(flow) : undefined;
+  const header = `## 対象のソフトと道具
 ${target}
 
 ## 職場の人
 ${people}
 
 ${meta.date ? `## 世界の日付\n${formatLongDate(meta.date)}。記録の時刻は、この日の時刻です。\n\n` : ""}## 終わり方
-${meta.stop_reason ?? "?"}（${(facts.find((f) => f.type === "run_finished") as any)?.tc ?? ""}）
+${meta.stop_reason ?? "?"}（${(facts.find((f) => f.type === "run_finished") as any)?.tc ?? ""}）`;
+  const appPrompt = `${header}
 
 ## 記録（時刻順）${mode === "window" ? `\n${WINDOW_NOTE}\n` : ""}
 ${timeline}
-
+${flow ? `\n${APP_ONLY_NOTE}\n` : ""}
 上の記録から摩擦を見つけて、きまりどおりの JSON で答えてください。`;
   const out: TrialJudgement = { trial: meta.trial ?? null, dir: store.label, model: modelName, findings: [], rejected: [], llm: { calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 }, input };
-  let raw: any = null;
-  for (let attempt = 0; attempt < 2 && raw === null; attempt++) {
-    const r = await llm.complete({ actorId: "judge", system: JUDGE_SYSTEM, prompt: attempt ? `${prompt}\n\n（前の答えは JSON として読めませんでした。JSON だけで答えてください）` : prompt });
-    addUsage(out.llm, r);
-    if (r.error) {
-      out.llm.error = r.error;
-      continue;
+
+  // ---- 拾う段 ----
+  const ask = async (actorId: string, system: string, prompt: string): Promise<unknown[]> => {
+    let broken = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await llm.complete({ actorId, system, prompt: attempt ? `${prompt}\n\n（前の答えは JSON として読めませんでした: ${broken}。文字列の中の引用は「」にして、JSON だけで答えてください）` : prompt });
+      addUsage(out.llm, r);
+      if (r.error) {
+        out.llm.error = broken = r.error;
+        continue;
+      }
+      try {
+        return ((extractJson(r.text) as any)?.findings ?? []) as unknown[];
+      } catch (e) {
+        out.llm.error = broken = (e as Error).message;
+      }
     }
-    try {
-      raw = extractJson(r.text);
-    } catch (e) {
-      out.llm.error = (e as Error).message;
-    }
-  }
+    return [];
+  };
+  // 対象のソフトが世界に無ければ、ソフトを見る目は使わない（仕事の流れだけを見る）
+  const hasTarget = !flow || Object.keys(world?.infrastructure?.services ?? {}).length > 0;
+  const [fromApp, fromWork] = await Promise.all([
+    hasTarget ? ask("judge", JUDGE_SYSTEM, appPrompt) : [],
+    flow
+      ? ask(
+          "judge-work",
+          WORK_SYSTEM,
+          `${header}
+
+${ledger}
+
+## 時系列
+${buildWorkTimeline(rows, steps)}
+
+上の記録から人と仕事の流れの課題を挙げて、きまりどおりの JSON で答えてください。`,
+        )
+      : [],
+  ]);
   const factIds = new Set(facts.map((f) => f.id));
   const stepNos = new Set(steps.map((s) => s.step));
   const stepTime = new Map(steps.map((s) => [s.step, (s as any).tc as string]));
-  let severityChanged = 0;
-  for (const item of (raw?.findings ?? []) as unknown[]) {
+  const candidates: Finding[] = [];
+  const judgedSeverity = new Map<Finding, Finding["severity"]>();
+  const items = [...fromApp.map((item) => ({ item, work: false })), ...fromWork.map((item) => ({ item, work: true }))];
+  for (const { item, work } of items) {
     // 古い形（severity を Judge が書く）で来たものは、Judge の重さとして残す
     const judged = item && typeof item === "object" && (SEVERITIES as readonly string[]).includes((item as any).severity) ? ((item as any).severity as Finding["severity"]) : undefined;
-    const p = FindingSchema.safeParse(item && typeof item === "object" ? { ...(item as object), severity: undefined } : item);
+    const p = FindingSchema.safeParse(item && typeof item === "object" ? { ...(work ? { cause: "work_process" } : {}), ...(item as object), severity: undefined } : item);
     if (!p.success) {
       out.rejected.push({ finding: item, reason: `形が違う: ${p.error.issues.map((i) => i.path.join(".")).join(", ")}` });
       continue;
@@ -798,6 +965,26 @@ ${timeline}
       continue;
     }
     f.evidence.facts = good;
+    f.steps = f.steps.filter((n) => stepNos.has(n));
+    if (judged) judgedSeverity.set(f, judged);
+    candidates.push(f);
+  }
+
+  // ---- 確かめる段 ----
+  // 画面の写真での確認より先に行う。逆の順だと、画面確認が書き足した「WorldSim の見え方の差」の注記を読んで cause を戻すことがある（Phase 3c の陽性対照 2 回目）
+  let causeChanged = 0;
+  let checked = candidates;
+  let regrouped: { merged?: number; split?: number } = {};
+  if (opts.verify !== false && candidates.length) {
+    const v = await verifyFindings(candidates, { target, rows, ledger, factIds }, llm, out.llm);
+    checked = v.findings;
+    causeChanged = v.cause_changed;
+    if (v.dropped.length) out.dropped = v.dropped;
+    regrouped = { ...(v.merged ? { merged: v.merged } : {}), ...(v.split ? { split: v.split } : {}) };
+  }
+
+  let severityChanged = 0;
+  for (const f of checked) {
     f.evidence.screenshots = f.evidence.screenshots.filter((s) => store.readBytes(s) !== undefined);
     f.steps = f.steps.filter((n) => stepNos.has(n));
     // 画面の写真が無ければ、挙げた手の写真を足す
@@ -810,23 +997,19 @@ ${timeline}
         }
       }
     }
-    if (!f.evidence.time) f.evidence.time = f.steps.length ? stepTime.get(f.steps[0]) : (facts.find((x) => x.id === good[0]) as any)?.tc;
+    if (!f.evidence.time) f.evidence.time = f.steps.length ? stepTime.get(f.steps[0]) : (facts.find((x) => x.id === f.evidence.facts[0]) as any)?.tc;
     // 重さは、effect と記録から数えた手数・時間で決める
     const sev = decideSeverity(f, steps);
     f.severity = sev.severity;
     f.detour = sev.detour;
     f.severity_basis = sev.basis;
+    const judged = judgedSeverity.get(f);
     if (judged && judged !== sev.severity) {
       f.severity_by_judge = judged;
       severityChanged++;
     }
     out.findings.push(f);
   }
-  // cause の自己矛盾の検査を先に行い、画面の写真での確認を最後にする。
-  // 逆の順だと、画面確認が書き足した「WorldSim の見え方の差」の注記を、自己矛盾の検査が引用して cause を app_ux に戻し、
-  // visual_check（worldsim_artifact）と cause（app_ux）が食い違う記録になった（Phase 3c の陽性対照 2 回目で見つかった）。
-  let causeChanged = 0;
-  if (opts.causeCheck !== false && out.findings.length) causeChanged = await checkCauses(out.findings, target, llm, out.llm);
   const visual = { candidates: 0, checked: 0, changed: 0, images: 0, image_bytes: 0, snapshot_fallback: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0 };
   if (opts.visualCheck !== false) {
     for (const f of out.findings) {
@@ -847,10 +1030,20 @@ ${timeline}
     out.visual = visual;
   }
   attachCauseKeys(out, facts, opts.parts.causeHints(world));
-  out.fixes = { severity_changed: severityChanged, cause_changed: visual.changed + causeChanged, ...(visual.changed ? { visual_changed: visual.changed } : {}) };
+  out.fixes = { severity_changed: severityChanged, cause_changed: visual.changed + causeChanged, ...(visual.changed ? { visual_changed: visual.changed } : {}), ...regrouped };
   out.llm.cost_usd = Math.round(out.llm.cost_usd * 1e5) / 1e5;
   writeTrialJudgement(out, store, opts.outStore);
   return out;
+}
+
+/** 人をまたいだ用件の流れ。人が 1 人だけ・やり取りが無いときは undefined（仕事の流れを別に見ない）。 */
+function workFlowOf(store: RecordStore, world: any, facts: FactBase[], steps: ActorStepRecord[]): WorkFlow | undefined {
+  const actors: any[] = world?.actors ?? [];
+  if (actors.length < 2) return undefined;
+  const people = actors.map((a) => ({ id: String(a.id), name: String(a.name), mail: world?.infrastructure?.workstations?.[a.workstation]?.mail as string | undefined }));
+  const scenario: any = readJson(store, "scenario.json");
+  const flow = buildWorkFlow({ people, facts, steps, events: scenario?.events });
+  return hasExchange(flow) ? flow : undefined;
 }
 
 export function writeTrialJudgement(out: TrialJudgement, store: RecordStore, outStore?: RecordStore): void {
@@ -858,9 +1051,9 @@ export function writeTrialJudgement(out: TrialJudgement, store: RecordStore, out
 }
 
 const CLUSTER_SYSTEM = `あなたは業務ソフトの使いやすさを調べる評価者です。同じ条件で何回か繰り返した記録から、それぞれ見つかった摩擦の一覧を受け取ります。
-別々の回で見つかった「同じ摩擦」（同じ画面・同じ原因で同じことが起きたもの）を 1 つのまとまりにしてください。
-- 1 つの摩擦は、ちょうど 1 つのまとまりに入れる。似ているだけで原因が違うものは分ける。
-- 同じ回の中の 2 件が同じまとまりに入ってもよい。
+別々の回で見つかった「同じ摩擦」（原因が同じで、1 つの直しで両方が消えるもの）を 1 つのまとまりにしてください。
+- 1 つの摩擦は、ちょうど 1 つのまとまりに入れる。似ているだけで原因が違うもの（直し方が違うもの）は、同じ画面・同じ時間でも分ける。起き方が違っても、原因と直しが同じならまとめる。
+- 同じ回の中の 2 件は、別の摩擦として確かめてあるので、同じまとまりに入れない。
 答えは JSON だけ: {"clusters":[{"title":"まとまりの短い名前","members":["t1-0","t2-3"]}]}`;
 
 /** 試行をまたいで同じ摩擦をまとめる。LLM が使えないとき・答えが壊れているときは signature の一致でまとめる。 */
@@ -869,8 +1062,10 @@ export async function clusterFindings(trials: TrialJudgement[], n: number, llm: 
   trials.forEach((t, ti) => t.findings.forEach((f, i) => items.push({ key: `t${t.trial ?? ti + 1}-${i}`, trial: t.trial ?? ti + 1, index: i, f })));
   if (!items.length) return [];
   let groups: { title: string; members: string[] }[] | null = null;
-  if (llm) {
-    const list = items.map((x) => `- ${x.key} [${x.f.cause}/${x.f.severity}] ${x.f.signature} — ${short(x.f.observed, 200)}`).join("\n");
+  // 1 回分しか無ければ、まとめる相手が無い（同じ回の中は、確かめる段でまとめてある）
+  if (llm && new Set(items.map((x) => x.trial)).size < 2) groups = items.map((x) => ({ title: x.f.title, members: [x.key] }));
+  else if (llm) {
+    const list = items.map((x) => `- ${x.key} [${x.f.cause}/${x.f.severity}] ${x.f.signature} — ${short(x.f.observed, 200)}${x.f.root_cause ? `\n  原因: ${short(x.f.root_cause, 200)}／直し: ${short(x.f.fix, 150)}` : ""}`).join("\n");
     const r = await llm.complete({ actorId: "judge-cluster", system: CLUSTER_SYSTEM, prompt: `摩擦の一覧（id は t<回>-<番号>）:\n${list}` });
     if (usage) {
       usage.calls++;
@@ -881,7 +1076,17 @@ export async function clusterFindings(trials: TrialJudgement[], n: number, llm: 
       const raw = extractJson(r.text) as { clusters?: { title?: string; members?: string[] }[] };
       const seen = new Set<string>();
       const ok = (raw.clusters ?? [])
-        .map((c) => ({ title: String(c.title ?? ""), members: (c.members ?? []).filter((m) => items.some((x) => x.key === m) && !seen.has(m) && (seen.add(m), true)) }))
+        .map((c) => {
+          const trialsInside = new Set<number>();
+          const members = (c.members ?? []).filter((m) => {
+            const item = items.find((x) => x.key === m);
+            if (!item || seen.has(m) || trialsInside.has(item.trial)) return false;
+            seen.add(m);
+            trialsInside.add(item.trial);
+            return true;
+          });
+          return { title: String(c.title ?? ""), members };
+        })
         .filter((c) => c.members.length);
       // 漏れた摩擦は 1 件ずつのまとまりにする
       for (const x of items) if (!seen.has(x.key)) ok.push({ title: x.f.title, members: [x.key] });
@@ -941,7 +1146,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
       say(`[judge] ${lastSegment(trials[i].label)} を判定中`);
       results[i] = await judgeTrial(trials[i], llm, model, opts);
       if (results[i].trial === null) results[i].trial = i + 1;
-      say(`[judge] ${lastSegment(trials[i].label)}: 摩擦 ${results[i].findings.length} 件（採らなかった ${results[i].rejected.length}、cause を直した ${results[i].fixes?.cause_changed ?? 0}）$${results[i].llm.cost_usd}`);
+      say(`[judge] ${lastSegment(trials[i].label)}: 摩擦 ${results[i].findings.length} 件（採らなかった ${results[i].rejected.length}、確かめて落とした ${results[i].dropped?.length ?? 0}、cause を直した ${results[i].fixes?.cause_changed ?? 0}）$${results[i].llm.cost_usd}`);
     }
   };
   await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 3, trials.length) }, worker));
@@ -1024,7 +1229,7 @@ export async function recheckRunVisually(j: RunJudgement, llm: LlmProvider, opts
 
 /**
  * 同じ摩擦のまとまりの中で、回ごとに cause が違うとき、多数の cause にそろえる（同数なら変えない）。
- * 本文だけを見る検査（checkCauses）では拾えない、「同じ内容の別の回は simulation_artifact なのにこの回だけ app_ux」を直す。
+ * 1 回ごとの確かめる段では拾えない、「同じ内容の別の回は simulation_artifact なのにこの回だけ app_ux」を直す。
  * 直した件数を返す。
  */
 export function alignClusterCauses(trials: TrialJudgement[], clusters: Cluster[]): number {

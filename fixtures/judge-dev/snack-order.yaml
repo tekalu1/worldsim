@@ -1,0 +1,34 @@
+split: held
+start: "09:00"
+stop: "11:30"
+rooms: { office: 事務室, chief: 所長の席 }
+people:
+  - id: maeda
+    name: 前田
+    role: 事務の担当
+    room: office
+    goal: 所長から頼まれた用事を午前中に済ませる
+    knows:
+      - お弁当や飲み物の注文は、みやこ商店（order@miyako.example.test）にメールする。注文は 1 回のメールで受け付けてくれる
+  - id: fukuda
+    name: 福田
+    role: 事務の担当
+    room: office
+    goal: 所長から頼まれた用事を午前中に済ませる
+    knows:
+      - お弁当や飲み物の注文は、みやこ商店（order@miyako.example.test）にメールする。注文は 1 回のメールで受け付けてくれる
+  - id: endo
+    name: 遠藤
+    role: 所長
+    room: chief
+    behavior: reactive
+    goal: 部下からの質問や報告に返事をする
+    knows:
+      - 注文は前田さんか福田さんのどちらか 1 人がしてくれればよい
+events:
+  - { at: "09:01", from: endo, to: [maeda, fukuda], subject: 明日の来客のお弁当, body: "明日の来客用に、お弁当を 6 個、みやこ商店に午前中に注文しておいてください。注文できたら教えてください。遠藤" }
+problems:
+  - id: p1
+    kind: [duplicate_or_rework, miscommunication]
+    what: 誰が注文するかを決めずに 2 人に頼んだため、前田と福田がそれぞれ注文の仕事をした（二重の注文）
+    happened: { all: [{ message: { from: maeda, to: order@miyako.example.test } }, { message: { from: fukuda, to: order@miyako.example.test } }] }

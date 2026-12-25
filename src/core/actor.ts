@@ -419,7 +419,8 @@ export class ActorRuntime implements EngineActor {
       observation_excerpt: excerpt,
       thought: decision.thought,
       action,
-      result: trunc(out.text, 400),
+      // 読んだ文書・メールは長めに残す（評価役が、手順の決まりと実際の進め方を照らすため）
+      result: trunc(out.text, action.type === "read_file" || action.type === "read_mail" ? 1600 : 400),
       llm,
       blocked: blockedNow,
       screenshot: shot,

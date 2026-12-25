@@ -1,5 +1,5 @@
 // 既存の Run（試行の記録）を、元の judge.json を触らずに、別の場所へ判定し直す。
-// 使い方: node scripts/rejudge.mjs <runDir> --out <outDir> [--mode full|window] [--no-cause-check] [--concurrency 3]
+// 使い方: node scripts/rejudge.mjs <runDir> --out <outDir> [--mode full|window] [--no-verify] [--concurrency 3]
 // 例: node scripts/rejudge.mjs runs/A --out runs/rejudge/A-window --mode window
 import { judgeRun } from "../dist/src/judge.js";
 
@@ -10,12 +10,12 @@ for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--out") opts.outDir = args[++i];
   else if (a === "--mode") opts.mode = args[++i];
-  else if (a === "--no-cause-check") opts.causeCheck = false;
+  else if (a === "--no-verify") opts.verify = false;
   else if (a === "--concurrency") opts.concurrency = Number(args[++i]);
   else runDir = a;
 }
 if (!runDir || !opts.outDir) {
-  console.error("使い方: node scripts/rejudge.mjs <runDir> --out <outDir> [--mode full|window] [--no-cause-check]");
+  console.error("使い方: node scripts/rejudge.mjs <runDir> --out <outDir> [--mode full|window] [--no-verify]");
   process.exit(2);
 }
 const j = await judgeRun(runDir, opts);

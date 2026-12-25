@@ -96,6 +96,12 @@ export function extractCauseKey(
     rule: r.rule,
     matched_on: on,
   });
+  const fallback = (): CauseKey => {
+    const base = slug(f.signature || f.title);
+    return { key: `${f.cause}|unclassified|${base}`, cause: f.cause, subject: "unclassified", element: base, mechanism: "unclassified", basis: "fallback" };
+  };
+  // 人と仕事の流れの課題は、言葉の規則で束ねない（「返事を待った」は、理由が違えば別の原因）。Compare では LLM が突き合わせる
+  if (f.cause === "work_process") return fallback();
   const rules = causeRules(hints);
   const dialogs = hints.flatMap((h) => (h.dialog ? [h.dialog] : []));
   const own = compact([f.title, f.signature].join("\n"));
@@ -111,8 +117,7 @@ export function extractCauseKey(
     const r = rules.find((x) => x.test(text));
     if (r) return mk(r, on);
   }
-  const base = slug(f.signature || f.title);
-  return { key: `${f.cause}|unclassified|${base}`, cause: f.cause, subject: "unclassified", element: base, mechanism: "unclassified", basis: "fallback" };
+  return fallback();
 }
 
 export function causeKeysOfFindings(findings: Pick<Finding, "cause_key">[]): string[] {

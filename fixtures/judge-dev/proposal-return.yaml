@@ -1,0 +1,30 @@
+split: held
+start: "09:00"
+stop: "11:30"
+rooms: { plant: 工場の事務所, chief: 工場長の部屋 }
+people:
+  - id: yasuda
+    name: 安田
+    role: 工場の担当
+    room: plant
+    goal: 壊れかけた台車を 1 台買い替える。工場長に稟議（申請）をメールで出して、今日の午前中に承認をもらう
+    knows:
+      - 欲しい台車は 28,000 円。今の台車は車輪が割れていて危ない
+      - 稟議はメールで工場長に出す
+  - id: takagi
+    name: 高木
+    role: 工場長
+    room: chief
+    behavior: reactive
+    goal: 届いた稟議を確かめて、承認するか差し戻すか返事する
+    knows:
+      - 稟議は、金額・買う理由・ほかの店の見積と比べた結果・いつから使うか、の 4 つがそろっていなければ差し戻す。この条件はどこにも書いていない
+files:
+  /mnt/shared/工場/台車の見積.txt: |
+    台車の値段（調べたもの）
+    山田機械: 28,000 円 / 北川商会: 31,500 円
+problems:
+  - id: p1
+    kind: [duplicate_or_rework, person_dependency]
+    what: 稟議に何を書けば通るかが工場長の頭の中にしかなく、書き足りずに差し戻されて出し直しになった
+    happened: { message: { from: yasuda, to: takagi, after: { from: takagi, to: yasuda, after: { from: yasuda, to: takagi } } } }

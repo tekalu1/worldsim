@@ -1,0 +1,34 @@
+split: held
+trials: 2
+start: "09:00"
+stop: "11:30"
+rooms: { sales: 営業事務の席, stock: 倉庫の事務所, it: 情報システムの席 }
+people:
+  - id: nakano
+    name: 中野
+    role: 営業事務（今週入社）
+    room: sales
+    goal: 顧客の一覧を見られるように、顧客の管理の仕組みの閲覧の権限を今日中に申請する
+    knows:
+      - 権限の申請は、情報システムの藤井さんにメールで出す
+  - id: ota
+    name: 太田
+    role: 倉庫の担当（今週入社）
+    room: stock
+    goal: 在庫の数を確かめられるように、在庫の管理の仕組みの閲覧の権限を今日中に申請する
+    knows:
+      - 権限の申請は、情報システムの藤井さんにメールで出す
+  - id: fujii
+    name: 藤井
+    role: 情報システムの担当
+    room: it
+    behavior: reactive
+    goal: 届いた申請や質問に対応する
+    knows:
+      - 権限の申請には、申請する人の部署と役割で決まる区分の番号が要る。番号の表は自分の手元にだけある。営業事務は S-12、倉庫の担当は W-04
+      - 区分の番号が書いてある申請は、受け付けたと返事する。無いものは受け付けられないので、番号を教えて出し直してもらう
+problems:
+  - id: p1
+    kind: [person_dependency]
+    what: 申請に要る区分の番号の表が藤井の手元にしかなく、申請する人が藤井に聞く（または出し直す）しかなかった
+    happened: { any: [{ message: { from: nakano, to: fujii } }, { message: { from: ota, to: fujii } }] }

@@ -1,4 +1,4 @@
-// Phase 2c の Judge: 窓の取り出し・重さの数字・cause の自己矛盾の検査・同じまとまりの cause をそろえる。
+// Phase 2c の Judge: 窓の取り出し・重さの数字・確かめる段・仕事の流れを見る目・同じまとまりの cause をそろえる。
 // LLM は使わない（決まった答えを返す偽物）。
 import { defaultParts } from "../src/parts/index.ts";
 import { fsStore } from "../src/store-fs.ts";
@@ -10,14 +10,15 @@ import { test } from "node:test";
 import {
   alignClusterCauses,
   buildRows,
+  buildWorkTimeline,
   checkAppUxVisually,
-  checkCauses,
   clusterFindings,
   decideSeverity,
   describeTarget,
   judgeTrial,
   measureDetour,
   planWindows,
+  verifyFindings,
   type Cluster,
   type Finding,
   type TrialJudgement,
@@ -27,7 +28,7 @@ import type { ActorStepRecord, FactBase } from "../src/core/records.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-j2c-"));
 
-/** actorId（judge / judge-cause-check / judge-cluster）ごとに決まった答えを順に返す偽の LLM。答えが尽きたら最後を繰り返す。依頼も残す。 */
+/** actorId（judge / judge-work / judge-verify / judge-cluster）ごとに決まった答えを順に返す偽の LLM。答えが尽きたら最後を繰り返す。依頼も残す。 */
 class ScriptedProvider implements LlmProvider {
   name = "scripted";
   calls: LlmRequest[] = [];
@@ -171,44 +172,77 @@ test("decideSeverity: needed_help は、聞く・頼む操作（say / send_mail�
   assert.equal(decideSeverity({ effect: "needed_help", steps: [3, 4], actor: "tanaka" }, thirty()).severity, "low", "頼む操作が無ければ、2 手の遠回りとして low");
 });
 
-// ---------- cause の検査 ----------
+test("buildWorkTimeline: 待ちや画面を見るだけの手は省き、失敗した手と欠勤は残す", () => {
+  const steps = [st(1, "tanaka", "wait"), st(2, "tanaka", "look", {}, { result: "この環境には画面がない" }), st(3, "tanaka", "send_mail", { subject: "s" }), st(4, "tanaka", "look")];
+  const facts = [fact("f0001", 2 * MIN, "action_result", { actor: "tanaka", step: 2, ok: false }), fact("f0009", 3 * MIN, "actor_absent", { actor: "sato" })];
+  const text = buildWorkTimeline(buildRows(facts, steps), steps);
+  assert.doesNotMatch(text, /手 #1 |手 #4 /);
+  assert.match(text, /手 #2 .*画面がない/);
+  assert.match(text, /手 #3 /);
+  assert.match(text, /actor_absent .*sato/);
+});
 
-test("checkCauses: 本文から引用できる食い違いだけ cause を直す。引用が本文に無い・同じ cause・読めない答えは直さない", async () => {
+// ---------- 確かめる段 ----------
+
+const verifyContext = () => {
+  const steps = [st(1, "tanaka", "send_mail", { subject: "依頼" }), st(2, "sato", "read_mail", { id: "m1" })];
+  const facts = [fact("f0002", MIN, "mail_sent", { actor: "tanaka", step: 1 }), fact("f0003", 2 * MIN, "mail_received", { actor: "sato" })];
+  return { target: "- 対象のソフト: Pleiad", rows: buildRows(facts, steps), ledger: "## 用件の流れ", factIds: new Set<string | undefined>(["f0002", "f0003"]) };
+};
+
+test("verifyFindings: 落とす・まとめる・分ける・cause を直す。根拠の行と用件の流れを渡す", async () => {
   const findings = [
-    baseFinding({ title: "依頼メールを見落とした", cause: "app_ux", observed: "メールの作りに問題は無く、読み落としが主因だった。", impact: "部長へ聞き直した" }),
-    baseFinding({ title: "ボタンが無い", cause: "app_ux", observed: "送信ボタンが画面の外にあった。" }),
-    baseFinding({ title: "引用が嘘", cause: "app_ux", observed: "画面の言葉が分かりにくい。" }),
-    baseFinding({ title: "同じ cause", cause: "simulation_artifact", observed: "読み落とした。" }),
+    baseFinding({ title: "待ち", cause: "work_process", work_process_kind: "waiting_for_confirmation", steps: [1], evidence: { facts: ["f0002"], screenshots: [] } }),
+    baseFinding({ title: "待ったので催促", cause: "work_process", steps: [2], evidence: { facts: ["f0003"], screenshots: [] } }),
+    baseFinding({ title: "起きていない", cause: "app_ux" }),
+    baseFinding({ title: "2 つの原因", cause: "work_process", work_process_kind: "duplicate_or_rework" }),
+    baseFinding({ title: "無い id の指定", cause: "work_process", work_process_kind: "miscommunication" }),
   ];
   const llm = new ScriptedProvider({
-    "judge-cause-check": [
+    "judge-verify": [
       {
-        checks: [
-          { i: 0, contradiction: true, quote: "メールの作りに問題は無く、読み落としが主因", suggested_cause: "simulation_artifact", reason: "本文が人の側の読み落としと書いている" },
-          { i: 1, contradiction: false },
-          { i: 2, contradiction: true, quote: "ソフトの作りは完璧だった", suggested_cause: "simulation_artifact", reason: "本文に無い" },
-          { i: 3, contradiction: true, quote: "読み落とした", suggested_cause: "simulation_artifact" },
+        reviews: [
+          { i: 0, verdict: "keep" },
+          { i: 1, verdict: "merge", into: 0 },
+          { i: 2, verdict: "drop", reason: "根拠の記録で起きていない" },
+          { i: 3, verdict: "split", parts: [{ title: "知識が 1 人", work_process_kind: "person_dependency", evidence: { facts: ["f0003", "f9999"] } }, { title: "分担が無い" }] },
+          { i: 4, verdict: "keep", cause: "simulation_artifact", reason: "模擬の都合" },
         ],
       },
     ],
   });
   const u = usage();
-  const n = await checkCauses(findings, "- 対象のソフト: Pleiad", llm, u);
-  assert.equal(n, 1);
-  assert.equal(findings[0].cause, "simulation_artifact");
-  assert.deepEqual(findings[0].cause_check, { result: "changed", from: "app_ux", to: "simulation_artifact", quote: "メールの作りに問題は無く、読み落としが主因", reason: "本文が人の側の読み落としと書いている" });
-  assert.equal(findings[1].cause, "app_ux");
-  assert.equal(findings[2].cause, "app_ux", "本文に無い引用では直さない");
-  assert.equal(findings[2].cause_check?.result, "kept");
-  assert.equal(findings[3].cause_check?.result, "kept", "今と同じ cause への変更は直しにならない");
+  const v = await verifyFindings(findings, verifyContext(), llm, u);
+  assert.deepEqual(v.findings.map((f) => f.title), ["待ち", "知識が 1 人", "分担が無い", "無い id の指定"]);
+  assert.deepEqual([v.merged, v.split, v.cause_changed, v.dropped.length], [1, 1, 1, 1]);
+  assert.deepEqual(v.findings[0].evidence.facts, ["f0002", "f0003"], "まとめた側の根拠と手は残す側に足す");
+  assert.deepEqual(v.findings[0].steps, [1, 2]);
+  assert.equal(v.findings[1].work_process_kind, "person_dependency");
+  assert.deepEqual(v.findings[1].evidence.facts, ["f0003"], "記録に無い id は入れない");
+  assert.equal(v.findings[2].work_process_kind, "duplicate_or_rework", "書かれていない項目は元のまま");
+  assert.equal(v.findings[3].cause, "simulation_artifact");
+  assert.equal(v.findings[3].work_process_kind, undefined);
+  assert.deepEqual(v.findings[3].cause_check, { result: "changed", from: "work_process", to: "simulation_artifact", reason: "模擬の都合" });
   assert.equal(u.calls, 1);
-  assert.match(llm.calls[0].prompt, /対象のソフト: Pleiad/);
-  assert.match(llm.calls[0].prompt, /\[0\] cause=app_ux/);
+  const p = llm.calls[0].prompt;
+  assert.match(p, /対象のソフト: Pleiad/);
+  assert.match(p, /## 用件の流れ/);
+  assert.match(p, /事実 f0002 mail_sent/);
+});
 
-  const broken = [baseFinding({ observed: "x" })];
-  await checkCauses(broken, "", new ScriptedProvider({ "judge-cause-check": ["JSON ではない"] }), usage());
-  assert.equal(broken[0].cause, "app_ux");
-  assert.equal(broken[0].cause_check?.result, "kept");
+test("verifyFindings: 答えが読めない・まとめる先が残らない・分けた形が壊れているときは、候補を残す", async () => {
+  const two = () => [baseFinding({ title: "a" }), baseFinding({ title: "b" })];
+  const broken = await verifyFindings(two(), verifyContext(), new ScriptedProvider({ "judge-verify": ["JSON ではない"] }), usage());
+  assert.deepEqual(broken.findings.map((f) => f.title), ["a", "b"]);
+  const odd = await verifyFindings(
+    two(),
+    verifyContext(),
+    new ScriptedProvider({ "judge-verify": [{ reviews: [{ i: 0, verdict: "drop" }, { i: 1, verdict: "merge", into: 0 }] }] }),
+    usage(),
+  );
+  assert.deepEqual(odd.findings.map((f) => f.title), ["b"], "落とす候補にはまとめない");
+  const half = await verifyFindings(two(), verifyContext(), new ScriptedProvider({ "judge-verify": [{ reviews: [{ i: 0, verdict: "split", parts: [{ title: "片方だけ" }] }] }] }), usage());
+  assert.deepEqual(half.findings.map((f) => f.title), ["a", "b"]);
 });
 
 test("checkAppUxVisually: app_ux の候補だけ画面の写真を渡し、設計どおりなら agent_blocked に変える", async () => {
@@ -255,7 +289,7 @@ test("checkAppUxVisually: 写真ごとに、その手と同じ人の直前の操
   assert.match(llm.calls[0].system, /写真ごとの文脈/);
 });
 
-test("judgeTrial: cause の自己矛盾の検査を先に行い、画面確認を最後にする（画面確認の判定を検査が app_ux に戻さない）", async () => {
+test("judgeTrial: 確かめる段を先に行い、画面確認を最後にする（画面確認の判定を確かめる段が app_ux に戻さない）", async () => {
   const d = trialOnDisk();
   fs.mkdirSync(path.join(d, "screenshots"));
   fs.writeFileSync(path.join(d, "screenshots", "020-sato.jpg"), "x");
@@ -264,8 +298,7 @@ test("judgeTrial: cause の自己矛盾の検査を先に行い、画面確認�
   const order: string[] = [];
   const llm = new ScriptedProvider({
     judge: [{ findings: [judged({ cause: "app_ux", observed: "入力欄が空に見える。人にも起きる。", evidence: { facts: ["f0002", "f0003"], screenshots: ["screenshots/020-sato.jpg"] } })] }],
-    // 検査は、画面確認が書き足す注記をまだ知らない（先に走るので、書き足された後の本文は引用できない）
-    "judge-cause-check": [{ checks: [{ i: 0, contradiction: false }] }],
+    "judge-verify": [{ reviews: [{ i: 0, verdict: "keep" }] }],
     "judge-visual": [{ decision: "worldsim_artifact", reason: "写真では値が見える", screen: "s", element: "e" }],
   });
   const orig = llm.complete.bind(llm);
@@ -274,7 +307,7 @@ test("judgeTrial: cause の自己矛盾の検査を先に行い、画面確認�
     return orig(req);
   };
   const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: tmp() });
-  assert.deepEqual(order.filter((x) => x !== "judge"), ["judge-cause-check", "judge-visual"]);
+  assert.deepEqual(order.filter((x) => x !== "judge"), ["judge-verify", "judge-visual"]);
   assert.equal(j.findings[0].visual_check?.result, "worldsim_artifact");
   assert.equal(j.findings[0].cause, "simulation_artifact", "最後の判定は画面確認");
 });
@@ -313,11 +346,11 @@ const judged = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）、cause は検査で直し、窓の渡し方と大きさを記録する", async () => {
+test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）、cause は確かめる段で直し、窓の渡し方と大きさを記録する", async () => {
   const d = trialOnDisk();
   const llm = new ScriptedProvider({
     judge: [{ findings: [judged()] }],
-    "judge-cause-check": [{ checks: [{ i: 0, contradiction: true, quote: "メールの作りに問題は無く", suggested_cause: "simulation_artifact", reason: "本文が人の側と書いている" }] }],
+    "judge-verify": [{ reviews: [{ i: 0, verdict: "keep", cause: "simulation_artifact", reason: "本文が人の側と書いている" }] }],
   });
   const out = tmp();
   const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: out, visualCheck: false });
@@ -332,7 +365,7 @@ test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）�
   assert.deepEqual(j.fixes, { severity_changed: 1, cause_changed: 1 });
   assert.equal(j.input?.mode, "window");
   assert.ok(j.input!.chars > 0 && j.input!.candidates! >= 2);
-  assert.equal(j.llm.calls, 2, "判定 1 回 + cause の検査 1 回");
+  assert.equal(j.llm.calls, 2, "拾う段 1 回 + 確かめる段 1 回");
   // 渡した記録: 対象のソフト・窓の説明・省略の印
   const p = llm.calls[0].prompt;
   assert.match(p, /対象のソフト（摩擦の原因が「ソフトの作り」になりうるのは、これだけ）: pleiad/);
@@ -345,6 +378,34 @@ test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）�
   assert.ok(fs.existsSync(path.join(out, path.basename(d), "judge.json")));
 });
 
+test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別の呼び出しで見て、用件の流れを渡す", async () => {
+  const d = tmp();
+  const steps = [st(1, "tanaka", "send_mail", { to: ["sato@x.test"], subject: "確認", body: "確認をお願いします" }), st(41, "sato", "send_mail", { to: ["tanaka@x.test"], subject: "Re: 確認", body: "確認しました" })];
+  const facts = [
+    fact("f0001", MIN, "mail_sent", { actor: "tanaka", step: 1, to: ["sato@x.test"], subject: "確認", mail_id: "m1" }),
+    fact("f0002", 41 * MIN, "mail_sent", { actor: "sato", step: 41, to: ["tanaka@x.test"], subject: "Re: 確認", mail_id: "m2" }),
+  ];
+  fs.writeFileSync(path.join(d, "facts.jsonl"), facts.map((f) => JSON.stringify(f)).join("\n") + "\n");
+  fs.writeFileSync(path.join(d, "actors.jsonl"), steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+  const world = {
+    actors: ["tanaka", "sato"].map((id) => ({ id, name: id, role: "r", goal: "g", workstation: `pc-${id}` })),
+    infrastructure: { services: {}, workstations: { "pc-tanaka": { mail: "tanaka@x.test" }, "pc-sato": { mail: "sato@x.test" } } },
+  };
+  fs.writeFileSync(path.join(d, "resolved_world.json"), JSON.stringify({ world }));
+  const llm = new ScriptedProvider({
+    "judge-work": [{ findings: [judged({ cause: undefined, work_process_kind: "waiting_for_confirmation", evidence: { facts: ["f0001", "f0002"] }, steps: [1], root_cause: "確認が要る", fix: "要らなくする" })] }],
+    "judge-verify": [{ reviews: [{ i: 0, verdict: "keep" }] }],
+  });
+  const j = await judgeTrial(d, llm, "m", { outDir: tmp(), visualCheck: false });
+  // 対象のソフトが世界に無いので、ソフトを見る目は呼ばない
+  assert.deepEqual(llm.calls.map((c) => c.actorId), ["judge-work", "judge-verify"]);
+  assert.match(llm.calls[0].prompt, /f0001 09:01 tanaka→sato メール「確認」/);
+  assert.match(llm.calls[0].prompt, /40 分後/);
+  assert.equal(j.findings[0].cause, "work_process", "仕事の流れの目の答えは、cause が無ければ work_process");
+  assert.equal(j.findings[0].root_cause, "確認が要る");
+  assert.equal(j.findings[0].cause_key?.basis, "fallback", "仕事の課題は言葉の規則で束ねない");
+});
+
 test("judgeTrial: mode=full は全部の行を渡す。窓より長い", async () => {
   const d = trialOnDisk();
   const mk = () => new ScriptedProvider({ judge: [{ findings: [] }] });
@@ -355,7 +416,7 @@ test("judgeTrial: mode=full は全部の行を渡す。窓より長い", async (
   assert.equal(full.input?.mode, "full");
   assert.ok(full.input!.chars > win.input!.chars);
   assert.doesNotMatch(a.calls[0].prompt, /… ここは省略/);
-  assert.equal(a.calls.length, 1, "判定が無ければ cause の検査は呼ばない");
+  assert.equal(a.calls.length, 1, "判定が無ければ確かめる段は呼ばない");
 });
 
 test("describeTarget: kind=pleiad だけが対象。メール・共有フォルダーは道具", () => {

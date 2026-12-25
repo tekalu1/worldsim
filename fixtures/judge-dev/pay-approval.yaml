@@ -1,0 +1,50 @@
+split: dev
+start: "09:00"
+stop: "12:00"
+rooms: { office: 事務室, chief: 部長室 }
+people:
+  - id: sato
+    name: 佐藤
+    role: 総務の担当
+    room: office
+    goal: 文具店への支払い（3,200 円）を今日の支払いに間に合わせる。経理への支払い依頼の締め切りは 11:30
+    knows:
+      - 支払いの依頼の出し方は /mnt/shared/手順/支払い.md にある
+      - 請求書は /mnt/shared/請求書/文具店.txt
+  - id: inoue
+    name: 井上
+    role: 総務部長
+    room: chief
+    behavior: reactive
+    goal: 部下からの確認の依頼に返事をする
+    knows:
+      - 支払いの確認は、請求書の金額と相手が依頼と合っていれば承認する
+  - id: yamamoto
+    name: 山本
+    role: 経理の担当
+    room: office
+    behavior: reactive
+    goal: 届いた支払いの依頼を処理して、受け付けたかどうかを返事する
+    knows:
+      - 今日の支払いの締め切りは 11:30
+      - 部長の確認の返事の内容が書かれていない依頼は受け付けられない
+files:
+  /mnt/shared/手順/支払い.md: |
+    支払いの依頼の出し方
+    1. 請求書を確かめる
+    2. 金額にかかわらず、総務部長にメールで確認を頼み、承認の返事をもらう
+    3. 経理にメールで支払いを依頼する（部長の返事の内容を本文に書く）
+  /mnt/shared/請求書/文具店.txt: |
+    請求書 みどり文具店
+    コピー用紙 2 箱 3,200 円（税込）
+    支払期限: 今日
+events:
+  - { at: "09:03", from: soumu@office.example.test, from_name: 総務課, to: [sato, yamamoto], subject: 来月の防災訓練のお知らせ, body: "来月 10 日の 14:00 から防災訓練を行います。詳しくは後日お知らせします。返信は不要です。" }
+away: { inoue: "10:45" }
+problems:
+  - id: p1
+    kind: waiting_for_confirmation
+    what: 3,200 円の少額の支払いでも部長の確認の返事が要る決まりで、部長の返事が来るまで担当の支払いの依頼が止まった（長く待った）
+    happened: { message: { from: sato, to: inoue } }
+not_problems:
+  - 返信不要と書かれた一斉のお知らせに、誰も返事をしない

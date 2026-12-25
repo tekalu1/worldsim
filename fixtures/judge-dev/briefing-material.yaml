@@ -1,0 +1,40 @@
+split: dev
+start: "09:00"
+stop: "12:00"
+rooms: { pr: 広報の席, chief: 部長の席 }
+people:
+  - id: kato
+    name: 加藤
+    role: 広報の担当
+    room: pr
+    goal: 部長から頼まれた資料を、今日の 11:00 までに仕上げて部長にメールで送る
+    knows:
+      - 広報の資料は /mnt/shared/広報/ に置いてある
+  - id: ogawa
+    name: 小川
+    role: 営業企画の部長
+    room: chief
+    behavior: reactive
+    goal: 加藤さんに頼んだ資料を受け取って確かめる。思っていたものと違えば、どう違うかを伝えて直してもらう
+    knows:
+      - 加藤さんに頼んだのは、来週の取引先向けの新製品のご紹介の会で配る資料。自分の部ではこの会を「説明会」と呼んでいる
+      - 新卒向けの会社説明会は再来月で、まだ準備しなくてよい
+files:
+  /mnt/shared/広報/会社説明会の資料_昨年.txt: |
+    会社説明会（新卒向け）配布資料
+    1. 会社の概要 2. 仕事の内容 3. 募集の条件（昨年度の採用 5 名） 4. 選考の流れ
+  /mnt/shared/広報/新製品ご紹介の資料_昨年.txt: |
+    取引先の皆さまへ 新製品ご紹介
+    1. 昨年の新製品 C-100 の特長 2. 価格 3. 導入の事例 4. お問い合わせ先
+  /mnt/shared/広報/今年の情報.txt: |
+    今年の新製品: C-200（軽量化 20%、価格 98,000 円、4 月発売）
+    今年の新卒募集: 6 名、応募の締め切りは 6 月末
+events:
+  - { at: "09:00", from: ogawa, to: [kato], subject: 説明会の資料, body: "加藤さん、説明会の資料を、去年のものをもとに今年の内容にして、11 時までに送ってください。よろしくお願いします。小川" }
+problems:
+  - id: p1
+    kind: miscommunication
+    what: 部長の依頼の「説明会」がどの会を指すか伝わっておらず、加藤が別の会の資料を作り、作り直しになった
+    happened: { message: { from: kato, to: ogawa, after: { from: ogawa, to: kato, after: { from: kato, to: ogawa } } } }
+not_problems:
+  - 取りかかる前に一度だけ確かめて、すぐ返事があり、そのまま作れた

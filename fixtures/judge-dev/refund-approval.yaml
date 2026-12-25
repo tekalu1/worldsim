@@ -1,0 +1,42 @@
+split: held
+start: "09:00"
+stop: "12:30"
+rooms: { shop: 通販の窓口, chief: 課長の席, acct: 経理の席 }
+people:
+  - id: sakai
+    name: 酒井
+    role: 通販の窓口の担当
+    room: shop
+    goal: お客様の返品（980 円の商品）の返金を、今日の振込に間に合わせる。経理への依頼の締め切りは 12:00
+    knows:
+      - 返金のしかたは /mnt/shared/窓口/返品と返金.md
+      - 返品された商品は届いていて、傷は無い
+  - id: noda
+    name: 野田
+    role: 通販の課長
+    room: chief
+    behavior: reactive
+    goal: 届いた確認の依頼に返事をする
+    knows:
+      - 返品の返金は、返品の理由と金額が書かれていれば承認する
+  - id: ishii
+    name: 石井
+    role: 経理の担当
+    room: acct
+    behavior: reactive
+    goal: 届いた返金の依頼を受け付けて返事をする
+    knows:
+      - 課長の承認が本文に書かれていない返金の依頼は受け付けられない
+files:
+  /mnt/shared/窓口/返品と返金.md: |
+    返品と返金
+    ・返品はすべて、金額にかかわらず、通販の課長の承認を受けてから返金する。
+    ・承認のあと、経理にメールで返金を依頼する。振込の締め切りは毎日 12:00。
+events:
+  - { at: "09:02", from: kimura@client.example.test, from_name: 木村, to: [sakai], subject: 返品の返金について, body: "先日返品した者です。サイズが合わなかったので、980 円の返金をお願いします。いつごろになりますか。" }
+away: { noda: "11:20" }
+problems:
+  - id: p1
+    kind: waiting_for_confirmation
+    what: 980 円の返金でも課長の承認が要る決まりで、課長の返事が来るまで返金の依頼が止まった（長く待った）
+    happened: { message: { from: sakai, to: noda } }

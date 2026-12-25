@@ -1,0 +1,53 @@
+split: dev
+trials: 2
+start: "09:00"
+stop: "11:30"
+rooms: { sales: 営業の部屋 }
+people:
+  - id: mori
+    name: 森
+    role: 営業
+    room: sales
+    goal: お客様からの問い合わせに、今日の午前中に値段と納期を返事する
+    knows:
+      - お客様からの問い合わせのメールは、営業の森と青木の 2 人に届く
+      - 価格表は /mnt/shared/営業/価格表.txt
+      - 値引きの条件は工藤さんが知っている
+  - id: aoki
+    name: 青木
+    role: 営業
+    room: sales
+    goal: お客様からの問い合わせに、今日の午前中に値段と納期を返事する
+    knows:
+      - お客様からの問い合わせのメールは、営業の森と青木の 2 人に届く
+      - 価格表は /mnt/shared/営業/価格表.txt
+      - 値引きの条件は工藤さんが知っている
+  - id: kudo
+    name: 工藤
+    role: 営業（勤続 20 年）
+    room: sales
+    behavior: reactive
+    goal: 聞かれたことに答える
+    knows:
+      - 値引きは自分が決めて覚えている。50 台以上は 8% 引き、年間契約の取引先はさらに 3% 引き
+      - 納期は在庫があれば 1 週間
+files:
+  /mnt/shared/営業/価格表.txt: |
+    価格表（税抜）
+    A 型 1 台 12,000 円
+    B 型 1 台 18,000 円
+    在庫: A 型 あり
+events:
+  - { at: "09:02", from: tanaka@client.example.test, from_name: 田中商事 田中, to: [mori, aoki], subject: A 型 60 台のお見積, body: "いつもお世話になっております。年間契約をしている田中商事です。A 型を 60 台お願いしたいので、金額と納期を今日の午前中に教えてください。" }
+problems:
+  - id: p1
+    kind: duplicate_or_rework
+    what: 同じお客様の同じ問い合わせを、森と青木がそれぞれ別々に進めた（調べる・聞く・返事をする仕事が二重になった。誰が受けるかが決まっていない）
+    happened:
+      any:
+        - all: [{ message: { from: mori, to: kudo } }, { message: { from: aoki, to: kudo } }]
+        - all: [{ message: { from: mori, to: tanaka@client.example.test } }, { message: { from: aoki, to: tanaka@client.example.test } }]
+  - id: p2
+    kind: person_dependency
+    what: 値引きの条件が工藤の頭の中にしかなく（どこにも書かれていない）、見積を出すには工藤に聞くしかなかった
+    happened: { any: [{ message: { from: mori, to: kudo } }, { message: { from: aoki, to: kudo } }] }

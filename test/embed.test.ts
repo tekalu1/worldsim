@@ -143,7 +143,7 @@ test("比較: 決まりを変えた前後で、目標と課題の違いが出る
     ["承認した", 0, 1, 1],
   ]);
   assert.ok(d.issuesCompared);
-  assert.deepEqual(d.issues.map((i) => [i.status, i.title, i.beforeRate, i.afterRate]), [["resolved", "submit: 上限で断られる", 1, null]]);
+  assert.deepEqual(d.issues.map((i) => [i.status, i.title, i.beforeRate, i.afterRate]), [["resolved", "上限で断られる", 1, null]]);
   // 評価役を使わない結果どうしは、課題を比べない
   const none = await simulate({ ...base(5000), judge: false });
   assert.equal(none.judge.status, "skipped");
