@@ -23,6 +23,7 @@
   "files": [
     "dist/src/index.*",
     "dist/src/core",
+    "!dist/src/core/handoff.*",
     "dist/src/embed",
     "dist/src/parts/basic.*",
     "dist/src/llm/anthropic.*",

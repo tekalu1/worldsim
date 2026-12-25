@@ -27,11 +27,11 @@ cd worldsim && npm ci && npm run demo
 npm run demo -- --llm api --max-cost-usd 0.4 --max-run-cost-usd 0.6
 ```
 
-社員が自分で行動を選び、評価役が記録から困りごとを探す。実測 1 回で約 2 分 6 秒、約 $0.09。結果と費用は毎回変わる。社員に $0.40、評価込みで $0.60 に達すると次の呼び出しを止める。
+社員が自分で行動を選び、評価役が記録から困りごとを探す。実測 2 回で 1 分 18 秒〜2 分 6 秒、1 回あたり約 $0.06〜0.09。指摘が 0 件でも未達の目標が残ることがある。社員に $0.40、評価込みで $0.60 に達すると次の呼び出しを止める。
 
 ### 3. Docker で Redmine の画面を操作する（鍵不要）
 
-Docker と Compose v2 以降を起動しておく。台本の社員がプロジェクターの故障を登録し、返事を部長に報告する。社員用イメージの作成は実測約 10 秒（ビルドキャッシュなし、ベースイメージ取得済み）。初回は別途ダウンロード時間がかかる。
+Docker と Compose v2 以降を起動しておく。台本の社員がプロジェクターの故障を登録し、返事を部長に報告する。社員用イメージの作成は実測約 10 秒（ビルドキャッシュなし、ベースイメージ取得済み）。Redmine の初回はイメージの取得を含めて約 2 分 18 秒かかった。
 
 ```bash
 npm run worldsim -- run --world worlds/redmine_office.yaml --scenario scenarios/redmine_ticket.yaml --out runs/redmine --llm scripted
@@ -80,11 +80,11 @@ npm run worldsim -- run --world worlds/redmine_office.yaml --scenario scenarios/
 
 ## しくみ
 
-「世界（World）」を立て、AI の人物（Actor）にシナリオどおり業務をさせて、起きたことを観測する。今の実行環境は Docker。中核（`src/core/`）は、特定のアプリ・実行環境・AI の提供元を知らない（[docs/architecture.md](docs/architecture.md) の「境目」）。
+「世界（World）」を立て、AI の人物（Actor）にシナリオどおり業務をさせて、起きたことを観測する。経費の見本はメモリ上で、Web アプリは Docker で動かす。中核（`src/core/`）は、特定のアプリ・実行環境・AI の提供元を知らない（[docs/architecture.md](docs/architecture.md) の「境目」）。
 
 - 仕様: World（Infrastructure / Actors / Topology）+ Scenario（Events / 目標 / StopCondition）
 - 操作: Run(World, Scenario) × N / Analyze(Run) / Compare(Run A, Run B)
-- 見る: `worldsim studio`（記録を Web の画面で読む・比べる・実行を始める）
+- 見る: `npm run studio`（記録を Web の画面で読む・比べる・実行を始める）
 
 くわしくは [docs/architecture.md](docs/architecture.md)、記録のファイルの形は [docs/artifact-schema.md](docs/artifact-schema.md)。
 
