@@ -141,6 +141,8 @@ export interface Issue {
     impact: string;
     /** 評価役がこの事例で挙げた原因と改善案。 */
     rootCause?: string;
+    /** 評価役が本文を訂正した場合の元の項目と理由。 */
+    revision?: { before: Record<string, string>; reason: string };
     screenOnly?: boolean;
     quotes?: string[];
     fix?: string;

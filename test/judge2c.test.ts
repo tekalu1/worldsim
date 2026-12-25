@@ -180,6 +180,7 @@ test("verifyFindings: 落とす・まとめる・分ける・cause を直す。�
   assert.deepEqual(v.findings[0].evidence.facts, ["f0002", "f0003"], "まとめた側の根拠と手は残す側に足す");
   assert.deepEqual(v.findings[0].steps, [1, 2]);
   assert.equal(v.findings[1].work_process_kind, "person_dependency");
+  assert.equal(v.findings[1].revision?.before.title, "2 つの原因");
   assert.deepEqual(v.findings[1].evidence.facts, ["f0003"], "記録に無い id は入れない");
   assert.equal(v.findings[2].work_process_kind, "duplicate_or_rework", "書かれていない項目は元のまま");
   assert.equal(v.findings[3].cause, "simulation_artifact");
@@ -190,6 +191,31 @@ test("verifyFindings: 落とす・まとめる・分ける・cause を直す。�
   assert.match(p, /対象のソフト: Pleiad/);
   assert.match(p, /## 用件の流れ/);
   assert.match(p, /事実 f0002 mail_sent/);
+});
+
+test("引用外の連絡を一度だけ照合し、言い過ぎた項目だけ元の文と理由を残して直す", async () => {
+  const ctx = verifyContext();
+  ctx.rows.push(...buildRows([], [st(25, "sato", "read_mail", {}, { result: "前置き".repeat(50) + "別経路で通知済み" })]));
+  const reason = "手25で既に通知を読んでいる";
+  const llm = new ScriptedProvider({ "judge-verify": [{ reviews: [
+    { i: 0, verdict: "keep", reason, changes: { impact: "再確認の手間", root_cause: "記録からは決められない", steps: [99] } },
+    { i: 1, verdict: "keep", changes: { title: "理由なし" } },
+    { i: 2, verdict: "keep", reason, changes: { impact: 3 } },
+  ] }] });
+  const original = baseFinding({ cause: "work_process", root_cause: "周知の仕組みがない", impact: "誰も知らない", effect: "minor" });
+  const before = { impact: original.impact, root_cause: original.root_cause };
+  const v = await verifyFindings([original, baseFinding(), baseFinding()], ctx, llm, usage());
+  assert.equal(llm.calls.length, 1);
+  assert.equal(llm.calls[0].prompt.match(/別経路で通知済み/g)?.length, 1);
+  assert.equal(v.findings.length, 3);
+  const [a, b, c] = v.findings;
+  assert.deepEqual(a.revision, { before, reason });
+  assert.equal(a.impact, "再確認の手間");
+  assert.equal(a.root_cause, "記録からは決められない");
+  assert.equal(a.effect, "minor");
+  assert.deepEqual(a.steps, []);
+  assert.equal(b.revision, undefined);
+  assert.equal(c.revision, undefined);
 });
 
 test("verifyFindings: 答えが読めない・まとめる先が残らない・分けた形が壊れているときは、候補を残す", async () => {
