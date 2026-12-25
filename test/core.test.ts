@@ -86,7 +86,7 @@ test("台本どおりに 1 つの世界を最後まで流し、記録と目標�
   assert.match(store.readText("digest.md")!, /依頼を出した ○/);
 
   // 評価役と集計まで、置き場の口だけで通る
-  const judge = new ScriptedProvider({ judge: [{ findings: [] }] });
+  const judge = new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }] });
   const a = await analyzeRunStore(store, { parts, judge: () => ({ llm: judge, model: "scripted" }) });
   assert.deepEqual(a.aggregate.goals.map((g) => [g.name, g.reached, g.n]), [["依頼を出した", 1, 1], ["承認まで済んだ", 1, 1], ["経理に送った", 0, 1]]);
   assert.match(store.readText("digest.md")!, /目標に達した試行: 依頼を出した 1\/1/);
@@ -213,7 +213,7 @@ test("人に見える時刻には世界の日付と曜日が付き、記録に�
   const facts = readJsonl<any>(store, "facts.jsonl");
   store.append("facts.jsonl", JSON.stringify({ ...facts.at(-1), id: "f9999", type: "http_error", browser_ts: "2001-02-03T04:05:06Z" }) + "\n");
   const seen: string[] = [];
-  const judge = recording(new ScriptedProvider({ judge: [{ findings: [] }] }), seen);
+  const judge = recording(new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }] }), seen);
   await analyzeRunStore(store, { parts, judge: () => ({ llm: judge, model: "scripted" }) });
   assert.match(seen[0], /## 世界の日付\n2026 年 10 月 19 日（月）/);
   assert.match(seen[0], /f9999 http_error/);

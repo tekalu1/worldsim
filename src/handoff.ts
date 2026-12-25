@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { buildHandoff, renderHandoff, type Handoff, type HandoffCommand, type HandoffTest, type HandoffTrial } from "./core/handoff.ts";
-import type { RunJudgement } from "./core/judge.ts";
+import { requireJudged, type RunJudgement } from "./core/judge.ts";
 import type { ActorStepRecord, FactBase } from "./core/records.ts";
 import type { Scenario } from "./core/schema.ts";
 import { findRoot, toSlash } from "./infra/infra.ts";
@@ -110,6 +110,7 @@ export function writeHandoffs(runDirIn: string, opts: { log?: (m: string) => voi
   const say = opts.log ?? (() => {});
   const runDir = path.resolve(runDirIn);
   const j = readJson<RunJudgement>(path.join(runDir, "judge.json"));
+  if (j) requireJudged(j);
   if (!j?.clusters) throw new Error(`${runDir} に judge.json が無い。先に analyze する`);
   const specs = readJson<SpecsReport>(path.join(runDir, "specs", "results.json"));
   const outDir = path.join(runDir, "handoff");

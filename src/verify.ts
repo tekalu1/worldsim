@@ -5,7 +5,7 @@ import path from "node:path";
 import { compareRuns } from "./compare.ts";
 import { CostBudget } from "./core/budget.ts";
 import { verifyVerdict, type Verdict } from "./core/handoff.ts";
-import type { RunJudgement } from "./core/judge.ts";
+import { requireJudged, type RunJudgement } from "./core/judge.ts";
 import type { Scenario } from "./core/schema.ts";
 import { appVersions, cliCommand, trialDir } from "./handoff.ts";
 import { gitResolveRef, toSlash } from "./infra/infra.ts";
@@ -107,6 +107,7 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
   const runDir = path.dirname(path.dirname(pkg));
   const cid = path.basename(pkg);
   const j = readJson<RunJudgement>(path.join(runDir, "judge.json"));
+  if (j) requireJudged(j);
   const cluster = j.clusters.find((c) => c.id === cid);
   if (!cluster) throw new Error(`${toSlash(runDir)} の judge.json に課題 ${cid} が無い（analyze し直したら handoff もし直す）`);
   const repTrial = trialDir(runDir, j.trials.find((t) => t.trial === cluster.trials[0])!.dir);
@@ -172,8 +173,14 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
     result.reason = `流し直しの試行が全部失敗した: ${summary.trials[0]?.error?.slice(0, 500) ?? ""}`;
     return save();
   }
-  await analyzeRun(newRun, { specs: "none", log: say });
-  const cmp = await compareRuns(runDir, newRun, { target: cid });
+  let cmp;
+  try {
+    await analyzeRun(newRun, { specs: "none", log: say });
+    cmp = await compareRuns(runDir, newRun, { target: cid });
+  } catch (e) {
+    result.reason = `判定または比較に失敗: ${(e as Error).message}`;
+    return save();
+  }
   result.cost_usd += readJson<RunJudgement>(path.join(newRun, "judge.json")).llm.cost_usd + cmp.match.cost_usd + (cmp.recheck?.cost_usd ?? 0);
   const d = cmp.frictions.find((f) => f.a && (f.a.id === cid || f.a_members?.includes(cid))) ?? null;
   const counts = d?.counts;

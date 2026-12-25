@@ -587,13 +587,15 @@ function renderAnalyze() {
   const entry = runEntry(state.runId);
   const an = rv.analysis;
   const head = '<div class="cmp-head"><span class="fr-title">Analyze</span><span class="meta">' + esc(state.runId) + (entry && entry.world ? ' · ' + esc(entry.world + ' / ' + entry.scenario) : '') + '</span></div>';
-  if (!an) {
+  const failed = (rv.judge?.trials || []).filter(t => t.status === 'failed' || t.llm?.error);
+  const groupingFailed = rv.judge?.llm?.error;
+  if (groupingFailed || failed.length || !an) {
     const isTrial = entry && entry.kind === 'trial';
     const busy = state.job && state.job.status === 'running';
-    el.innerHTML = head + '<div class="empty"><div class="t">' + (isTrial ? '1 試行の Run は Judge と k/N の対象外' : 'この Run はまだ分析していない') + '</div>' +
+    el.innerHTML = head + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '試行をまとめられませんでした' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : 'この Run はまだ分析していない') + '</div>' +
       '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>' +
       (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>' +
-      (rv.digest ? '<div class="sec"><div class="fr-head"><span class="fr-title">Digest</span></div><div class="digest">' + esc0(rv.digest) + '</div></div>' : '');
+      (!groupingFailed && !failed.length && rv.digest ? '<div class="sec"><div class="fr-head"><span class="fr-title">Digest</span></div><div class="digest">' + esc0(rv.digest) + '</div></div>' : '');
     return;
   }
   const clusters = an.clusters || [];

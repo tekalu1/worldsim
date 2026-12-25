@@ -2,7 +2,7 @@
 // ファイル・コンテナ・画面を使わない。共有の状態を持たない（同じプロセスで何本でも並行に呼べる）。
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { checkCustomActions, extractJson } from "../core/actions.ts";
+import { checkCustomActions } from "../core/actions.ts";
 import { CostBudget, withBudget } from "../core/budget.ts";
 import { zeroUsage, type LlmProvider } from "../core/llm.ts";
 import { MemoryEnvironment } from "../core/memory-env.ts";
@@ -71,14 +71,6 @@ export function providerFor(model: Model, run: string, trial: number, signal: Ab
 
 const newTally = (): Tally => ({ costUsd: 0, calls: 0, ok: 0, errors: new Set() });
 const hhmm = (ms: number) => formatClock(ms).slice(0, 5);
-const readable = (text: string) => {
-  try {
-    extractJson(text);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 function timelineOf(r: RunResult): TimelineEntry[] {
   const done = new Map(r.facts.filter((f) => f.type === "action_result").map((f) => [f.step as number, f]));
@@ -190,22 +182,12 @@ export async function simulate(o: SimulateOptions): Promise<SimulationResult> {
   else {
     emit({ type: "judging" });
     try {
-      // 評価役の 1 回目の問い（試行ごと）に、読める返事が返った数を数える
-      let judged = 0;
       const provider = providerFor(judgeModel, `${id}/judge`, 0, signal, judgeTally);
-      const counting: LlmProvider = {
-        name: provider.name,
-        async complete(req) {
-          const r = await provider.complete(req);
-          if (req.actorId === "judge" && !r.error && readable(r.text)) judged++;
-          return r;
-        },
-      };
       const a = await analyzeRunStore(store, {
         parts,
         visualCheck: false,
         log: () => {},
-        judge: () => ({ llm: withBudget(counting, budget, { throws: true }), model: judgeModel.name }),
+        judge: () => ({ llm: withBudget(provider, budget, { throws: true }), model: judgeModel.name }),
       });
       const j = readJson<RunJudgement>(store, "judge.json")!;
       issues = a.clusters.flatMap((c) =>
@@ -231,7 +213,7 @@ export async function simulate(o: SimulateOptions): Promise<SimulationResult> {
               } satisfies Issue,
             ],
       );
-      judge = judged >= done.length ? { status: "done" } : { status: "failed", message: [...judgeTally.errors][0] ?? "評価役の返事が読めなかった" };
+      judge = { status: "done" };
     } catch (e) {
       judge = { status: budget?.exceeded ? "skipped" : "failed", message: String((e as Error)?.message ?? e).slice(0, 500) };
     }

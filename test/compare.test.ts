@@ -53,6 +53,18 @@ test("必要な回数の表", () => {
 
 // ---- 試行ごとの見直しと、2 つの Run の比較 ----
 
+test("見直しが失敗したら、直ったと判定せず比較を止める", async () => {
+  const a = run("a", Array(6).fill({ occurred: ["例"] }), ["例"]);
+  const b = run("b", Array(6).fill({}), []);
+  const good = reader();
+  const broken = { ...good, complete: async (req: Parameters<LlmProvider["complete"]>[0]) =>
+    ({ ...await good.complete(req), error: "429" }) };
+  const compare = () => compareStores(a, b, { model: "fake", llm: () => broken, out: () => new MemoryStore("out") });
+  await assert.rejects(compare, /見直し.*429/);
+  writeJson(b, "judge.json", { trials: [{ trial: 1, llm: { error: "429" } }] });
+  await assert.rejects(compare, /判定できなかった試行/);
+});
+
 interface TrialSpec {
   /** この試行で見直し役が「起きた」と答える課題。 */
   occurred?: string[];

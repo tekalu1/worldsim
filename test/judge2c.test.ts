@@ -335,7 +335,10 @@ test("画面の引用は操作した部品と操作後の画面で照合し、�
   fs.writeFileSync(path.join(d, "facts.jsonl"), facts.map(f => JSON.stringify(f)).join("\n"));
   const item = { step: 2, title: "公開状態が合わない", observed: "公開した直後も非公開", quotes: ['button "公開"', "現在非公開"] };
   const answers = { findings: [item, { ...item, quotes: ["公開完了", "未記録"] }, { ...item, quotes: ["現在非公開", "非公開"] }] };
-  const llm = new ScriptedProvider({ "judge-screen": [answers] });
+  const partial = await judgeTrial(d, new ScriptedProvider({ judge: [{ findings: [] }], "judge-screen": ["壊れた返事"] }), "m");
+  assert.equal(partial.status, "failed");
+  assert.match(partial.llm.error!, /judge-screen/);
+  const llm = new ScriptedProvider({ judge: [{ findings: [] }], "judge-screen": [answers] });
   const j = await judgeTrial(d, llm, "m");
   const prompt = llm.calls.find(c => c.actorId === "judge-screen")!.prompt;
   assert.equal(prompt.split("現在非公開").length, 2);

@@ -216,7 +216,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 - 選び方（`createProvider`）: `--llm api|cli|scripted`（か環境変数 `WORLDSIM_LLM`）。省くと（`claude` も同じ）、API の鍵があり isolated なら `api`、ほかは `cli`。呼んだ口の名前（`claude-api:…` / `claude-cli:…` / `scripted`）は記録に残る。run・Judge・spec の書き手・Compare が同じ選び方を使う。
 - `api`: Claude API の Messages を、Node の `https` で直接呼ぶ（`anthropic.ts`。接続を使い回し、CLI の起動の時間とメモリが要らない）。鍵は `WORLDSIM_ANTHROPIC_API_KEY`、無ければ `ANTHROPIC_API_KEY`。鍵は記録・誤りの文に出さない。
   - 変わらない system（人物の設定と操作の一覧）に `cache_control` を付ける。モデルの最小の長さ（5 系は 512 トークン）に届かなければキャッシュされないだけ。prompt（履歴と画面）は毎回変わるので区切らない（履歴は直近 12 件の窓で、先頭が毎回ずれる）。
-  - 429・529・5xx・接続の失敗は最大 4 回送り直す（`retry-after` に従う。120 秒を超える指定と月の利用上限は送り直さない）。時間切れ（Actor は 120 秒）は送り直さない。
+  - 同時リクエスト数による 429 では、同じプロセスの同時送信数を半減し、成功が続けば 1 本ずつ戻す。待ち時間をばらつかせて最長 4 分を目安に再送する。その他の 429・529・5xx・接続の失敗は最大 4 回送り直す（`retry-after` に従う。120 秒を超える指定と月の利用上限は送り直さない）。時間切れ（Actor は 120 秒）は送り直さない。
   - 費用は `anthropic.ts` の単価の表から計算する（出どころは公式の料金のページ。表に無いモデルは断る）。
   - Actor の考えの深さと考えない指定は、`WORLDSIM_LLM_EFFORT`（low〜max）と `WORLDSIM_LLM_THINKING=off`（止められるモデルは haiku だけ）。省くとモデルの既定。
 - 費用の上限: `--max-cost-usd` は 1 試行、`--max-run-cost-usd` は試行の合計と評価役を合わせた上限。達したら次を呼ばない（呼んでいる途中の分は超える）。

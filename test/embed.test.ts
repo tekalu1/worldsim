@@ -92,11 +92,11 @@ const judge: ScriptStep[] = [
   },
 ];
 
-const base = (limit: number): SimulateOptions => ({ world, scenario, app: expenseApp(limit), model: scripted({ ...people, judge }) });
+const base = (limit: number): SimulateOptions => ({ world, scenario, app: expenseApp(limit), model: scripted({ ...people, judge, "judge-work": [{ findings: [] }] }) });
 
 test("結果: 目標ごとの割合・時系列・記録が、オブジェクトで返る。足した手の知らせで、待っている人が動く", async () => {
   const prompts: Record<string, string> = {};
-  const inner = scripted({ ...people, judge });
+  const inner = scripted({ ...people, judge, "judge-work": [{ findings: [] }] });
   const model: Model = {
     name: "spy",
     complete: (req) => {
@@ -242,7 +242,7 @@ test("並行: 同じプロセスで何本流しても、アプリの状態も結
     },
   });
   // 台本の AI は 1 つを使い回す。進み具合は試行ごとに分かれる
-  const model = slow(scripted({ ...people, judge }));
+  const model = slow(scripted({ ...people, judge, "judge-work": [{ findings: [] }] }));
   const seen: { amount: number }[][] = [[], [], [], []];
   const limits = [1000, 5000, 1000, 5000];
   const rs = await Promise.all(limits.map((limit, i) => simulate({ ...base(limit), app: expenseApp(limit, seen[i]), model, trials: 2 })));

@@ -127,6 +127,14 @@ function fakeLlm(...answers: string[]): LlmProvider & { calls: LlmRequest[] } {
 const judgement = (run: string) => JSON.parse(fs.readFileSync(path.join(run, "judge.json"), "utf8")) as RunJudgement;
 const quiet = () => {};
 
+test("判定が欠けたら、以前の課題一覧が残っていても受け渡さない", () => {
+  const run = makeRun();
+  const j = judgement(run);
+  j.trials[0].status = "failed";
+  fs.writeFileSync(path.join(run, "judge.json"), JSON.stringify(j));
+  assert.throws(() => writeHandoffs(run), /判定できなかった/);
+});
+
 test("自動テスト: 直す前の版で通ったものは書き直させ、期待の確かめで失敗したら採る。開くアプリは画面の URL から決める", async () => {
   const run = makeRun();
   const llm = fakeLlm(answer(SPEC), answer(SPEC));

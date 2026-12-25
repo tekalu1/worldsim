@@ -1,6 +1,9 @@
 // Claude API の口。本物には送らず、手元に立てた偽の HTTP サーバーで確かめる。
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -25,18 +28,27 @@ interface Seen {
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown; hang?: boolean };
 
 /** 返事を順に返す偽の API。尽きたら最後を繰り返す。 */
-async function fakeApi(t: TestContext, replies: Reply[]) {
+async function fakeApi(t: TestContext, replies: Reply[], maxActive = Infinity) {
   const seen: Seen[] = [];
-  let connections = 0;
+  let connections = 0, active = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (d) => chunks.push(d));
     req.on("end", () => {
       seen.push({ url: req.url ?? "", headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+      if (active >= maxActive) {
+        res.writeHead(429);
+        res.end(JSON.stringify(concurrent.body));
+        return;
+      }
+      active++;
+      res.once("close", () => active--);
       const r = replies[Math.min(seen.length - 1, replies.length - 1)];
       if (r.hang) return;
       res.writeHead(r.status ?? 200, { "content-type": "application/json", "request-id": "req_test", ...r.headers });
-      res.end(typeof r.body === "string" ? r.body : JSON.stringify(r.body ?? ok("{}")));
+      const finish = () => res.end(typeof r.body === "string" ? r.body : JSON.stringify(r.body ?? ok("{}")));
+      if (Number.isFinite(maxActive)) setTimeout(finish, 12);
+      else finish();
     });
   });
   server.on("connection", () => connections++);
@@ -61,6 +73,48 @@ const ok = (text: string, extra: Record<string, unknown> = {}) => ({
 });
 const apiError = (type: string, message: string, details?: unknown) => ({ type: "error", error: { type, message, details }, request_id: "req_test" });
 const ask = { actorId: "a", system: "SYS", prompt: "PROMPT" };
+const concurrent = { status: 429, body: apiError("rate_limit_error", "Number of concurrent requests across all models has exceeded your organization's limit") };
+
+test("同時 3 本までのサーバーへ複数の口から 40 本同時に頼んでも全部通る", async t => {
+  const api = await fakeApi(t, [{}], 3);
+  const replies = await Promise.all(Array.from({ length: 40 }, () =>
+    api.provider({ sleep: async () => new Promise(resolve => setTimeout(resolve, 15)) }).complete(ask)));
+  assert.ok(api.seen.length > 40);
+  for (const r of replies) assert.equal(r.error, undefined);
+});
+
+test("同時数の制限が続けば数分待って失敗を返す", async t => {
+  const api = await fakeApi(t, [concurrent]);
+  assert.match((await api.provider().complete(ask)).error!, /429/);
+  const waited = api.waits.reduce((s, v) => s + v, 0);
+  assert.ok(waited > 200_000 && waited <= 240_000);
+});
+
+test("analyze は 429 の試行を分母に入れず失敗で終了し、次は残りだけ判定する", async t => {
+  const replies: Reply[] = [{ body: ok('{"findings":[]}') }, { ...concurrent, headers: { "x-should-retry": "false" } }];
+  const api = await fakeApi(t, replies);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-limit-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const trial of [1, 2]) {
+    const d = path.join(dir, "trial-0" + trial);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, "facts.jsonl"), JSON.stringify({ id: "f1", type: "run_started", t: 0 }));
+    fs.writeFileSync(path.join(d, "actors.jsonl"), "");
+    fs.writeFileSync(path.join(d, "run_meta.json"), JSON.stringify({ record_version: 2, trial, goals: [], run_id: "example", virtual_start_ms: 0, virtual_end_ms: 0, cost_usd: 0 }));
+  }
+  const analyze = () => promisify(execFile)(process.execPath, [fileURLToPath(new URL("../src/cli.js", import.meta.url)), "analyze", dir, "--specs", "none"], {
+    env: { ...process.env, WORLDSIM_LLM: "api", WORLDSIM_ANTHROPIC_API_KEY: KEY, WORLDSIM_ANTHROPIC_BASE_URL: api.baseUrl },
+  });
+  const read = () => JSON.parse(fs.readFileSync(path.join(dir, "judge.json"), "utf8"));
+  await assert.rejects(analyze, { code: 1, stderr: /判定できなかった/ });
+  assert.equal(read().n, 1);
+  assert.equal(read().trials.filter((x: any) => x.status === "failed").length, 1);
+  const before = api.seen.length;
+  replies.push(replies[0]);
+  await analyze();
+  assert.equal(api.seen.length, before + 1);
+  assert.equal(read().n, 2);
+});
 
 test("api: 文を送り、考えは読み飛ばして文だけ返し、使用量と費用を記録する", async (t) => {
   const api = await fakeApi(t, [{ body: ok('{"action":1}') }]);

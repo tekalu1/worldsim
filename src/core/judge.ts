@@ -95,6 +95,7 @@ const FindingSchema = z.object({
 export type Finding = z.infer<typeof FindingSchema>;
 
 export interface TrialJudgement {
+  status?: "ok" | "failed";
   trial: number | null;
   dir: string;
   model: string;
@@ -125,6 +126,20 @@ export interface Cluster {
   signatures?: string[];
 }
 
+export function failedTrials(j: RunJudgement) {
+  return j.trials.filter(t => t.status === "failed" || t.llm?.error);
+}
+
+export function incomplete(j: RunJudgement) {
+  return !!j.llm?.error || failedTrials(j).length > 0;
+}
+
+export function requireJudged(j: RunJudgement) {
+  const failed = failedTrials(j);
+  if (failed.length) throw new Error(`判定できなかった試行: ${failed.map(t => t.trial).join(", ")}。analyze で再試行してください（${failed[0].llm?.error ?? "判定失敗"}）`);
+  if (j.llm?.error) throw new Error(`試行をまとめられませんでした。analyze で再試行してください（${j.llm.error}）`);
+}
+
 export interface RunJudgement {
   run_dir: string;
   model: string;
@@ -133,7 +148,7 @@ export interface RunJudgement {
   n: number;
   trials: TrialJudgement[];
   clusters: Cluster[];
-  llm: { calls: number; cost_usd: number; wall_ms: number };
+  llm: { calls: number; cost_usd: number; wall_ms: number; error?: string };
 }
 
 const short = (s: unknown, n: number) => {
@@ -474,6 +489,7 @@ export async function verifyFindings(
   const prompt = `## 対象のソフトと道具\n${context.target}\n\n${context.ledger ? `${context.ledger}\n\n` : ""}## 課題の候補\n${list}\n\nきまりどおりの JSON で答えてください。`;
   const r = await llm.complete({ actorId: "judge-verify", system: VERIFY_SYSTEM, prompt });
   addUsage(usage, r);
+  if (r.error) usage.error = r.error;
   let reviews: any[] = [];
   try {
     const raw = (extractJson(r.text) as any)?.reviews;
@@ -691,6 +707,7 @@ ${describeVisualShots(loaded.used, steps, f.actor)}` : `画像は無い。次の
 画面を目で見ている人でも同じことが起きるか、きまりどおりの JSON で答えてください。`;
   const r = await llm.complete({ actorId: "judge-visual", system: VISUAL_CHECK_SYSTEM, prompt, images: loaded.images });
   addUsage(usage, r);
+  if (r.error) usage.error = r.error;
   let raw: any = null;
   try {
     raw = extractJson(r.text);
@@ -780,17 +797,18 @@ ${flow ? `\n${APP_ONLY_NOTE}\n` : ""}
       const r = await llm.complete({ actorId, system, prompt: attempt ? `${prompt}\n\n（前の答えは JSON として読めませんでした: ${broken}。文字列の中の引用は「」にして、JSON だけで答えてください）` : prompt });
       addUsage(out.llm, r);
       if (r.error) {
-        out.llm.error = broken = r.error;
+        broken = r.error;
         continue;
       }
       try {
-        const findings = (extractJson(r.text) as any)?.findings ?? [];
+        const findings = (extractJson(r.text) as any)?.findings;
         if (!Array.isArray(findings)) throw new Error("findings が配列ではありません");
         return findings;
       } catch (e) {
-        out.llm.error = broken = (e as Error).message;
+        broken = (e as Error).message;
       }
     }
+    out.llm.error = [out.llm.error, actorId + ": " + broken].filter(Boolean).join(" / ");
     return [];
   };
   // 大きな記録は改行または画面の境目で分ける。各部分の候補は一緒に確かめる。
@@ -831,6 +849,11 @@ ${text}
       : [],
     readAll("judge-screen", SCREEN_SYSTEM, screens.map(s => s.prompt), text => target + "\n" + text),
   ]);
+  if (out.llm.error) {
+    out.status = "failed";
+    writeTrialJudgement(out, store, opts.outStore);
+    return out;
+  }
   const factIds = new Set(facts.map((f) => f.id));
   const stepNos = new Set(steps.map((s) => s.step));
   const stepTime = new Map(steps.map((s) => [s.step, (s as any).tc as string]));
@@ -927,6 +950,7 @@ ${text}
   attachCauseKeys(out, facts, opts.parts.causeHints(world));
   out.fixes = { severity_changed: severityChanged, cause_changed: visual.changed + causeChanged, ...(visual.changed ? { visual_changed: visual.changed } : {}), ...regrouped };
   out.llm.cost_usd = Math.round(out.llm.cost_usd * 1e5) / 1e5;
+  out.status = out.llm.error ? "failed" : "ok";
   writeTrialJudgement(out, store, opts.outStore);
   return out;
 }
@@ -966,6 +990,7 @@ export async function clusterFindings(trials: TrialJudgement[], n: number, llm: 
       usage.calls++;
       usage.cost_usd += r.costUsd;
       usage.wall_ms += r.wallMs;
+      if (r.error) usage.error = r.error;
     }
     try {
       const raw = extractJson(r.text) as { clusters?: { title?: string; members?: string[] }[] };
@@ -1032,28 +1057,42 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   const say = opts.log ?? ((m: string) => console.error(m));
   const { model, llm } = opts;
   const trials = trialStores(store);
+  // 成功した判定の明示的なやり直しと、途中失敗からの再開を区別する。
+  const prior = readJson<RunJudgement>(opts.outStore ?? store, "judge.json");
+  const resume = prior?.trials && prior.run_dir === store.label && prior.model === model && prior.provider === llm.name && incomplete(prior) ? prior : undefined;
   const results: TrialJudgement[] = new Array(trials.length);
   let next = 0;
   const worker = async () => {
     for (;;) {
       const i = next++;
       if (i >= trials.length) return;
+      const saved = resume?.trials.find(t => t.dir === trials[i].label);
+      if (saved && saved.status !== "failed" && !saved.llm.error) {
+        results[i] = saved;
+        continue;
+      }
       say(`[judge] ${lastSegment(trials[i].label)} を判定中`);
       results[i] = await judgeTrial(trials[i], llm, model, opts);
       if (results[i].trial === null) results[i].trial = i + 1;
+      if (results[i].llm.error) {
+        say(`[judge] ${lastSegment(trials[i].label)}: 判定できなかった（${results[i].llm.error}）`);
+        continue;
+      }
       say(`[judge] ${lastSegment(trials[i].label)}: 摩擦 ${results[i].findings.length} 件（採らなかった ${results[i].rejected.length}、確かめて落とした ${results[i].dropped?.length ?? 0}、cause を直した ${results[i].fixes?.cause_changed ?? 0}）$${results[i].llm.cost_usd}`);
     }
   };
   await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 3, trials.length) }, worker));
-  const usage = { calls: 0, cost_usd: 0, wall_ms: 0 };
+  const usage: RunJudgement["llm"] = resume ? { ...resume.llm, error: undefined } : { calls: 0, cost_usd: 0, wall_ms: 0 };
   for (const t of results) {
+    if (resume?.trials.includes(t)) continue;
     usage.calls += t.llm.calls;
     usage.cost_usd += t.llm.cost_usd;
     usage.wall_ms += t.llm.wall_ms;
   }
-  const clusters = await clusterFindings(results, trials.length, llm, usage);
+  const valid = results.filter(t => !t.llm.error);
+  const clusters = await clusterFindings(valid, valid.length, valid.length === results.length ? llm : null, usage);
   // 同じまとまりの中で cause が割れていたら、多数の cause にそろえる（試行ごとの judge.json にも反映する）
-  const aligned = alignClusterCauses(results, clusters);
+  const aligned = valid.length === results.length && !usage.error && alignClusterCauses(results, clusters);
   if (aligned) {
     for (const t of results) {
       const own = trials[results.indexOf(t)];
@@ -1064,8 +1103,9 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   }
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   llm.dispose?.();
-  const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: trials.length, trials: results, clusters, llm: usage };
+  const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: valid.length, trials: results, clusters, llm: usage };
   writeJson(opts.outStore ?? store, "judge.json", out);
+  requireJudged(out);
   return out;
 }
 
@@ -1083,17 +1123,19 @@ export function refreshCauseKeys(j: RunJudgement, storeOf: (dir: string) => Reco
  * Phase 3b で、元の判定と「画面確認を足した判定」を同じ摩擦の上で比べるのに使う。
  */
 export async function recheckRunVisually(j: RunJudgement, llm: LlmProvider, opts: { storeOf: (dir: string) => RecordStore; parts: WorldParts; visualShots?: number; outStore?: RecordStore }): Promise<NonNullable<TrialJudgement["visual"]>> {
+  requireJudged(j);
   const total = { candidates: 0, checked: 0, changed: 0, images: 0, image_bytes: 0, snapshot_fallback: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0 };
   for (const t of j.trials) {
     const store = opts.storeOf(t.dir);
     const steps = readJsonl<ActorStepRecord>(store, "actors.jsonl");
     const target = describeTarget(worldOf(store), opts.parts);
-    const usage = { calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 };
+    const usage: TrialJudgement["llm"] = { calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 };
     const v = { candidates: 0, checked: 0, changed: 0, images: 0, image_bytes: 0, snapshot_fallback: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0 };
     for (const f of t.findings) {
       if (f.cause !== "app_ux" || f.effect === "screen_only") continue;
       v.candidates++;
       const r = await checkAppUxVisually(f, store, steps, target, llm, usage, opts.visualShots ?? 3);
+      if (usage.error) throw new Error(`画面を見直せませんでした（${usage.error}）`);
       v.images += r.images;
       v.image_bytes += r.image_bytes;
       if (r.input === "snapshot") v.snapshot_fallback++;

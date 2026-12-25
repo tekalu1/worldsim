@@ -1,6 +1,6 @@
 // Run（N 試行）の分析: 試行ごとの分析 → 評価役 → 再現の手順（渡されれば）→ 数の集計。置き場の口だけで読み書きする。
 import { analyzeStore, type Metrics } from "./analyze.ts";
-import { judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
+import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import { readJson, writeJson, type RecordStore } from "./store.ts";
 
@@ -135,7 +135,7 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
   if (!trials.length) throw new Error(`試行の記録が無い: ${store.label}`);
   const ms = trials.map((t) => analyzeStore(t));
   const written = o.rejudge ? undefined : readJson<RunJudgement>(store, "judge.json");
-  const j = written ?? (await judgeRun(store, { ...o, ...o.judge() }));
+  const j = written && !incomplete(written) ? written : await judgeRun(store, { ...o, ...o.judge() });
   const sp = o.specs ? await o.specs(j) : null;
   const runId = store.label.split(/[\\/]/).filter(Boolean).pop() ?? store.label;
   const ag = aggregate(runId, ms, j, sp);

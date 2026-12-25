@@ -5,7 +5,7 @@
 import { extractJson } from "./actions.ts";
 import { computeMetrics, readRunMeta, type Metrics } from "./analyze.ts";
 import { extractCauseKey, type CauseHints } from "./cause-key.ts";
-import { trialStores, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
+import { requireJudged, trialStores, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import { createParts, type WorldParts } from "./parts.ts";
 import { countChecks, recheckTrial, type IssueCounts, type TrialRecheck } from "./recheck.ts";
@@ -217,10 +217,12 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
       }).join("\n");
     const intro = "A と B の摩擦を突き合わせる。";
     const r = await llm.complete({ actorId: "compare", system: MATCH_SYSTEM, prompt: `${intro}\n\n## A\n${list("a", restA)}\n\n## B\n${list("b", restB)}` });
+    if (r.error) throw new CompareError("課題の照合に失敗: " + r.error);
     cost = r.costUsd;
     try {
       const raw = extractJson(r.text) as { pairs?: unknown[] };
-      for (const p of raw.pairs ?? []) {
+      if (!Array.isArray(raw.pairs)) throw new Error();
+      for (const p of raw.pairs) {
         const [pa, pb, why] = Array.isArray(p) ? [p[0], p[1], p[2]] : [(p as any)?.a, (p as any)?.b, (p as any)?.reason];
         const ia = String(pa ?? "").replace(/^a:/, "");
         const ib = String(pb ?? "").replace(/^b:/, "");
@@ -230,7 +232,7 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
         decisions.push({ a: ia, b: ib, by: "llm", reason: `LLM: ${why ? String(why) : "同じ原因と判定（理由なし）"}` });
       }
     } catch {
-      /* 読めなければ、残りは組にしない */
+      throw new CompareError("課題の照合結果が読めません");
     }
   }
   return { pairs: decisions.map((d) => [d.a, d.b]), method: usedLlm ? "llm" : "cause", cost, decisions, groups };
@@ -339,6 +341,10 @@ function moreRuns(r: RateRow, alpha: number): number | null | undefined {
 /** 2 つの Run の置き場を比べて compare.json・compare.md（見直したら recheck.json も）を書く。 */
 export async function compareStores(aStore: RecordStore, bStore: RecordStore, o: CompareOptions): Promise<CompareResult & { out_dir: string }> {
   if (aStore.label === bStore.label) throw new CompareError("同じ Run どうしは比べない（Run の中のばらつきは analyze の k/N で見る）");
+  for (const store of [aStore, bStore]) {
+    const judged = readJson<RunJudgement>(store, "judge.json");
+    if (judged?.trials) requireJudged(judged);
+  }
   const A = loadAnalysis(aStore);
   const B = loadAnalysis(bStore);
   const trialsA = trialStores(aStore);
@@ -383,6 +389,8 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
         ]),
       }));
       const all = await pool([...trialsA, ...trialsB], o.concurrency ?? 3, (t) => recheckTrial(t, questions, llm, o.parts ?? createParts()));
+      const incomplete = all.filter(t => t.results.some(r => r.result === "unknown"));
+      if (incomplete.length) throw new CompareError(`見直しで判定できなかった試行が ${incomplete.length} 件あります。比較をやり直してください（${incomplete[0].llm.error ?? "答えが揃わなかった"}）`);
       checksA = all.slice(0, trialsA.length);
       checksB = all.slice(trialsA.length);
       recheck = {

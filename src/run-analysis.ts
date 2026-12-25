@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { analyzeRunStore, type RunAnalysis } from "./core/run-analysis.ts";
 import { CostBudget, withBudget } from "./core/budget.ts";
-import { trialStores } from "./core/judge.ts";
+import { incomplete, trialStores, type RunJudgement } from "./core/judge.ts";
 import type { LlmProvider } from "./core/llm.ts";
 import { judgeProvider } from "./judge.ts";
 import { defaultParts } from "./parts/index.ts";
@@ -48,6 +48,8 @@ export async function analyzeRun(runDir: string, o: AnalyzeRunOptions = {}): Pro
     log: say,
     judge: () => {
       judged = true;
+      const prior = budget && readJson<RunJudgement>(fsStore(runDir), "judge.json");
+      if (budget && prior && incomplete(prior)) budget.spentUsd += prior.llm.cost_usd;
       // 上限に達したら投げる（欠けた判定を judge.json に残さない）
       return { llm: withBudget(o.judgeLlm ?? judgeProvider(model), budget, { throws: true }), model };
     },

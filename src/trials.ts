@@ -105,7 +105,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
       const runId = `${id}-t${String(k).padStart(2, "0")}`;
       if (o.budget?.exceeded) {
         say(`[runs ${id}] ${name} は始めない: ${o.budget.message}`);
-        results.push({ run_id: runId, trial: k, stop_reason: "limit:max_run_cost_usd", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, status: "error", error: `${o.budget.message}ので始めなかった`, completed: false, completion_min: null });
+        results.push({ run_id: runId, trial: k, stop_reason: "limit:max_run_cost_usd", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, llm_error_steps: 0, status: "error", error: `${o.budget.message}ので始めなかった`, completed: false, completion_min: null });
         continue;
       }
       say(`[runs ${id}] ${name} 開始`);
@@ -114,10 +114,10 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
         const m = JSON.parse(fs.readFileSync(path.join(tdir, "metrics.json"), "utf8"));
         const failed = s.script_failures?.length ? { status: "error" as const, error: `台本の手が失敗: ${s.script_failures.join(" / ").slice(0, 800)}` } : { status: "ok" as const };
         results.push({ ...s, ...failed, completed: m.outcome.completed, completion_min: m.outcome.completion_min });
-        say(`[runs ${id}] ${name} 終わり: ${s.stop_reason} 手数 ${s.steps} $${s.cost_usd}${failed.status === "error" ? ` ${failed.error}` : ""}`);
+        say(`[runs ${id}] ${name} 終わり: ${s.stop_reason} 手数 ${s.steps} ${s.llm_error_steps ? '⚠ ' : ''}AI の失敗で決められなかった手 ${s.llm_error_steps} $${s.cost_usd}${failed.status === "error" ? ` ${failed.error}` : ""}`);
       } catch (e) {
         const msg = String((e as Error).message ?? e).slice(0, 800);
-        results.push({ run_id: runId, trial: k, stop_reason: "error", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, status: "error", error: msg, completed: false, completion_min: null });
+        results.push({ run_id: runId, trial: k, stop_reason: "error", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, llm_error_steps: 0, status: "error", error: msg, completed: false, completion_min: null });
         say(`[runs ${id}] ${name} 失敗: ${msg}`);
       }
     }

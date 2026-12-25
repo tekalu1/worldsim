@@ -94,6 +94,44 @@ const MAX_RETRY_AFTER_SEC = 120;
 const httpAgent = new http.Agent({ keepAlive: true });
 const httpsAgent = new https.Agent({ keepAlive: true });
 
+// プロセス内で共有。制限が分かるまでは並列数を固定しない。
+// 同時に送った一群の拒否で何度も半減しないよう、送信時の世代を照合する。
+let active = 0, limit = Infinity, generation = 0, successes = 0;
+const queue: (() => void)[] = [];
+function admit() {
+  while (active < limit && queue.length) queue.shift()!();
+}
+
+async function send(url: URL, headers: Record<string, string>, body: string, timeout: number) {
+  await new Promise<void>(resolve => {
+    queue.push(() => { active++; resolve(); });
+    admit();
+  });
+  const epoch = generation, parallel = active;
+  try {
+    const reply = await post(url, headers, body, timeout);
+    if (epoch === generation) {
+      if (congested(reply)) {
+        limit = Math.max(1, Math.floor(Math.min(limit, parallel) / 2));
+        generation++;
+        successes = 0;
+      } else if (reply.status === 200 && ++successes >= limit) {
+        limit++;
+        successes = 0;
+      }
+    }
+    return reply;
+  } finally {
+    active--;
+    admit();
+  }
+}
+
+function congested(r: HttpReply) {
+  return r.status === 429 && r.headers["x-should-retry"] !== "false" &&
+    /concurren/i.test(r.body) && !r.body.includes("enforced_spend_limit_reached");
+}
+
 class RequestTimeout extends Error {}
 
 interface HttpReply {
@@ -175,13 +213,14 @@ export class AnthropicProvider implements LlmProvider {
     const headers = { authorization: `Bearer ${this.#apiKey}`, "anthropic-version": API_VERSION, "content-type": "application/json" };
     const failed = (error: string, apiMs?: number): LlmResult => ({ text: "", usage: zeroUsage(), costUsd: 0, wallMs: Date.now() - t0, apiMs, error: this.#clean(error) });
 
+    let delayed = 0;
     for (let attempt = 0; ; attempt++) {
       const tried = attempt ? `（${attempt + 1} 回送った）` : "";
       const backoff = Math.min(500 * 2 ** attempt, 8000) * (1 - Math.random() / 4);
       const sent = Date.now();
       let res: HttpReply;
       try {
-        res = await post(this.#url, headers, body, o.timeoutMs);
+        res = await send(this.#url, headers, body, o.timeoutMs);
       } catch (e) {
         // 時間切れは送り直さない（向こうで処理が進んで、二重に払うことがある）
         if (e instanceof RequestTimeout) return failed(`Claude API が ${o.timeoutMs}ms で返事をしない${tried}`, Date.now() - sent);
@@ -202,7 +241,15 @@ export class AnthropicProvider implements LlmProvider {
         return this.#result(json, Date.now() - t0, apiMs);
       }
       const wait = this.#retryWait(res, json, backoff);
-      if (wait !== null && attempt < o.maxRetries) {
+      if (wait !== null && congested(res)) {
+        // 別プロセスの再送ともずらす。待ち時間の合計は最大 4 分。
+        const delay = Math.max(wait, backoff) + Math.random() * backoff;
+        if (delayed + delay <= 240_000 && Date.now() - t0 + delay <= 240_000) {
+          delayed += delay;
+          await sleep(delay);
+          continue;
+        }
+      } else if (wait !== null && attempt < o.maxRetries) {
         await sleep(wait);
         continue;
       }

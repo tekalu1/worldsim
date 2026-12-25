@@ -274,12 +274,13 @@ async function main(): Promise<number> {
     if (values.runs) {
       const { runTrials } = await import("./trials.ts");
       const s = await runTrials({ ...common, outDir: values.out, runs: Number(values.runs), concurrency: values.concurrency ? Number(values.concurrency) : undefined });
-      console.log(JSON.stringify({ run_id: s.run_id, runs: s.runs, concurrency: s.concurrency, wall_ms: s.wall_ms, trials: s.trials.map((t) => ({ trial: t.trial, stop_reason: t.stop_reason, steps: t.steps, cost_usd: t.cost_usd })), totals: s.totals }, null, 2));
+      console.log(JSON.stringify({ run_id: s.run_id, runs: s.runs, concurrency: s.concurrency, wall_ms: s.wall_ms, trials: s.trials.map((t) => ({ trial: t.trial, stop_reason: t.stop_reason, steps: t.steps, llm_error_steps: t.llm_error_steps, cost_usd: t.cost_usd })), totals: s.totals }, null, 2));
       return s.trials.every((t) => t.status === "ok") ? 0 : 1;
     }
     const { runSimulation } = await import("./run.ts");
     const summary = await runSimulation({ ...common, outDir: values.out, keep: values.keep });
     console.log(JSON.stringify(summary, null, 2));
+    if (summary.llm_error_steps) console.error(`⚠ AI の失敗で決められなかった手 ${summary.llm_error_steps}`);
     if (summary.script_failures) {
       console.error(`台本の手が失敗したので、実走は失敗です: ${summary.script_failures.join(" / ")}`);
       return 1;

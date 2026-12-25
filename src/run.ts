@@ -76,6 +76,7 @@ export interface TrialSummary {
   wall_ms: number;
   llm_share: number;
   browser_op_success_rate: number | null;
+  llm_error_steps: number;
   actor_blocked_rate: number | null;
   /** 台本（scripted）の手のうち失敗したもの。台本は全部の手が通る前提なので、1 つでもあれば実走は失敗。 */
   script_failures?: string[];
@@ -176,6 +177,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
     wall_ms: m.wall.total_ms,
     llm_share: m.wall.llm_share,
     browser_op_success_rate: m.browser_ops.success_rate,
+    llm_error_steps: m.actor_blocked.by_reason.llm_error ?? 0,
     actor_blocked_rate: m.actor_blocked.rate,
     ...(failures.length ? { script_failures: failures } : {}),
   };

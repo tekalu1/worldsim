@@ -87,6 +87,7 @@ test("judgeTrial: JSON で答えなければ 1 回だけ言い直させる", asy
   assert.equal(llm.calls.length, 2);
   assert.equal(j.findings.length, 0);
   assert.equal(j.llm.calls, 2);
+  assert.equal(j.llm.error, undefined);
 });
 
 const tj = (trial: number, findings: { signature: string; cause?: string; severity?: string }[]): TrialJudgement =>

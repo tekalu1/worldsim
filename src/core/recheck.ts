@@ -125,6 +125,7 @@ ${buildTimeline(facts, steps)}`;
       if (open.length) note = `\n（前の答えは、${open.map((o) => o.id).join("・")} が欠けていたか、起きたとしながら記録にある事実の id がありませんでした）`;
     }
   }
+  if (done.size === issues.length) delete usage.error;
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   return { results: issues.map((i) => done.get(i.key) ?? { key: i.key, result: "unknown", facts: [], reason: usage.error ?? "答えが揃わなかった" }), llm: usage };
 }

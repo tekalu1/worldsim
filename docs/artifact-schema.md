@@ -99,15 +99,19 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 
 `run_id, world, scenario, runs, concurrency, concurrency_reason, wall_ms, serial_wall_ms_estimate`、
 `memory {host_total_mb, host_free_start_mb, host_free_min_mb, containers_peak_mb, samples}`、`budget? {limit_usd, spent_usd}`（`--max-run-cost-usd` を付けたとき。上限に達して始めなかった試行は `stop_reason: limit:max_run_cost_usd`）、
-`trials[] {run_id, trial, stop_reason, out_dir, steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min}`、
+`trials[] {run_id, trial, stop_reason, out_dir, steps, llm_error_steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min}`、
 `totals {llm_calls, cost_usd, ai_stand_in_cost_usd, ai_stand_in_calls, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens}`。
+
+試行の `llm_error_steps` は AI 呼び出しの失敗で人物が手を決められなかった回数。送り直して決まった手は含めない。
 
 ## 4. `judge.json`（Run）
 
+判定できなかった試行は `status: "failed"` と `llm.error` を残し、再現率の分母 n から除く。未判定があると analyze は失敗で終了する。同じ設定で再実行すると失敗分を判定し直す。比較・受け渡しは判定が揃ってから行う。
+
 ```ts
-RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[], llm {calls, cost_usd, wall_ms} }
+RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[], llm {calls, cost_usd, wall_ms, error?} }
 TrialJudgement {
-  trial, dir, model, findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
+  trial, dir, model, status: "ok" | "failed", findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
   dropped?: {finding, reason}[],                                                                          // 確かめる段で落としたもの（理由つき）
   input? { rows_total, compressed, chars },
   fixes?  { severity_changed, cause_changed, visual_changed?, merged?, split? },                          // 後処理で直した件数（visual_changed は画面確認で app_ux から変えた件数。merged / split は確かめる段でまとめた・分けた件数）
@@ -204,6 +208,7 @@ CompareResult {
 ```
 
 - 判定の考え方は [`architecture.md`](architecture.md) の「比べ方」。
+- 照合の呼び出しに失敗した場合や、見直しを再試行しても未判定が残った場合は比較を中止する。
 - `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", facts, reason}[], llm}`。
 - `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`（小さいほど良い）。
 - `frictions`: 見直す比較（`--match llm`）では、A と B のまとまりは全部 LLM に確かめ、同じ課題だけを組にする。原因の鍵（`cause_key`）は粗いので、鍵だけではまとめない。これは同じ課題を 2 回見直さないためで、解消・新規はここでは決めない。
