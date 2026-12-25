@@ -78,6 +78,8 @@ test("台本どおりに 1 つの世界を最後まで流し、記録と目標�
   assert.equal(said.to, "baba");
   assert.deepEqual(said.heard_by, ["baba"]);
   assert.equal(facts.filter((f) => f.type === "goal_reached").length, 2);
+  // 人と Scenario が送ったメールは、アプリからの知らせとして数え直さない
+  assert.equal(facts.filter((f) => f.type === "mail_sent").length, 3);
   assert.ok(readJsonl(store, "actors.jsonl").length >= 4);
   assert.equal(readRunMeta(store).app_commit, null);
   assert.equal(readJson<any>(store, "metrics.json").goals.length, 3);
@@ -88,6 +90,31 @@ test("台本どおりに 1 つの世界を最後まで流し、記録と目標�
   const a = await analyzeRunStore(store, { parts, judge: () => ({ llm: judge, model: "scripted" }) });
   assert.deepEqual(a.aggregate.goals.map((g) => [g.name, g.reached, g.n]), [["依頼を出した", 1, 1], ["承認まで済んだ", 1, 1], ["経理に送った", 0, 1]]);
   assert.match(store.readText("digest.md")!, /目標に達した試行: 依頼を出した 1\/1/);
+});
+
+test("アプリが自分で送ったメールが届くと、宛先の人が起きる", async () => {
+  const w = world();
+  const scenario = parseScenario(
+    { name: "notice", start: "09:00", events: [], goals: [{ name: "知らせを受けて返した", when: { mail_exists: { from: "b@example.test", to: "a@example.test" } } }], stop: { at: "10:00" } },
+    w,
+    parts,
+  );
+  const store = new MemoryStore();
+  // 画面の「申請」を押すと、アプリが承認者にメールを送る
+  const env: MemoryEnvironment = new MemoryEnvironment(w, {
+    screen: async (_ws, op) => {
+      if (op === "browser.click") await env.deliverMail({ from: "app@example.test", to: ["b@example.test"], subject: "申請が届きました", body: "確認してください" });
+      return { ok: true, result: { url: "http://app/", title: "申請", snapshot: '- button "申請" [ref=e1]' } };
+    },
+  });
+  const llm = new ScriptedProvider({
+    aoki: [step({ type: "look" }), step({ type: "click", ref: "e1" }), step({ type: "finish" })],
+    baba: [step({ type: "send_mail", to: ["a@example.test"], subject: "承認します", body: "進めてください" }), step({ type: "finish" })],
+  });
+  const r = await runWorld({ world: w, scenario, env, store, llm, runId: "t-notice" });
+  assert.deepEqual(r.metrics.goals.map((g) => [g.name, g.reached]), [["知らせを受けて返した", true]]);
+  const sent = readJsonl<any>(store, "facts.jsonl").filter((f) => f.type === "mail_sent");
+  assert.deepEqual(sent.map((f) => [f.by ?? f.actor, f.from]), [["app", "app@example.test"], ["baba", "b@example.test"]]);
 });
 
 test("変化の種類は形を検証し、実行環境が起こせないものは始める前に誤りになる", async () => {

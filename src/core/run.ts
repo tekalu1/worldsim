@@ -9,6 +9,7 @@ import { conditionDirs, evalCondition, mailOrderFromFacts, needsMailBodies, need
 import { Engine, type EngineEvent } from "./engine.ts";
 import { SHARED_DIR, type Environment, type OutgoingMail, type ResumeState, type RunHandle, type WorkstationResponse } from "./environment.ts";
 import type { LlmProvider } from "./llm.ts";
+import { mailWatch } from "./mail-watch.ts";
 import { RunLog, type ActorStepRecord, type FactBase } from "./records.ts";
 import { DEFAULT_DATE, parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
 import { writeJson, type RecordStore } from "./store.ts";
@@ -167,6 +168,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       return null;
     },
     afterTurn: async (now) => {
+      if (await mail.check(now)) dirty = true;
       await holdMails(absenceIo, now);
       if (!dirty) return;
       dirty = false;
@@ -184,7 +186,13 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       return { fire: await firePending(now) };
     },
     // 仮想時計を進める前に、世界の側の返事が終わるのを待つ（LLM の待ちは仮想時間に入れない）
-    beforeAdvance: async () => (await env.settle?.()) ?? false,
+    beforeAdvance: async () => {
+      const waited = (await env.settle?.()) ?? false;
+      // 返事やアプリの処理を待った後に届いたメール
+      const arrived = await mail.check(engine.now);
+      if (arrived) dirty = true;
+      return waited || arrived;
+    },
     atRest: async (now, next) => (await env.atRest?.(run, now, next)) ?? null,
   });
 
@@ -235,6 +243,8 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       engine.wake(to, now);
     },
   };
+
+  const mail = mailWatch({ env, log, actorByAddress: ctx.actorByAddress, wake: (id, at) => engine.wake(id, at) });
 
   const run: RunHandle = {
     runId,
@@ -346,6 +356,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     log.fact(startMs, "run_started", { run_id: runId, trial: o.trial ?? null, world: world.name, scenario: scenario.name, date, llm: llm.name, limits, ...env.facts?.() });
     await env.start(run);
     for (const f of resume ? resume.baselineFiles.map((path) => ({ path })) : await env.files(SHARED_DIR)) baseline.add(f.path);
+    await mail.prime();
     urls = env.serviceUrls();
     await env.attach?.(run);
 
