@@ -75,7 +75,6 @@ export function pleiadApp(id: string, s: PleiadService, repo: string, commit: st
       interval: "1s",
       timeout: "3s",
       retries: 60,
-      start_period: "1s",
     },
   });
   const versions: AppSpec["versions"] = {};

@@ -113,6 +113,10 @@ describe("compose のファイルを取り込む", () => {
     // ボリュームはアプリごと。ファイルは読み取り専用の bind
     assert.deepEqual(web.volumes, ["tracker-files:/app/files", { type: "bind", source: `${dir.replace(/\\/g, "/")}/config.yml`, target: "/app/config.yml", read_only: true }]);
     assert.deepEqual(db.volumes, ["tracker-dbdata:/var/lib/postgresql/data"]);
+    // 健康の確かめは立ち上がりの間だけ細かく、その後はほぼ止める
+    assert.deepEqual(db.healthcheck, { test: ["CMD", "pg_isready"], start_interval: "2s", start_period: "900s", interval: "1h" });
+    assert.equal(compose.services.mailpit.healthcheck.start_interval, "1s");
+    assert.equal(compose.services.mailpit.healthcheck.interval, "1h");
     // 上書き・env_file・既定値・$ の扱い
     assert.equal(web.environment.SMTP_HOST, "mailpit");
     assert.equal(web.environment.SMTP_PORT, "1025");

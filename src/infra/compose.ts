@@ -37,6 +37,15 @@ export const appServiceName = (appId: string, container: string, web: string): s
 /** アプリの名前付きボリュームは id を頭に付ける。"shared" だけは世界の共有フォルダー。 */
 export const appVolumeKey = (appId: string, name: string): string => (name === "shared" ? "shared" : `${appId}-${name}`);
 
+/**
+ * 健康の確かめは、立ち上がりを待つためだけに使う。1 回ごとにプロセスを起こすので、流している間も続けると、
+ * 並べた世界の数だけ CPU を使い続ける。立ち上がるまでは元の間隔で、立ち上がった後は 1 時間ごとにする。
+ */
+export function startupCheck(h: Record<string, unknown>): Record<string, unknown> {
+  if (h.disable) return h;
+  return { ...h, start_interval: h.start_interval ?? h.interval ?? "2s", start_period: "900s", interval: "1h" };
+}
+
 const slash = (p: string) => p.replace(/\\/g, "/");
 
 /** compose は文字の中の $ をホストの環境変数に置き換えるので、書いたとおりに渡るようにする。 */
@@ -92,7 +101,7 @@ export function generateCompose(input: ComposeInput): { project: string; compose
         ...(Object.keys(environment).length ? { environment } : {}),
         ...(mounts.length ? { volumes: mounts } : {}),
         networks: inner ? { ...(isWeb ? { world: {} } : {}), [inner]: { aliases: [name] } } : ["world"],
-        ...(healthcheck ? { healthcheck } : {}),
+        ...(healthcheck ? { healthcheck: startupCheck(healthcheck) } : {}),
         ...(Object.keys(depends_on).length ? { depends_on } : {}),
       };
       if (isWeb) webDepends[service] = { condition: healthcheck && !healthcheck.disable ? "service_healthy" : "service_started" };
@@ -107,7 +116,7 @@ export function generateCompose(input: ComposeInput): { project: string; compose
     volumes: ["mailpit-data:/data"],
     // アプリの中のコンテナ（通知を出す裏の処理など）からもメールを送れる
     networks: ["world", ...appNetworks],
-    healthcheck: { test: ["CMD", "/mailpit", "readyz"], interval: "1s", timeout: "3s", retries: 60, start_period: "1s" },
+    healthcheck: startupCheck({ test: ["CMD", "/mailpit", "readyz"], interval: "1s", timeout: "3s", retries: 60 }),
   };
 
   const seedShared = input.seedShared !== false;

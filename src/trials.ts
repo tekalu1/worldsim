@@ -89,7 +89,8 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
         mem.peak = Math.max(mem.peak ?? 0, sum);
         mem.samples++;
       }
-      await sleep(5000);
+      // docker stats は重いので、間を空ける。終わりは待たない
+      for (let i = 0; i < 30 && watching; i++) await sleep(1000);
     }
   })();
 
