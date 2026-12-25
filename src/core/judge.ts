@@ -393,8 +393,11 @@ ${NOT_WORK_PROBLEMS}
 
 keep の候補で、cause が本文や根拠と食い違うとき（模擬の都合だけで起きたのに app_ux や work_process など）は、cause に正しい値を書きます。cause の意味:
 ${CAUSE_DEFS}
-全候補について simulation を必ず答える。世界の説明にある模擬の部分（代役の返事・通信の隔離・時計・データの置き方）だけでこの出来事を説明できるか、記録と照らす。
-explained は世界の説明から該当する制約を simulation_quote に一字一句そのまま引用でき、その制約だけで出来事を説明できる場合に限り、keep で simulation_artifact にする。possible は模擬の影響もありうるが実物の不具合を否定できない場合。落とさず実物側の cause を書く。いずれも reason に判断の根拠を書く。それ以外は no。
+操作する側の都合（返事の形の崩れ・無い番号の指定・見た内容や自分のしたことの忘れ・道具でできない操作・画面の省略・手数の上限）だけで起きたものは、世界の説明に書かれていなくても、drop か cause を simulation_artifact にする。
+それとは別に、全候補について simulation を必ず答える。対象のソフトやまわりに起きたことが、世界の作り（ソフトの中の代役の返事・通信の隔離・時計・データの置き方）から来たかを、記録と照らす。
+- explained: 世界の説明から該当する制約を simulation_quote に一字一句そのまま引用でき、その制約だけで出来事を説明できる。keep で simulation_artifact になる。
+- possible: どの作りがどう効いた疑いがあるかを、記録を挙げて reason に具体的に書ける。cause は実物の課題としての値を書く。
+- no: それ以外。実物で試していないというだけの一般的な疑いは no。
 work_process の種類（work_process_kind）が違うときは、work_process_kind に正しい値を書きます。
 
 答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"..."},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]}},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
@@ -554,12 +557,12 @@ export async function verifyFindings(
     if (!v || !["explained", "possible", "no"].includes(v.simulation)) return;
     // 説明にない制約を推測して実物の問題を隠さない。
     const quote = typeof v.simulation_quote === "string" ? v.simulation_quote.trim() : "";
-    if (v.simulation === "explained" && (!quote || !context.target.includes(quote))) v.simulation = "possible";
+    if (v.simulation === "explained" && (!quote || !context.target.includes(quote))) {
+      v.simulation = "possible";
+      v.cause = f.cause;
+    }
     f.simulation = v.simulation;
     if (v.simulation === "explained") v.cause = "simulation_artifact";
-    if (v.simulation === "possible" && (v.cause ?? f.cause) === "simulation_artifact")
-      v.cause = f.cause === "simulation_artifact" ? "app_ux" : f.cause;
-    if (v.simulation !== "no" && v.verdict === "drop") v.verdict = "keep";
   });
   const stays = (i: number) => !["drop", "merge"].includes(reviewOf(i)?.verdict);
   const union = <T>(a: T[], b: T[]) => [...new Set([...a, ...b])];
@@ -594,8 +597,7 @@ export async function verifyFindings(
         const facts = (part?.evidence?.facts ?? []).filter((id: string) => context.factIds.has(id));
         if (part?.effect === "screen_only") return [];
         const proposed = part.cause ?? v.cause ?? f.cause;
-        const cause = f.simulation === "explained" ? "simulation_artifact"
-          : f.simulation === "possible" && proposed === "simulation_artifact" ? "app_ux" : proposed;
+        const cause = f.simulation === "explained" ? "simulation_artifact" : proposed;
         const p = FindingSchema.safeParse({ ...f, ...part, cause, severity: undefined, evidence: { ...f.evidence, facts: facts.length ? facts : f.evidence.facts } });
         if (!p.success || typeof part?.title !== "string") return [];
         const revision = { before: RevisionFields.parse(f), reason: String(v.reason || "別々の原因に分割") };
@@ -619,8 +621,7 @@ export async function verifyFindings(
         }
       }
     }
-    const proposed = (CAUSES as readonly string[]).includes(v?.cause) ? (v.cause as Finding["cause"]) : f.cause;
-    const cause = f.simulation === "possible" && proposed === "simulation_artifact" ? "app_ux" : proposed;
+    const cause = (CAUSES as readonly string[]).includes(v?.cause) ? (v.cause as Finding["cause"]) : f.cause;
     if (cause !== f.cause) {
       f.cause_check = { result: "changed", from: f.cause, to: cause, reason: String(v.reason ?? "") };
       f.cause = cause;
@@ -800,7 +801,7 @@ ${describeVisualShots(loaded.used, steps, f.actor)}` : `画像は無い。次の
   const result = r.error ? "uncertain" : visualDecision(raw);
   const reason = String(raw?.reason ?? r.error ?? "画面確認の答えを読めなかった");
   f.visual_check = { input, result, screenshots: loaded.used, reason, screen: raw?.screen ? String(raw.screen) : undefined, element: raw?.element ? String(raw.element) : undefined };
-  if ((result === "designed_behavior" || result === "worldsim_artifact") && f.cause === "app_ux" && f.simulation !== "possible") {
+  if ((result === "designed_behavior" || result === "worldsim_artifact") && f.cause === "app_ux") {
     f.cause = "simulation_artifact";
     const note = result === "designed_behavior" ? `画面確認: ${reason}。設計どおりの動きで、人には意味と進め方が分かる（WorldSim の見え方の差）` : `画面確認: ${reason}。人に見える画面では起きず、WorldSim の見え方の差`;
     if (!f.observed.includes("WorldSim の見え方の差")) f.observed = `${f.observed}${f.observed ? "\n" : ""}${note}`;
@@ -1112,7 +1113,7 @@ export async function clusterFindings(trials: TrialJudgement[], n: number, llm: 
     const mem = g.members.map((k) => items.find((x) => x.key === k)!);
     const causeCount = new Map<string, number>();
     for (const m of mem) causeCount.set(m.f.cause, (causeCount.get(m.f.cause) ?? 0) + 1);
-    const cause = mem.find(m => m.f.simulation === "possible")?.f.cause ?? [...causeCount].sort((a, b) => b[1] - a[1])[0][0] as Cluster["cause"];
+    const cause = [...causeCount].sort((a, b) => b[1] - a[1])[0][0] as Cluster["cause"];
     const severity = mem.map((m) => m.f.severity).sort((a, b) => sevRank[b] - sevRank[a])[0];
     const trialsHit = [...new Set(mem.map((m) => m.trial))].sort((a, b) => a - b);
     const keys = causeKeysOfFindings(mem.map((m) => m.f));
@@ -1282,7 +1283,7 @@ export async function recheckRunVisually(j: RunJudgement, llm: LlmProvider, opts
     const count = new Map<string, number>();
     for (const f of members) count.set(f.cause, (count.get(f.cause) ?? 0) + 1);
     const top = [...count].sort((a, b) => b[1] - a[1])[0];
-    if (top) c.cause = members.find(f => f.simulation === "possible")?.cause ?? top[0] as Cluster["cause"];
+    if (top) c.cause = top[0] as Cluster["cause"];
   }
   refreshCauseKeys(j, opts.storeOf, opts.parts);
   j.llm = { calls: j.llm.calls + total.llm_calls, cost_usd: Math.round((j.llm.cost_usd + total.cost_usd) * 1e5) / 1e5, wall_ms: j.llm.wall_ms + total.wall_ms };
@@ -1302,10 +1303,6 @@ export function alignClusterCauses(trials: TrialJudgement[], clusters: Cluster[]
     const count = new Map<string, number>();
     for (const f of members) count.set(f.cause, (count.get(f.cause) ?? 0) + 1);
     if (count.size < 2) continue;
-    if (members.some(f => f.simulation === "possible" || f.simulation === "explained")) {
-      c.cause = members.find(f => f.simulation === "possible")?.cause ?? c.cause;
-      continue;
-    }
     const ranked = [...count].sort((a, b) => b[1] - a[1]);
     if (ranked[0][1] === ranked[1][1]) continue;
     const to = ranked[0][0] as Finding["cause"];

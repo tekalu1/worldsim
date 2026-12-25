@@ -543,17 +543,20 @@ test("画面差は、挿入でずれた行と位置の変化を数えず、増�
   assert.match(screenDifference(list(["甲", "乙", "丙"], "中"), list(["乙", "丙", "甲"], "中"), "/x"), /^並びが動いた button "甲 を外す"/);
 });
 
-test("模擬だけで説明できる指摘を分け、可能性だけなら残す", async () => {
+test("模擬だけで説明できる指摘を分け、可能性だけなら残し、操作する側の都合は課題に戻さない", async () => {
   const model = new ScriptedProvider({ "judge-verify": [{ reviews: [
     { i: 0, verdict: "keep", simulation: "explained", simulation_quote: "外部とは接続しない" },
-    { i: 1, verdict: "drop", simulation: "possible", cause: "simulation_artifact" },
+    { i: 1, verdict: "keep", simulation: "possible" },
     { i: 2, verdict: "keep", simulation: "no" },
-    { i: 3, verdict: "keep", simulation: "explained", simulation_quote: "記録にない制約" },
+    { i: 3, verdict: "keep", simulation: "explained", simulation_quote: "記録にない制約", cause: "simulation_artifact" },
+    { i: 4, verdict: "keep", simulation: "possible" },
+    { i: 5, verdict: "drop", simulation: "possible", reason: "返事の形が崩れた" },
   ] }] });
-  const { findings } = await verifyFindings([baseFinding(), baseFinding(), baseFinding(), baseFinding()], { ...verifyContext(), target: "外部とは接続しない" }, model, usage());
+  const { findings, dropped } = await verifyFindings([baseFinding(), baseFinding(), baseFinding(), baseFinding(), baseFinding({ cause: "simulation_artifact" }), baseFinding()], { ...verifyContext(), target: "外部とは接続しない" }, model, usage());
   assert.deepEqual(findings.map(f => [f.cause, f.simulation]), [
-    ["simulation_artifact", "explained"], ["app_ux", "possible"], ["app_ux", "no"], ["app_ux", "possible"],
+    ["simulation_artifact", "explained"], ["app_ux", "possible"], ["app_ux", "no"], ["app_ux", "possible"], ["simulation_artifact", "possible"],
   ]);
+  assert.equal(dropped.length, 1);
 });
 
 test("模擬だけで説明できる回と実物で確認する回を多数決で混ぜない", async () => {
