@@ -1,0 +1,8 @@
+# Redmine の通知メールを、世界の中のメールのサーバーに送る。
+default:
+  email_delivery:
+    delivery_method: :smtp
+    smtp_settings:
+      address: mailpit
+      port: 1025
+      domain: example.test

@@ -1,0 +1,49 @@
+# Scenario: 困りごとを窓口に登録して、情報システム担当の返事を待って報告する。
+# 窓口の通知のメール（アプリが自分で送る）で、情報システム担当が動き出す。
+name: redmine_ticket
+description: 部長の依頼 → 加藤さんが窓口に登録 → 通知を受けた中村さんが返事 → 加藤さんが部長に報告。
+start: "09:00"
+
+events:
+  - id: request
+    type: external
+    at: "09:05"
+    action:
+      kind: mail
+      from: suzuki@example.test
+      from_name: 鈴木 部長
+      to: [kato@example.test]
+      subject: 会議室のプロジェクターの件
+      body: |
+        加藤さん
+
+        大会議室のプロジェクターが映らないそうです。金曜の打ち合わせで使うので、困りごと窓口に登録しておいてください。
+        {{service.tracker.url}}
+
+        登録できたら、状況を私に教えてください。
+
+        鈴木
+
+goals:
+  - name: 窓口に登録した
+    when:
+      mail_exists: { to: nakamura@example.test, subject: "#1]" }
+  - name: 情報システムが返事をした
+    when:
+      mail_exists: { from: nakamura@example.test, to: kato@example.test }
+  - name: 部長に報告した
+    when:
+      mail_exists: { from: kato@example.test, to: suzuki@example.test }
+
+stop:
+  at: "11:00"
+  when:
+    all:
+      - mail_exists: { to: nakamura@example.test, subject: "#1]" }
+      - mail_exists: { from: kato@example.test, to: suzuki@example.test }
+
+limits:
+  max_llm_calls: 60
+  max_wall_minutes: 20
+  max_steps_per_actor: 40
+  max_cost_usd: 1
