@@ -1,0 +1,28 @@
+# PR と main への push の速い検査。Docker も AI も使わない。
+# フォークの PR に秘密が渡らないように、pull_request_target は使わない（このワークフローは秘密を読まない）。
+name: 検査
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: 型と単体の試験
+        run: npm test
+      - run: npm run check:css
+      - name: 比べる道具が今のコードで動く（呼ばずに見込みだけ）
+        run: node scripts/llm-compare.mjs --plan

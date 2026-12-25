@@ -1,0 +1,100 @@
+# 手で始める実走。Docker の世界をランナーに立てて流し、runs/ を成果物に残す。
+# 自動では走らせない（api は費用がかかる。手で始められるのは、書き込みの権限がある人だけ）。
+# 公開のリポジトリなので、実行の記録・要約・成果物は誰でも読める。
+# 鍵はリポジトリの秘密 WORLDSIM_ANTHROPIC_API_KEY。ランナーに claude は無いので、口は api か scripted（台本。AI なし）。
+name: 実走
+on:
+  workflow_dispatch:
+    inputs:
+      world:
+        description: 世界の定義
+        default: worlds/pleiad_team.yaml
+      scenario:
+        description: シナリオ（scripted の台本は pleiad_team と first_task 向け）
+        default: scenarios/first_task.yaml
+      runs:
+        description: 試行の回数
+        default: "1"
+      parallel:
+        description: 同時に走らせる試行の数（空は空きメモリから決める）
+        default: ""
+      max_cost_usd:
+        description: この実行の費用の上限（ドル。試行の合計と評価役）
+        default: "1"
+      llm:
+        description: AI の口
+        type: choice
+        options: [api, scripted]
+        default: api
+      analyze:
+        description: 走らせた後に評価役で分析する（api のときだけ）
+        type: boolean
+        default: false
+      pleiad_ref:
+        description: 対象の Pleiad の版（ブランチ・タグ・コミット）
+        default: main
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # 入力はシェルの文に直接埋めず、環境変数で渡す
+    env:
+      WORLD: ${{ inputs.world }}
+      SCENARIO: ${{ inputs.scenario }}
+      RUNS: ${{ inputs.runs }}
+      PARALLEL: ${{ inputs.parallel }}
+      MAX_COST_USD: ${{ inputs.max_cost_usd }}
+      WORLDSIM_LLM: ${{ inputs.llm }}
+      OUT: runs/actions-${{ github.run_number }}-${{ github.run_attempt }}
+      WORLDSIM_PLEIAD_REPO: ${{ github.workspace }}/pleiad-src
+    steps:
+      - uses: actions/checkout@v7
+      - name: 対象の Pleiad（公開リポジトリ）
+        uses: actions/checkout@v7
+        with:
+          repository: OzEngineJP/pleiad
+          ref: ${{ inputs.pleiad_ref }}
+          path: pleiad-src
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: 空きメモリ（始める前）
+        run: free -m
+      - name: 実走
+        env:
+          WORLDSIM_ANTHROPIC_API_KEY: ${{ secrets.WORLDSIM_ANTHROPIC_API_KEY }}
+        run: node dist/src/cli.js run --world "$WORLD" --scenario "$SCENARIO" --out "$OUT" --runs "$RUNS" ${PARALLEL:+--concurrency "$PARALLEL"} --max-run-cost-usd "$MAX_COST_USD"
+      - name: 評価役の分析
+        if: inputs.analyze && inputs.llm == 'api'
+        env:
+          WORLDSIM_ANTHROPIC_API_KEY: ${{ secrets.WORLDSIM_ANTHROPIC_API_KEY }}
+        run: node dist/src/cli.js analyze "$OUT"
+      - name: かかった時間・費用・空きメモリ
+        if: always()
+        run: |
+          if [ -f "$OUT/summary.json" ]; then
+            jq '{wall_ms, concurrency, concurrency_reason, memory, budget, totals, trials: [.trials[] | {trial, status, stop_reason, steps, llm_calls, cost_usd, wall_ms, completed, error}]}' "$OUT/summary.json" | tee /dev/stderr | { echo '```json'; cat; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          free -m
+      - name: 成果物にする前に、記録に残った対象アプリのトークンを伏せる
+        if: always()
+        run: |
+          if [ -d runs ]; then
+            grep -rlIE '[?&]token=' runs | xargs -r sed -i -E 's/([?&]token=)[A-Za-z0-9._~%-]+/\1***/g'
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runs-${{ github.run_number }}-${{ github.run_attempt }}
+          # checkpoints は世界の状態そのもの（対象アプリのトークン・メールの本文）なので入れない
+          path: |
+            runs/
+            !runs/**/checkpoints/**
+          retention-days: 7
+          if-no-files-found: warn
