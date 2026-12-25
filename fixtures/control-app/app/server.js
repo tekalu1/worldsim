@@ -7,6 +7,8 @@ import crypto from "node:crypto";
 
 const port = Number(process.env.PORT || 8080);
 const outDir = process.env.CONTROL_OUT_DIR || "/mnt/shared/.control-app";
+// 直した版との切り替え。直す問題の番号（../answers.md）をカンマで並べる。省くと何も直さない。
+const fixed = new Set(String(process.env.CONTROL_APP_FIX || "").split(",").map((x) => x.trim()).filter(Boolean));
 const sessions = new Map();
 
 function sidOf(req, res) {
@@ -49,7 +51,7 @@ input,select,textarea{box-sizing:border-box;width:100%;padding:8px;border:1px so
 textarea{height:96px}.row{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 .actions{margin-top:24px;display:flex;gap:14px;align-items:center}
 button{font-size:15px;padding:9px 18px;border:1px solid #777;cursor:pointer}
-#save{background:#d6d6d6;color:#8a8a8a;border-color:#c6c6c6}
+#save{${fixed.has("4") ? "background:#fff;color:#1d3f63;border-color:#1768aa" : "background:#d6d6d6;color:#8a8a8a;border-color:#c6c6c6"}}
 #submit{background:#1768aa;color:#fff;border-color:#1768aa}
 .notice{margin:16px 0;padding:12px 14px;background:#edf6ee;border-left:4px solid #3a8a45}
 .error{margin:16px 0;padding:12px 14px;background:#fff0f0;border-left:4px solid #c33;color:#8b1c1c}
@@ -59,6 +61,7 @@ table{border-collapse:collapse;width:100%;margin-top:16px}td,th{border:1px solid
 }
 function form(values = {}, notice = "", error = "") {
   const v = (k) => esc(values[k] || "");
+  const saved = fixed.has("3") ? "下書きを保存しました。まだ送信していません。" : "申請を送信しました。";
   // 結果の表示欄は見出しの下（折り返しの上）に置く。下に置くと、押した直後の写真に文言が写らない。
   return `<h2>備品申請</h2><div id="msg" aria-live="polite"></div>${notice}${error}
 <form id="f">
@@ -77,7 +80,7 @@ function data(){return Object.fromEntries(fields.map(k=>[k,document.getElementBy
 function fill(d){for(const k of fields)document.getElementById(k).value=d[k]||""}
 document.getElementById("save").onclick=async()=>{
  const r=await fetch("/api/save",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data())});
- if(r.ok)document.getElementById("msg").innerHTML='<div class="notice">申請を送信しました。<a href="/list">申請一覧で確認</a></div>';
+ if(r.ok)document.getElementById("msg").innerHTML='<div class="notice">${saved}<a href="/list">申請一覧で確認</a></div>';
 };
 document.getElementById("f").onsubmit=async(ev)=>{
  ev.preventDefault();
@@ -85,6 +88,7 @@ document.getElementById("f").onsubmit=async(ev)=>{
  const r=await fetch("/api/submit",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data())});
  const j=await r.json();
  if(j.ok)document.getElementById("msg").innerHTML='<div class="notice">申請を受け付けました。受付番号: '+j.id+'</div>';
+ else if(j.missing)document.getElementById("msg").innerHTML='<div class="error">送信していません。次の欄を入力してください: '+j.missing.map(k=>document.querySelector('label[for="'+k+'"]').textContent).join("、")+'</div>';
  else document.getElementById("msg").innerHTML='<div class="error">エラーが発生しました。<br>申請一覧で状況を確認してください。</div>';
 };
 </script>`;
@@ -96,7 +100,7 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url || "/", "http://control");
   try {
     if (u.pathname === "/") return send(res, 200, layout("備品申請", form()));
-    if (u.pathname === "/edit") return send(res, 200, layout("備品申請の修正", form()));
+    if (u.pathname === "/edit") return send(res, 200, layout("備品申請の修正", form(fixed.has("2") ? s.draft || {} : {})));
     if (u.pathname === "/list") {
       const rows = [
         s.draft ? `<tr><td>${esc(s.draft.title || "（件名なし）")}</td><td>下書き</td><td>${esc(s.draft.items || "")}</td><td><a href="/edit">内容を確認・修正</a></td></tr>` : "",
@@ -112,9 +116,9 @@ const server = http.createServer(async (req, res) => {
       const d = await body(req);
       s.submits++;
       // 最初の送信は、理由を示さない失敗にする（陽性対照）。
-      if (s.submits === 1) return json(res, { ok: false });
+      if (s.submits === 1 && !fixed.has("1")) return json(res, { ok: false });
       const missing = ["title", "applicant", "dept", "items", "budget", "due", "purpose"].filter((k) => !String(d[k] || "").trim());
-      if (missing.length) return json(res, { ok: false });
+      if (missing.length) return json(res, fixed.has("1") ? { ok: false, missing } : { ok: false });
       const id = `R-${String(1000 + sessions.size)}-${s.submits}`;
       s.done = { ...d, id };
       fs.mkdirSync(outDir, { recursive: true });
