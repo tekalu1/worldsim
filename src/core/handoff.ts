@@ -73,7 +73,7 @@ export interface Handoff {
     exchanges: { trial: number; time: string; from: string; to: string; what: string }[];
   };
   /** AI の評価役の読み取り（推測を含む）。 */
-  readings: { trial: number; observed: string; actor_view: string; impact: string; root_cause?: string; cause: string; work_process_kind?: string; visual_check?: { result: string; reason?: string; element?: string } }[];
+  readings: { trial: number; observed: string; actor_view: string; impact: string; root_cause?: string; suggested_fix?: string; cause: string; work_process_kind?: string; visual_check?: { result: string; reason?: string; element?: string } }[];
   expected: { text: string; from: "test" | "scenario" | "title" }[];
   done_when: { test: HandoffTest | null; recheck: string };
   unknowns: string[];
@@ -127,8 +127,8 @@ export function factSummary(f: FactBase, step?: ActorStepRecord): string {
 function stepLine(s: ActorStepRecord, trial: number): Handoff["records"]["steps"][number] | null {
   const a = s.action as Action | null;
   if (!a || typeof a !== "object" || a.type === "note" || s.blocked) return null;
-  const action = a.type === "fill" ? `入力 「${clip(a.text, 60)}」` : ["click", "press", "look"].includes(a.type) ? a.type : clip(describeAction(a), 160);
-  const showResult = ["goto", "click", "fill", "press", "gui_click", "gui_type", "gui_save"].includes(a.type);
+  const action = a.type === "fill" ? `入力 「${clip(a.text, 60)}」` : a.type === "select" ? `選択 「${clip([a.option].flat().join("」「"), 60)}」` : ["click", "press", "look"].includes(a.type) ? a.type : clip(describeAction(a), 160);
+  const showResult = ["goto", "click", "fill", "select", "press", "gui_click", "gui_type", "gui_save"].includes(a.type);
   return { trial, step: s.step, time: timeOf(s), actor: s.actor, action, ...(showResult ? { result: clip(s.result, 160) } : {}) };
 }
 
@@ -136,8 +136,8 @@ function stepLine(s: ActorStepRecord, trial: number): Handoff["records"]["steps"
 function mergeFills(lines: Handoff["records"]["steps"]): Handoff["records"]["steps"] {
   const out: Handoff["records"]["steps"] = [];
   const field = (l: Handoff["records"]["steps"][number]) => {
-    const name = /^「(.+?)」の欄/.exec(l.result ?? "")?.[1];
-    const value = /^入力 (「.*」)$/.exec(l.action)?.[1];
+    const name = /^「(.+?)」の(?:欄|一覧)/.exec(l.result ?? "")?.[1];
+    const value = /^(?:入力|選択) (「.*」)$/.exec(l.action)?.[1];
     return name && value ? `${name}${value}` : null;
   };
   let open: Handoff["records"]["steps"][number] | null = null;
@@ -186,6 +186,7 @@ export function buildHandoff(input: HandoffInput): Handoff {
       actor_view: f.actor_view,
       impact: f.impact,
       ...(f.root_cause ? { root_cause: f.root_cause } : {}),
+      ...(f.fix ? { suggested_fix: f.fix } : {}),
       cause: f.cause,
       ...(f.work_process_kind ? { work_process_kind: f.work_process_kind } : {}),
       ...(f.visual_check ? { visual_check: { result: f.visual_check.result, reason: f.visual_check.reason, element: f.visual_check.element } } : {}),
@@ -329,6 +330,7 @@ export function renderHandoff(h: Handoff): string {
     if (r.actor_view) L.push(`  - 本人の受け取り方: ${ws(r.actor_view)}`);
     if (r.impact) L.push(`  - 失ったもの: ${ws(r.impact)}`);
     if (r.root_cause) L.push(`  - 原因の見立て: ${ws(r.root_cause)}`);
+    if (r.suggested_fix) L.push(`  - 評価役の案（指示ではない。直し方は自分で決める）: ${ws(r.suggested_fix)}`);
     if (r.visual_check?.reason) L.push(`  - 画面だけを見た確かめ（${r.visual_check.result}）: ${ws(r.visual_check.reason)}`);
   }
   L.push("");

@@ -129,6 +129,7 @@ const SPEC_SYSTEM = `あなたは Web アプリの E2E テストを書く技術�
 - 最初に \`await page.goto(process.env.APP_URL!);\` で開く（URL・ホスト名・トークンを書き込まない）。別の画面へは、画面のリンクやボタンで移る（記録で利用者が URL を直接開いた場合だけ \`new URL("/path", process.env.APP_URL!).toString()\` を使ってよい）。
 - 要素は getByRole / getByLabel / getByText / getByPlaceholder で、画面の文字（アクセシビリティの名前）を使って指す。記録の ref=e12 のような番号は使わない（毎回変わる）。
 - 利用者がしたのと同じ操作をする。アプリの内部の API を呼ばない。
+- 記録の select（一覧から選ぶ）は、同じ欄を指して selectOption({ label: "選んだ項目" }) にする。
 - 期待の確かめ（直ったら成り立つこと）には、expect の 2 つ目の引数に「${EXPECT_MARK}」で始まる日本語の 1 文を付ける。例: \`await expect(page.getByRole("list"), "${EXPECT_MARK}削除した項目は一覧に残らない").not.toContainText("見本の項目");\`
 - 操作の途中の前提の確かめ（画面が出た、など）には「${EXPECT_MARK}」を付けない。
 - 期待の確かめの対象は、直す前の版の画面にもある要素にする（画面の入れ物・知らせの欄・入力欄など）。直した後にだけ現れる文や要素を toBeVisible で待たない。直す前に「要素が見つからない」で失敗するテストは採用されない。
