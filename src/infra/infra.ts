@@ -537,11 +537,12 @@ export class Infra {
     return Date.now() - t0;
   }
 
-  /** 初期状態へ戻す: down -v してから up。 */
+  /** 初期状態へ戻す: down -v してから up と準備。 */
   async reset(): Promise<void> {
     const t0 = Date.now();
     this.timings.down_volumes_ms = await this.down(true);
     await this.up();
+    await this.setup();
     this.timings.reset_total_ms = Date.now() - t0;
   }
 

@@ -186,6 +186,7 @@ export async function runSpecInFreshWorld(opts: { rw: ResolvedWorld; scenario: S
     }
     infra.writeCompose();
     await infra.up();
+    await infra.setup(say);
     const si = infra.standIn;
     // spec の実行では AI の代役は決まった返事（canned）。LLM は呼ばない
     if (si) {
@@ -207,7 +208,7 @@ export async function runSpecInFreshWorld(opts: { rw: ResolvedWorld; scenario: S
         "run", "--rm",
         "--name", `${infra.project}-specrunner`,
         "--network", `${infra.project}_world`,
-        "-e", `PLEIAD_URL=${infra.pleiadUrl()}`,
+        "-e", `PLEIAD_URL=${infra.appUrl(infra.pleiadId ?? Object.keys(infra.apps)[0])}`,
         "-e", "PLAYWRIGHT_JSON_OUTPUT_NAME=/out/results.json",
         "-v", `${toSlash(path.resolve(opts.specFile))}:/opt/specs/tests/${base}:ro`,
         "-v", `${toSlash(path.resolve(outDir))}:/out`,
