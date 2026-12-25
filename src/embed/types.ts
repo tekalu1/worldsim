@@ -42,12 +42,14 @@ export interface WorldDefinition {
 export interface ScenarioDefinition {
   name: string;
   description?: string;
+  /** 世界の日付 "YYYY-MM-DD"（仮想時計が始まる日）。省くと決まった月曜。 */
+  date?: string;
   /** 仮想の時刻 "HH:MM"。 */
   start: string;
   stop: { at: string; when?: Condition };
   /** 目的を達したかを見る名前つきの条件。 */
   goals?: { name: string; when: Condition }[];
-  /** 世界に起こす出来事。at（時刻）か when（条件）のどちらかを書く。組み込みの口では mail と file が起こせる。 */
+  /** 世界に起こす出来事。at（時刻）か when（条件）のどちらかを書く。組み込みの口では mail・file・absence・return・request_burst・rule_change が起こせる。 */
   events?: { id: string; type?: "deploy" | "external" | "state_change"; at?: string; when?: Condition; action: { kind: string; [key: string]: unknown } }[];
   limits?: { max_llm_calls?: number; max_wall_minutes?: number; max_steps_per_actor?: number; max_cost_usd?: number };
 }

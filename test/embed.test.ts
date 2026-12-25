@@ -271,3 +271,22 @@ test("Claude API の口: 渡した鍵だけを使い、記録にも結果にも�
     server.closeAllConnections();
   }
 });
+
+test("途中の変化: 組み込みの口でも、世界の日付と欠勤・復帰が効く", async () => {
+  const prompts: string[] = [];
+  const away: ScenarioDefinition = {
+    ...scenario,
+    date: "2026-12-25",
+    events: [
+      { id: "leave", at: "09:00", action: { kind: "absence", actor: "suzuki" } },
+      { id: "back", at: "11:00", action: { kind: "return", actor: "suzuki" } },
+    ],
+  };
+  const inner = scripted({ sato: [act({ type: "submit_expense", amount: 1200 }), act({ type: "finish" })], suzuki: [act({ type: "approve" })] });
+  const model: Model = { name: "scripted", complete: (r) => (prompts.push(r.prompt), inner.complete(r)) };
+  const r = await simulate({ world, scenario: away, app: expenseApp(5000), model, judge: false });
+  assert.match(prompts[0], /2026 年 12 月 25 日（金）09:00/);
+  const [submitted, approved] = r.trials[0].goals;
+  assert.ok(submitted.atMinutes! < 5);
+  assert.ok(approved.atMinutes! >= 120, `承認は復帰（11:00）の後: ${approved.atMinutes}`);
+});
