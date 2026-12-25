@@ -162,7 +162,8 @@ async function main(): Promise<number> {
       fs.mkdirSync(values.out, { recursive: true });
       fs.writeFileSync(path.join(values.out, "resolved_world.json"), JSON.stringify(rw, null, 2));
     }
-    console.log(`OK: world=${world.name}${values.scenario ? " scenario OK" : ""} pleiad=${rw.resolved.pleiad.commit?.slice(0, 12) ?? "(解決できない)"}`);
+    const pleiad = rw.resolved.pleiad.repo ? ` pleiad=${rw.resolved.pleiad.commit?.slice(0, 12) ?? "(解決できない)"}` : "";
+    console.log(`OK: world=${world.name}${values.scenario ? " scenario OK" : ""} apps=${Object.keys(rw.resolved.apps).join(",")}${pleiad}`);
     return 0;
   }
 
@@ -175,9 +176,10 @@ async function main(): Promise<number> {
       await infra.prepareImages((m) => console.log(m));
       infra.writeCompose();
       await infra.up();
+      await infra.setup((m) => console.log(m));
       const firstUp = { ...infra.timings };
       console.log("isolation:", JSON.stringify(await infra.verifyIsolation()));
-      console.log("pleiad url:", infra.pleiadUrl().replace(/token=.*/, "token=***"));
+      for (const id of Object.keys(infra.apps)) console.log(`${id} url:`, infra.appUrl(id).replace(/token=.*/, "token=***"));
       await infra.reset();
       console.log("isolation(after reset):", JSON.stringify(await infra.verifyIsolation()));
       const out = { first_up: firstUp, after_reset: infra.timings };
