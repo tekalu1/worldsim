@@ -40,7 +40,7 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | `run_meta.json` | 試行の設定と終わり方: `run_id, trial, world, scenario, stop_reason, virtual_start_ms, virtual_end_ms, wall_start_iso, wall_ms, llm_provider, llm_calls, llm_wall_ms, cost_usd, limits, record_version, goals, app_commit, app_image, ai_stand_in, infra`。Phase 2b: 分岐の Run には `branch`（§8.3）、Checkpoint を取った Run には `checkpoints[]`（§8.2 の要約）。`infra` に `desktop_workstation_build_ms` / `desktop_workstation_build_cached` |
 | `checkpoints/<id>/` | この試行の中で取った Checkpoint（世界の状態そのもの）。**共有・commit しない**。§8 |
 | `restore_check.json` | 分岐の Run だけ。戻した世界が Checkpoint の時点と同じかの突き合わせ（§8.4） |
-| `metrics.json` | 規則で数えた指標（`analyze.ts`）: `outcome {completed, completion_min}`（終わりまで進んだか）, `goals[] {name, reached, at_min}`（目的を果たしたか）, `rates {app_errors, app_error_rate, outside_target_rate, retries}`, `memory {notes, rereads, reread_ratio /* 読み直し ÷ 全部の手 */, alternation_loops /* 交互ループの数 */, alternation_reads /* ループの中の読み直し */}`, `ai_stand_in {calls, cost_usd}`, `llm`, `steps`, `browser_ops`, `actor_blocked`, `app_signals`, `friction_signals`, `driver_signals`, `mails`, `files`, `infra` ほか |
+| `metrics.json` | 規則で数えた指標（`analyze.ts`）: `outcome {completed, completion_min}`（終わりまで進んだか）, `goals[] {name, reached, at_min}`（目的を果たしたか）, `rates {app_errors, app_error_rate, outside_target_rate, retries}`, `memory {notes, rereads, reread_ratio /* 読み直し ÷ 全部の手 */, alternation_loops /* 交互ループの数 */, alternation_reads /* ループの中の読み直し */}`, `ai_stand_in {calls, cost_usd}`, `absence {<actor>: {unable_min /* 欠勤で動けなかった仮想の分 */, held_mails}}`（欠勤が無ければ `{}`。分岐の Run は分岐の時刻から数える）, `llm`, `steps`, `browser_ops`, `actor_blocked`, `app_signals`, `friction_signals`, `driver_signals`, `mails`, `files`, `infra` ほか |
 | `digest.md` | 規則で拾った摩擦の候補（Judge の判定は Run の `digest.md`） |
 | `judge.json` | この試行の Judge の判定（§4 の `TrialJudgement`） |
 | `resolved_world.json` / `scenario.json` | 使った World（解決済みの commit・イメージ）と Scenario。spec の世界を同じ状態で作り直すのに使う |
@@ -63,7 +63,9 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | `infra_ready` | 世界が立った（ビルドと起動の時間） |
 | `ai_stand_in_ready` | AI の代役の中継がつながった |
 | `event_fired` / `stop_condition_met` | Scenario の Event が起きた / 終わりの条件を満たした |
-| `mail_sent` / `mail_received` | メール |
+| `mail_sent` / `mail_received` | メール。Scenario の出来事と自動返信の `mail_sent` は、`actor` の代わりに `by`（`event:<id>` / `auto_reply:<actor>`） |
+| `actor_absent` / `actor_returned` | 欠勤と復帰。`actor_absent`: `actor, event_id`、手の途中なら `finishing_ms`（その手が終わるまでの時間。その後でいなくなる）。分岐の時点で欠勤していた人は、分岐の始めに `carried_over: true` で残す。`actor_returned`: `actor, event_id, absent_ms, waiting_mails[]`（欠勤中に届いて待っていた mail_id） |
+| `mail_held` | 欠勤中の人にメールが届いた（`actor, mail_id, from, subject`） |
 | `file_created` / `file_modified` | 共有フォルダーのファイル。デスクトップのアプリ（LibreOffice など）が保存したときは `actor, step, path, via: "gui", bytes` |
 | `checkpoint_taken` | Checkpoint を取った（`id, trigger, virtual_t, dir, sizes, timings, mail_count, fired_events`）。§8.2 |
 | `checkpoint_missed` | 指定した Checkpoint の条件に、Run が終わるまで当たらなかった（`id, reason`） |
@@ -75,7 +77,7 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | `ai_request` / `ai_reply` | 対象アプリの中の AI（代役）への依頼と返事 |
 | `actor_blocked` / `llm_retry` | 記録の仕組みの側の詰まり（返事の形・ref の誤りなど）/ LLM の呼び直し |
 | `repeated_action` / `no_visible_change` / `same_screen_dwell` / `screen_changed_while_waiting` | 同じ手の繰り返し・押しても画面が変わらない・同じ画面に居続けた・待つ間に画面が変わった |
-| `say` / `note_written` | 人どうしの発言（`to` = 話しかけた相手、`heard_by` = 声が届いた人）/ 自分のメモ（作業の記憶） |
+| `say` / `note_written` | 人どうしの発言（`to` = 話しかけた相手、`heard_by` = 声が届いた人、`absent[]` = 欠勤で聞けなかった人。居なければ無い）/ 自分のメモ（作業の記憶） |
 | `goal_reached` | 目標（`goals`）に初めて達した |
 | `actor_woke` | `behavior: reactive` の Actor が、メール・声かけで起きた（`actor, unread, heard`）。起きていない間は手を打たない（LLM を呼ばない） |
 | `actor_gave_up` / `actor_finished` / `actor_step_cap` | Actor が諦めた・終えた・手数の上限 |
@@ -378,12 +380,15 @@ stop:
 
 - Scenario の `goals`: `[{name, when}]`。`when` は `stop.when` と同じ条件。名前は Scenario の中で重ならない。達したら `goal_reached` を 1 回だけ記録する。終わりの条件（`stop.when`）を満たしたかとは別の数字になる。
 - 人物の手 `say`: `{type: "say", to?, text}`。`to` は話しかける相手の名前（声は、届く範囲の全員に聞こえる。届く範囲は変わらない）。
-- 途中の変化の出来事（`events[].action.kind`）。形と World に照らした検査だけがあり、起こせる実行環境はまだ無い（コンテナの環境では、始める前に誤りになる）。
+- 途中の変化の出来事（`events[].action.kind`）。見本は `scenarios/busy_morning.yaml`。`absence`・`return`・`request_burst`・`rule_change` は中核が起こす。`app_version`・`permission_change` は形と World に照らした検査だけがあり、起こせる実行環境はまだ無い（コンテナの環境では、始める前に誤りになる）。
 
-| `kind` | 項目 |
-|---|---|
-| `app_version` | `service`, `ref`（アプリの版の入れ替え） |
-| `permission_change` | `actor`, `service?`, `grant[]`, `revoke[]`（どちらかは 1 つ以上） |
-| `absence` / `return` | `actor`（`absence` は `auto_reply?`） |
-| `request_burst` | `from`, `from_name?`, `to[]`, `requests[] {subject, body}` |
-| `rule_change` | `notice? {from, from_name?, to[], subject, body}`, `files[] {workstation, path, content}`（どちらかは要る） |
+| `kind` | 項目 | 起こること |
+|---|---|---|
+| `absence` | `actor`, `auto_reply?` | その人は動かず、メールも声も読まない（手の途中なら、その手が終わってから）。`auto_reply` があれば、欠勤中に届いたメールの差出人へ 1 人につき 1 回返す（件名は「自動返信: 」＋元の件名） |
+| `return` | `actor` | 溜まったメールから動き出す |
+| `request_burst` | `from`, `from_name?`, `to[]`, `requests[] {subject, body}` | 同じ時刻に、依頼が 1 件ずつのメールで届く |
+| `rule_change` | `notice? {from, from_name?, to[], subject, body}`, `files[] {workstation, path, content}`（どちらかは要る） | ファイルを差し替えてから、お知らせのメールを届ける |
+| `app_version` | `service`, `ref` | アプリの版の入れ替え（まだ起こせない） |
+| `permission_change` | `actor`, `service?`, `grant[]`, `revoke[]`（どちらかは 1 つ以上） | 権限の変更（まだ起こせない） |
+
+- 自動返信は、条件（`mail_exists` / `message_exists`）の伝達に数えない。件名の条件に「自動返信」と書いたときだけ数える。
