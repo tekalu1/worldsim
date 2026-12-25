@@ -1,53 +1,75 @@
 // 2 つの simulate の結果を比べる。結果の files だけを読むので、保存しておいた結果どうしでも比べられる。
-import { diffFrictions, matchClusters } from "../core/compare.ts";
-import { zeroUsage, type LlmProvider } from "../core/llm.ts";
-import type { RunAnalysis } from "../core/run-analysis.ts";
+// 数え方と判定は CLI の compare と同じ（core/compare.ts）。結果の files をメモリの置き場に戻して、そのまま渡す。
+import { compareStores, type IssueRow } from "../core/compare.ts";
+import { analyzeStore } from "../core/analyze.ts";
+import { trialStores } from "../core/judge.ts";
+import { aggregate } from "../core/run-analysis.ts";
+import { MemoryStore, writeJson } from "../core/store.ts";
 import type { Model } from "./models.ts";
+import { embedParts, providerFor } from "./simulate.ts";
 import type { Comparison, SimulationResult } from "./types.ts";
 
 export interface CompareOptions {
-  /** 原因の鍵で突き合わせられなかった課題を、AI に聞く。省くと聞かない。 */
+  /** 課題を見直す AI。省くと見直さず、課題はどれも「まだ分からない」になる（目標は比べる）。 */
   model?: Model;
   signal?: AbortSignal;
 }
 
 type Compared = Pick<SimulationResult, "goals" | "judge" | "files">;
 
-const clustersOf = (r: Compared) => {
-  const text = r.files.find((f) => f.path === "analysis.json")?.content;
-  if (!text || r.judge.status !== "done") return null;
-  return (JSON.parse(text) as RunAnalysis).clusters.filter((c) => c.cause !== "simulation_artifact");
+const STATUS = { fixed: "resolved", reduced: "reduced", unclear: "unclear", increased: "increased", new: "new", unchecked: "unclear" } as const;
+
+/** 結果の files を置き場に戻す。課題の調べがそろっていなければ、課題が無いものとして analysis.json を作り直す。 */
+function storeOf(label: string, r: Compared, judged: boolean): MemoryStore {
+  const store = new MemoryStore(label);
+  for (const f of r.files) store.write(f.path, f.content);
+  if (!judged) writeJson(store, "analysis.json", { aggregate: aggregate(label, trialStores(store).map((t) => analyzeStore(t)), null, null), clusters: [], specs: null });
+  return store;
+}
+
+const share = (f: IssueRow, side: "a" | "b") => {
+  const c = f.counts?.[side];
+  if (!c) return { rate: f[side]?.rate ?? null, count: null };
+  return { rate: c.reached ? Math.round((c.k / c.reached) * 1000) / 1000 : null, count: { happened: c.k, reached: c.reached } };
 };
 
 export async function compare(before: Compared, after: Compared, o: CompareOptions = {}): Promise<Comparison> {
-  const names = [...new Set([...before.goals, ...after.goals].map((g) => g.name))];
-  const goals = names.map((name) => {
-    const a = before.goals.find((g) => g.name === name)?.rate ?? null;
-    const b = after.goals.find((g) => g.name === name)?.rate ?? null;
-    return { name, before: a, after: b, change: a === null || b === null ? null : Math.round((b - a) * 1000) / 1000 };
-  });
-  const a = clustersOf(before);
-  const b = clustersOf(after);
-  if (!a || !b) return { goals, issuesCompared: false, issues: [], costUsd: 0 };
-
+  const issuesCompared = [before, after].every((r) => r.judge.status === "done" && r.files.some((f) => f.path === "analysis.json"));
+  const a = storeOf("before", before, issuesCompared);
+  const b = storeOf("after", after, issuesCompared);
   const { model } = o;
-  const llm: LlmProvider | null = model
-    ? {
-        name: model.name,
-        async complete(req) {
-          const r = await model.complete({ run: "compare", trial: 0, actor: "judge-compare", system: req.system, prompt: req.prompt, signal: o.signal });
-          return { text: r.text, usage: zeroUsage(), costUsd: r.costUsd ?? 0, wallMs: 0, error: r.error };
-        },
-      }
-    : null;
-  const m = await matchClusters(a, b, llm, model ? "llm" : "cause");
+  const signal = o.signal ?? new AbortController().signal;
+  const res = await compareStores(a, b, {
+    llm: () => (model ? providerFor(model, "compare", 0, signal) : null),
+    model: model?.name ?? "",
+    match: model ? "llm" : "cause",
+    parts: embedParts(),
+    out: () => new MemoryStore("compare"),
+  });
+  const rateOf = (r: Compared, name: string) => r.goals.find((g) => g.name === name)?.rate ?? null;
   return {
-    goals,
-    issuesCompared: true,
-    issues: diffFrictions(a, b, m.pairs, m.decisions, m.groups).map((f) => {
-      const c = (f.b ?? f.a)!;
-      return { status: f.status, title: c.title, cause: c.cause, severity: c.severity, beforeRate: f.a?.rate ?? null, afterRate: f.b?.rate ?? null };
+    goals: res.goals.map((g) => {
+      const x = rateOf(before, g.name);
+      const y = rateOf(after, g.name);
+      const change = x === null || y === null ? null : Math.round((y - x) * 1000) / 1000;
+      return { name: g.name, before: x, after: y, change, verdict: g.verdict, ...(g.more_runs !== undefined ? { moreRuns: g.more_runs } : {}) };
     }),
-    costUsd: m.cost,
+    issuesCompared,
+    issues: res.frictions.map((f) => {
+      const c = (f.b ?? f.a)!;
+      const [x, y] = [share(f, "a"), share(f, "b")];
+      return {
+        status: STATUS[f.status],
+        title: c.title,
+        cause: c.cause,
+        severity: c.severity,
+        beforeRate: x.rate,
+        afterRate: y.rate,
+        before: x.count,
+        after: y.count,
+        ...(f.more_runs !== undefined ? { moreRuns: f.more_runs } : {}),
+      };
+    }),
+    costUsd: res.match.cost_usd + (res.recheck?.cost_usd ?? 0),
   };
 }

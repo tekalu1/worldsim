@@ -163,17 +163,35 @@ export interface SimulationResult {
   files: { path: string; content: string }[];
 }
 
+/**
+ * 差があると言えるかは、回数のばらつきを踏まえて決める。1 回ずつでは、結果が違っても言えない（unclear）。
+ * moreRuns は、今の割合のまま起き続けるとして、言い切るまでに片方あたりあと何回流すか（null は 100 回ずつでも言えない見込み）。
+ * 割合に違いが無いときは無い。
+ */
 export interface Comparison {
-  goals: { name: string; before: number | null; after: number | null; change: number | null }[];
+  goals: {
+    name: string;
+    before: number | null;
+    after: number | null;
+    change: number | null;
+    verdict: "better" | "worse" | "unclear";
+    moreRuns?: number | null;
+  }[];
   /** 課題の調べがそろっていなければ false（issues は空）。 */
   issuesCompared: boolean;
   issues: {
-    status: "resolved" | "new" | "continuing";
+    /** resolved: 直った / reduced: 減った / unclear: まだ分からない・差があるとは言えない / increased: 増えた / new: 新しく起きた。 */
+    status: "resolved" | "reduced" | "unclear" | "increased" | "new";
     title: string;
     cause: string;
     severity: string;
+    /** 起きうる場面まで進んだ回のうち、起きた割合。 */
     beforeRate: number | null;
     afterRate: number | null;
+    /** 上の割合の元の数。compare に model を渡さず、見直していないときは null。 */
+    before: { happened: number; reached: number } | null;
+    after: { happened: number; reached: number } | null;
+    moreRuns?: number | null;
   }[];
   costUsd: number;
 }

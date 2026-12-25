@@ -48,7 +48,7 @@ WorldSim は、ほかのアプリの中の機能としても組み込めるよ�
 | 出すもの | 中身 |
 |---|---|
 | `simulate(o)` | メモリの上の世界を `trials` 回流し（同時には最大 4）、評価役で調べて `SimulationResult` を返す。`app`（試行ごとに呼ぶ）・`files`（初めからあるファイル）・`model`・`judge`・`limits`・`signal`・`onProgress` |
-| `compare(before, after, o?)` | 2 つの結果の `files` から、目標の割合の差と、困りごとの解消・新規・継続を出す。結果を JSON で保存しておけば、後からでも比べられる |
+| `compare(before, after, o?)` | 2 つの結果の `files` から、目標と困りごとが良くなったか・悪くなったか・まだ分からないかを出す。判定は CLI の `compare` と同じ（下の「比べ方」）。`model` を渡すと困りごとを全部の試行で見直し、省くと見直さない。結果を JSON で保存しておけば、後からでも比べられる |
 | `office(o)` | 1 つの部屋に何人かがいる世界を短く書く。メールは `<id>@example.test`。World は `worlds/*.yaml` と同じ形でも渡せる |
 | `claudeApi(o)` / `scripted(scripts)` / `Model` | 用意した AI の口（Claude API・台本）と、呼ぶ側が自分で作るときの形（`complete(request) → {text, costUsd?}`） |
 

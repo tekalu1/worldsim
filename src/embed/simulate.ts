@@ -23,7 +23,7 @@ export class ModelError extends Error {}
 
 const AppServiceSchema = z.object({ kind: z.literal("app"), description: z.string() });
 
-function embedParts() {
+export function embedParts() {
   return registerBasics(createParts()).service({ kind: "app", schema: AppServiceSchema, describe: (_id, s: z.infer<typeof AppServiceSchema>) => s.description });
 }
 
@@ -47,7 +47,7 @@ interface Tally {
 }
 
 /** 呼ぶ側の Model を、中核の AI の口の形にする。投げても error の返事にする。 */
-function providerFor(model: Model, run: string, trial: number, signal: AbortSignal, tally: Tally, accept: (text: string) => boolean = () => true): LlmProvider {
+export function providerFor(model: Model, run: string, trial: number, signal: AbortSignal, tally: Tally = newTally(), accept: (text: string) => boolean = () => true): LlmProvider {
   return {
     name: model.name,
     async complete(req) {

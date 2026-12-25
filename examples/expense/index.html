@@ -118,9 +118,12 @@ function render(data) {
   box.replaceChildren();
   const sides = SIDES.map(([key, label]) => ({ key, label, r: data[key].result }));
 
+  // 回数が少ないと、違いが出ても偶然かもしれない。言えないときは、あと何回要るかを添える
+  const undecided = (moreRuns) => (moreRuns === null ? "まだ分からない（100 回ずつでも言えない見込み）" : `まだ分からない（あと ${moreRuns} 回ずつ流すと言える見込み）`);
   const goals = data.comparison.goals.map((g) => {
-    const change = g.change > 0 ? el("span", { className: "good", textContent: "良くなった" })
-      : g.change < 0 ? el("span", { className: "bad", textContent: "悪くなった" }) : "変わらない";
+    const change = g.verdict === "better" ? el("span", { className: "good", textContent: "良くなった" })
+      : g.verdict === "worse" ? el("span", { className: "bad", textContent: "悪くなった" })
+      : g.moreRuns !== undefined ? undecided(g.moreRuns) : "違いは出ていない";
     return [g.name, pct(g.before), pct(g.after), change];
   });
   box.append(el("section", {}, el("h2", { textContent: "目標は達成できたか" }), table(["目標", "今の決まり", "新しい決まり", "違い"], goals)));
@@ -139,9 +142,12 @@ function render(data) {
   } else {
     const failed = sides.filter((s) => s.r.judge.status !== "done");
     for (const s of failed) issues.append(el("p", { className: "bad", textContent: `${s.label}の評価ができませんでした: ${s.r.judge.message ?? ""}` }));
-    const status = { resolved: ["解消する", "good"], new: ["新しく起きる", "bad"], continuing: ["変わらず起きる", ""] };
-    const rows = data.comparison.issues.map((i) => [el("span", { className: `tag ${status[i.status][1]}`, textContent: status[i.status][0] }), i.title]);
-    if (data.comparison.issuesCompared) issues.append(rows.length ? table(["変化", "困りごと"], rows) : el("p", { textContent: "どちらでも見つかりませんでした。" }));
+    const status = { resolved: ["解消する", "good"], reduced: ["減る", "good"], new: ["新しく起きる", "bad"], increased: ["増える", "bad"] };
+    const change = (i) => (status[i.status] ? el("span", { className: `tag ${status[i.status][1]}`, textContent: status[i.status][0] })
+      : i.moreRuns !== undefined ? undecided(i.moreRuns) : "違いがあるとは言えない");
+    const happened = (c) => (!c ? "-" : c.reached ? `${c.reached} 回中 ${c.happened} 回` : "その場面がなかった");
+    const rows = data.comparison.issues.map((i) => [change(i), i.title, happened(i.before), happened(i.after)]);
+    if (data.comparison.issuesCompared) issues.append(rows.length ? table(["変化", "困りごと", "今の決まりで起きた回", "新しい決まりで起きた回"], rows) : el("p", { textContent: "どちらでも見つかりませんでした。" }));
     for (const s of sides) {
       if (!s.r.issues.length) continue;
       issues.append(el("details", {}, el("summary", { textContent: `${s.label}の困りごとの中身（${s.r.issues.length} 件）` }),
@@ -159,7 +165,7 @@ function render(data) {
 
   if (usesAi) {
     const cost = sides.reduce((n, s) => n + s.r.costUsd, 0) + data.comparison.costUsd;
-    box.append(el("p", { className: "sub", textContent: `かかった費用: $${cost.toFixed(3)}。AI の社員は毎回同じようには動きません。1 回の結果は目安です。` }));
+    box.append(el("p", { className: "sub", textContent: `かかった費用: $${cost.toFixed(3)}。AI の社員は毎回同じようには動きません。回数が少ないと、結果が違っても「まだ分からない」と出します。` }));
   }
   box.hidden = false;
 }

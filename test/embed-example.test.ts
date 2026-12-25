@@ -86,14 +86,15 @@ test("見本: 台本で前後を比べた結果が返り、画面が最後まで
     const messages = (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
     const result = messages.at(-1);
     assert.equal(result.type, "result", JSON.stringify(result));
-    assert.deepEqual(result.comparison.goals.map((g: any) => g.change), [-1, 0, 0]);
+    // 1 回ずつなので、違いが出ても言い切らない
+    assert.deepEqual(result.comparison.goals.map((g: any) => [g.change, g.verdict]), [[-1, "unclear"], [0, "unclear"], [0, "unclear"]]);
     assert.ok(!("files" in result.current.result));
 
     const page = loadPage();
     for (const m of messages.slice(0, -1)) page.progress(m.side, m.progress);
     page.render(result);
     const shown = textOf(page.find("#result"));
-    for (const want of ["悪くなった", "経費を申請 amount=800", "領収書番号が必要です", "仕事を終える", "台本の見本では動きません"]) assert.ok(shown.includes(want), want);
+    for (const want of ["まだ分からない（あと", "経費を申請 amount=800", "領収書番号が必要です", "仕事を終える", "台本の見本では動きません"]) assert.ok(shown.includes(want), want);
 
     // 本物の AI のときの表示（困りごとと費用）
     page.useAi(true);

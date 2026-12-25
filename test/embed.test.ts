@@ -145,11 +145,35 @@ test("比較: 決まりを変えた前後で、目標と課題の違いが出る
     ["承認した", 0, 1, 1],
   ]);
   assert.ok(d.issuesCompared);
-  assert.deepEqual(d.issues.map((i) => [i.status, i.title, i.beforeRate, i.afterRate]), [["resolved", "上限で断られる", 1, null]]);
-  // 評価役を使わない結果どうしは、課題を比べない
+  // 見直す AI が無ければ、片方の一覧にしか無くても「直った」と言わない。1 回ずつでは、目標の違いも言えない
+  assert.deepEqual(d.issues.map((i) => [i.status, i.title, i.beforeRate, i.afterRate, i.before]), [["unclear", "上限で断られる", 1, null, null]]);
+  assert.ok(d.goals.every((g) => g.verdict === "unclear" && g.moreRuns! > 0), JSON.stringify(d.goals));
+  // 評価役を使わない結果どうしは、課題を比べない（目標は比べる）
   const none = await simulate({ ...base(5000), judge: false });
   assert.equal(none.judge.status, "skipped");
-  assert.equal((await compare(before, none)).issuesCompared, false);
+  const goalsOnly = await compare(before, none);
+  assert.deepEqual([goalsOnly.issuesCompared, goalsOnly.issues, goalsOnly.goals.map((g) => g.change)], [false, [], [1, 1]]);
+});
+
+/** 見直し役の台本: 記録に断られた手があれば、課題が起きたと答える。 */
+const rechecker = scripted({
+  recheck: [
+    (req) => {
+      const fact = /(f\d+)[^\n]*APP_REJECTED/.exec(req.prompt)?.[1];
+      return { results: [{ id: "p1", reached: true, occurred: Boolean(fact), facts: fact ? [fact] : [] }] };
+    },
+  ],
+});
+
+test("比較: 見直す AI を渡すと、回数が足りなければ「まだ分からない」、足りれば直ったと言う", async () => {
+  const one = await compare(await simulate(base(1000)), await simulate(base(5000)), { model: rechecker });
+  assert.deepEqual(one.issues.map((i) => [i.status, i.before, i.after]), [["unclear", { happened: 1, reached: 1 }, { happened: 0, reached: 1 }]]);
+  assert.ok(one.issues[0].moreRuns! > 0);
+
+  const six = async (limit: number) => simulate({ ...base(limit), trials: 6 });
+  const many = await compare(await six(1000), await six(5000), { model: rechecker });
+  assert.deepEqual(many.issues.map((i) => [i.status, i.beforeRate, i.afterRate, i.moreRuns]), [["resolved", 1, 0, undefined]]);
+  assert.deepEqual(many.goals.map((g) => g.verdict), ["better", "better"]);
 });
 
 test("足した手: 引数の誤りはやり直し、投げた誤りはその手の失敗になる", async () => {
