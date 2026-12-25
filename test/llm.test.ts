@@ -92,7 +92,7 @@ test("Actor の system / prompt: 答え合わせの摩擦を教えず、テス�
     assert.ok(sys.includes('"type"'), "返事の形（JSON）の説明がある");
     for (const re of [/Ctrl\s*\+\s*Enter/i, /ログイン/, /ダイアログ/, /未送信/, /テスト/, /シミュレーション/, /実験/]) assert.ok(!re.test(sys), `system に ${re} が入っている`);
   }
-  const { prompt, observation } = buildPrompt({ now: 9 * 3600_000, history: [{ t: 9 * 3600_000, line: "inbox" }], newMailCount: 2, heard: [], lastResult: "ok", browser: null });
+  const { prompt, observation } = buildPrompt({ date: "2026-10-19", now: 9 * 3600_000, history: [{ t: 9 * 3600_000, line: "inbox" }], newMailCount: 2, heard: [], lastResult: "ok", browser: null });
   assert.match(prompt, /09:00/);
   assert.match(observation, /メール/);
 });

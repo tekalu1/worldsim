@@ -9,7 +9,7 @@ import { Engine, type EngineEvent } from "./engine.ts";
 import { SHARED_DIR, type Environment, type OutgoingMail, type ResumeState, type RunHandle, type WorkstationResponse } from "./environment.ts";
 import type { LlmProvider } from "./llm.ts";
 import { RunLog, type ActorStepRecord, type FactBase } from "./records.ts";
-import { parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
+import { DEFAULT_DATE, parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
 import { writeJson, type RecordStore } from "./store.ts";
 
 export interface RunWorldOptions {
@@ -52,7 +52,14 @@ export function unsupportedEvents(scenario: Scenario, env: Pick<Environment, "ev
 }
 
 export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
-  const { world, scenario, env, store, llm, resume, runId } = o;
+  const { world, env, store, llm, resume, runId } = o;
+  // 分岐では分岐元の日付で続ける（途中で日付が変わる世界は作らない）
+  if (resume?.date && o.scenario.date && o.scenario.date !== resume.date) {
+    throw new Error(`分岐の Scenario の日付 ${o.scenario.date} が、分岐元の日付 ${resume.date} と違います（date は省くか、同じにしてください）`);
+  }
+  const date = resume?.date ?? o.scenario.date ?? DEFAULT_DATE;
+  // 記録と控えに残る Scenario は、日付を省いたものでも使った日付を持つ
+  const scenario: Scenario = { ...o.scenario, date };
   const unsupported = unsupportedEvents(scenario, env);
   if (unsupported.length) throw new Error(`この実行環境はまだ起こせない出来事があります: ${unsupported.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
 
@@ -185,6 +192,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
   const ctx: RunContext = {
     log,
     llm,
+    date,
     limits,
     counters,
     limitHit: null,
@@ -310,7 +318,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
   };
 
   try {
-    log.fact(startMs, "run_started", { run_id: runId, trial: o.trial ?? null, world: world.name, scenario: scenario.name, llm: llm.name, limits, ...env.facts?.() });
+    log.fact(startMs, "run_started", { run_id: runId, trial: o.trial ?? null, world: world.name, scenario: scenario.name, date, llm: llm.name, limits, ...env.facts?.() });
     await env.start(run);
     for (const f of resume ? resume.baselineFiles.map((path) => ({ path })) : await env.files(SHARED_DIR)) baseline.add(f.path);
     urls = env.serviceUrls();
@@ -373,6 +381,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       world: world.name,
       scenario: scenario.name,
       stop_reason: stopReason,
+      date,
       virtual_start_ms: startMs,
       virtual_end_ms: engineEnd,
       wall_start_iso: new Date(wallStart).toISOString(),

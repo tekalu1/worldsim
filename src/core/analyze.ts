@@ -1,6 +1,6 @@
 // Run の記録（facts / actors）から metrics.json と digest.md を作る。純粋関数（ファイルは読まない）。
 // 試行ごとの規則の集計。判定（Judge）と Run 単位のまとめは judge.ts・run-analysis.ts。
-import { formatClock } from "./schema.ts";
+import { formatClock, formatDate } from "./schema.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import { readJson, readJsonl, writeJson, type RecordStore } from "./store.ts";
 
@@ -23,6 +23,8 @@ export interface RunMeta {
   world: string;
   scenario: string;
   stop_reason: string;
+  /** 世界の日付（仮想時計が始まる日。YYYY-MM-DD）。日付を持つ前の記録には無い。 */
+  date?: string;
   virtual_start_ms: number;
   virtual_end_ms: number;
   wall_start_iso: string;
@@ -168,7 +170,7 @@ export interface Metrics {
   app_commit: string | null;
   /** 目標ごとに、達したか・達した仮想の分（開始から）。終わりまで進んだか（outcome.completed）とは別。 */
   goals: { name: string; reached: boolean; at_min: number | null }[];
-  virtual: { start: string; end: string; elapsed_min: number };
+  virtual: { date?: string; start: string; end: string; elapsed_min: number };
   wall: { total_ms: number; llm_ms: number; llm_share: number; non_llm_ms: number };
   llm: {
     provider: string;
@@ -302,7 +304,7 @@ export function computeMetrics(facts: FactBase[], steps: ActorStepRecord[], meta
       const hit = facts.find((f) => f.type === "goal_reached" && f.goal === name);
       return { name, reached: Boolean(hit), at_min: hit ? Math.round(((hit.t - meta.virtual_start_ms) / 60_000) * 10) / 10 : null };
     }),
-    virtual: { start: formatClock(meta.virtual_start_ms), end: formatClock(meta.virtual_end_ms), elapsed_min: round((meta.virtual_end_ms - meta.virtual_start_ms) / 60000, 1) },
+    virtual: { ...(meta.date ? { date: meta.date } : {}), start: formatClock(meta.virtual_start_ms), end: formatClock(meta.virtual_end_ms), elapsed_min: round((meta.virtual_end_ms - meta.virtual_start_ms) / 60000, 1) },
     wall: { total_ms: meta.wall_ms, llm_ms: meta.llm_wall_ms, llm_share: round(llmShare), non_llm_ms: meta.wall_ms - meta.llm_wall_ms },
     llm: {
       provider: meta.llm_provider,
@@ -412,7 +414,7 @@ export function renderDigest(facts: FactBase[], steps: ActorStepRecord[], metric
   const L: string[] = [];
   L.push(`# Friction Digest — ${metrics.run_id}`);
   L.push("");
-  L.push(`- World: ${metrics.world} / Scenario: ${metrics.scenario} / 終了理由: **${metrics.stop_reason}**（仮想 ${metrics.virtual.start} → ${metrics.virtual.end}、${metrics.virtual.elapsed_min} 分）`);
+  L.push(`- World: ${metrics.world} / Scenario: ${metrics.scenario} / 終了理由: **${metrics.stop_reason}**（仮想 ${metrics.virtual.date ? `${metrics.virtual.date.slice(0, 4)} 年 ${formatDate(metrics.virtual.date)} ` : ""}${metrics.virtual.start} → ${metrics.virtual.end}、${metrics.virtual.elapsed_min} 分）`);
   L.push(`- 対象アプリの版: ${metrics.app_commit?.slice(0, 12) ?? "?"} / 手数: ${metrics.steps.total} / LLM 呼び出し: ${metrics.llm.calls} / コスト: $${metrics.llm.cost_usd}`);
   L.push(`- ブラウザー操作の成功率: ${metrics.browser_ops.success_rate === null ? "-" : `${Math.round(metrics.browser_ops.success_rate * 100)}%`}（${metrics.browser_ops.ok}/${metrics.browser_ops.total}）/ agent_blocked: ${metrics.actor_blocked.count}（${Object.entries(metrics.actor_blocked.by_reason).map(([k, v]) => `${k} ${v}`).join(", ") || "なし"}）`);
   if (metrics.goals.length) L.push(`- 目標: ${metrics.goals.map((g) => `${g.name} ${g.reached ? `○（${g.at_min} 分）` : "×"}`).join(" / ")}`);

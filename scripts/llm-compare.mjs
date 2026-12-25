@@ -17,6 +17,7 @@ import { createProvider } from "../dist/src/llm/index.js";
 import { loadWorld } from "../dist/src/load.js";
 import { upsertReadMemory } from "../dist/src/core/memory.js";
 import { buildPrompt, buildSystem } from "../dist/src/core/prompt.js";
+import { DEFAULT_DATE } from "../dist/src/core/schema.js";
 import { table } from "./llm-breakdown.mjs";
 
 const { values: v } = parseArgs({
@@ -47,6 +48,7 @@ const readJsonl = (f) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean).
 function fromRecord(dir) {
   const { world } = JSON.parse(fs.readFileSync(path.join(dir, "resolved_world.json"), "utf8"));
   const mails = JSON.parse(fs.readFileSync(path.join(dir, "mails.json"), "utf8"));
+  const date = JSON.parse(fs.readFileSync(path.join(dir, "run_meta.json"), "utf8")).date ?? DEFAULT_DATE;
   const state = new Map();
   const out = [];
   for (const s of readJsonl(path.join(dir, "actors.jsonl"))) {
@@ -55,7 +57,7 @@ function fromRecord(dir) {
     state.set(s.actor, st);
     if (s.llm) {
       const browser = st.browser && { ...st.browser, snapshot: st.wasBrowser ? st.browser.snapshot : null };
-      const { prompt } = buildPrompt({ now: s.t, history: st.history.slice(-12), newMailCount: 0, heard: [], lastResult: st.lastResult, browser, notes: st.notes, readMemory: st.readMemory });
+      const { prompt } = buildPrompt({ date, now: s.t, history: st.history.slice(-12), newMailCount: 0, heard: [], lastResult: st.lastResult, browser, notes: st.notes, readMemory: st.readMemory });
       out.push({ actorId: s.actor, system: st.system, prompt });
     }
     if (!s.action) continue;
@@ -81,7 +83,7 @@ function fromPersona() {
   return Array.from({ length: calls }, (_, i) => ({
     actorId: actor.id,
     system,
-    prompt: buildPrompt({ now: (9 * 60 + i) * 60_000, history: [], newMailCount: 1, newMail: [{ from: "mori@example.test", subject: "備品申請のお願い" }], heard: [], lastResult: null, browser: null }).prompt,
+    prompt: buildPrompt({ date: DEFAULT_DATE, now: (9 * 60 + i) * 60_000, history: [], newMailCount: 1, newMail: [{ from: "mori@example.test", subject: "備品申請のお願い" }], heard: [], lastResult: null, browser: null }).prompt,
   }));
 }
 

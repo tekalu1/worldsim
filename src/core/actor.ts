@@ -20,6 +20,8 @@ export interface HeardRecord {
 export interface RunContext {
   log: RunLog;
   llm: LlmProvider;
+  /** 世界の日付（仮想時計が始まる日。YYYY-MM-DD）。人に見える時刻に付ける。 */
+  date: string;
   limits: Limits;
   counters: { llmCalls: number; costUsd: number; step: number; llmWallMs: number };
   /** 立てると、エンジンが次の反復で `limit:<理由>` で止める。 */
@@ -270,6 +272,7 @@ export class ActorRuntime implements EngineActor {
       ? { url: this.lastBrowser.url, title: this.lastBrowser.title, snapshot: this.lastWasBrowser ? this.lastBrowser.snapshot : null }
       : null;
     const obsInput = {
+      date: ctx.date,
       now,
       emptySeats: ctx.emptySeats?.(this.id) ?? [],
       history: this.history.slice(-12),
