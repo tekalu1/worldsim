@@ -536,21 +536,31 @@ export function foldOptions(lines) {
   return out;
 }
 
+const SNAPSHOT_CHARS = 9000;
+const SNAPSHOT_LINES = 450;
+/** 末尾に残す分（送信などのボタンは、長い画面の下にあることが多い）。 */
+const TAIL_CHARS = 2000;
+/** 名前も文字も無い入れ物の行と、中身の無い知らせの置き場。長い画面では先に省く（押せる見た目の行は残す）。 */
+const BARE_LINE = /^\s*- (?:generic|log)(?: \[(?!cursor)[^\]]*\])*:?\s*$/;
+
+/** 先頭から数えて、文字数と行数に収まる行の数。 */
+function fitting(lines, chars, count) {
+  let used = 0;
+  let n = 0;
+  while (n < lines.length && n < count && used + lines[n].length <= chars) used += lines[n++].length + 1;
+  return n;
+}
+
 /** Actor に渡す長さに切る。 */
 export function trimSnapshot(raw) {
-  const lines = foldOptions(String(raw).split("\n").filter((l) => !/^\s*- \/url:/.test(l)));
-  const out = [];
-  let chars = 0;
-  for (const l0 of lines) {
-    const l = l0.replace(/ \[cursor=pointer\]/g, "");
-    if (chars + l.length > 9000 || out.length >= 450) {
-      out.push("  …(以降は省略)");
-      break;
-    }
-    out.push(l);
-    chars += l.length + 1;
-  }
-  return out.join("\n");
+  let lines = foldOptions(String(raw).split("\n").filter((l) => !/^\s*- \/url:/.test(l)));
+  const plain = (l) => l.replace(/ \[cursor=pointer\]/g, "");
+  if (fitting(lines.map(plain), SNAPSHOT_CHARS, SNAPSHOT_LINES) === lines.length) return lines.map(plain).join("\n");
+  lines = lines.filter((l) => !BARE_LINE.test(l)).map(plain);
+  if (fitting(lines, SNAPSHOT_CHARS, SNAPSHOT_LINES) === lines.length) return lines.join("\n");
+  const tail = fitting([...lines].reverse(), TAIL_CHARS, 80);
+  const head = fitting(lines, SNAPSHOT_CHARS - TAIL_CHARS, SNAPSHOT_LINES - tail);
+  return [...lines.slice(0, head), "  …(中ほどは省略)", ...lines.slice(Math.max(head, lines.length - tail))].join("\n");
 }
 
 // ---------- ブラウザーに触る部分 ----------
