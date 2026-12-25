@@ -144,6 +144,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
       ? {
           resume: {
             startMs: cp.manifest.virtual_t_ms,
+            date: (JSON.parse(cp.scenarioJson) as Scenario).date,
             baselineFiles: state.baseline_files,
             firedEvents: cp.manifest.fired_events,
             timedEvents: branchPlan.timed,

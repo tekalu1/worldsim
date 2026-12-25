@@ -74,6 +74,8 @@ export interface RunSnapshot {
 /** 途中から始めるときの状態（控えを戻した環境と組で使う）。 */
 export interface ResumeState {
   startMs: number;
+  /** 分岐元の世界の日付。分岐の先でも同じ日付で続ける（分岐元に日付の記録が無ければ省く）。 */
+  date?: string;
   baselineFiles: string[];
   firedEvents: string[];
   /** これから時刻で起こす出来事と、条件を待つ出来事。 */

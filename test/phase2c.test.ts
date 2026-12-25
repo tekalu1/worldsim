@@ -55,12 +55,12 @@ test("作業記憶の表示: 読んだ中身だけを載せる。途中までの
     ...ent("file", "/mnt/shared/guide.md", "ガイド本文", 4),
     truncated: true,
   });
-  const text = renderReadMemory(m);
+  const text = renderReadMemory(m, "2026-10-19");
   assert.match(text, /^## 読んだもの/);
-  assert.match(text, /### メール \[abc\] 差出人: suzuki@example.test \/ 件名: 依頼（09:12 に読んだ）\n案内文をお願いします/);
+  assert.match(text, /### メール \[abc\] 差出人: suzuki@example.test \/ 件名: 依頼（10 月 19 日（月）09:12 に読んだ）\n案内文をお願いします/);
   assert.match(text, /### ファイル \/mnt\/shared\/guide\.md（.* に読んだ・途中まで）\nガイド本文/);
 
-  const base = { now: 0, history: [], newMailCount: 0, heard: [], lastResult: null, browser: null, screenChanged: false };
+  const base = { date: "2026-10-19", now: 0, history: [], newMailCount: 0, heard: [], lastResult: null, browser: null, screenChanged: false };
   assert.ok(!buildPrompt({ ...base, readMemory: [] }).prompt.includes("読んだもの（"));
   assert.ok(buildPrompt({ ...base, readMemory: m }).prompt.includes("案内文をお願いします"));
 });
@@ -241,6 +241,7 @@ function rig(actorId: string, scripts: ConstructorParameters<typeof ScriptedProv
   const ctx: RunContext = {
     log,
     llm,
+    date: "2026-10-19",
     limits: { max_llm_calls: 150, max_wall_minutes: 45, max_steps_per_actor: 80, max_cost_usd: 3 },
     counters: { llmCalls: 0, costUsd: 0, step: 0, llmWallMs: 0 },
     limitHit: null,

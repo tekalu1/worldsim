@@ -8,6 +8,7 @@ import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
 import { causeKeysOfFindings, extractCauseKey, type CauseHints, type CauseKey } from "./cause-key.ts";
 import { RECORD_VERSION } from "./analyze.ts";
+import { formatLongDate } from "./schema.ts";
 import type { WorldParts } from "./parts.ts";
 import { readJson, readJsonl, subStore, writeJson, type RecordStore } from "./store.ts";
 
@@ -175,8 +176,10 @@ export function buildRows(facts: FactBase[], steps: ActorStepRecord[]): Timeline
   const rows: TimelineRow[] = [];
   for (const f of facts) {
     if (SKIP_FACTS.has(f.type)) continue;
-    const { id, t, w: _w, type, tc, ...rest } = f as FactBase & { tc?: string };
+    // w と browser_ts は本物の時計の時刻。世界の日付と違うので、評価役には渡さない
+    const { id, t, w: _w, browser_ts: _b, type, tc, ...rest } = f as FactBase & { tc?: string };
     void _w;
+    void _b;
     rows.push({
       t,
       order: 0,
@@ -754,7 +757,7 @@ ${target}
 ## 職場の人
 ${people}
 
-## 終わり方
+${meta.date ? `## 世界の日付\n${formatLongDate(meta.date)}。記録の時刻は、この日の時刻です。\n\n` : ""}## 終わり方
 ${meta.stop_reason ?? "?"}（${(facts.find((f) => f.type === "run_finished") as any)?.tc ?? ""}）
 
 ## 記録（時刻順）${mode === "window" ? `\n${WINDOW_NOTE}\n` : ""}

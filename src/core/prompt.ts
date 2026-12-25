@@ -1,7 +1,7 @@
 // Actor に渡す文章。ここに「起きてほしい摩擦・逃げ道」を書かない。これがテストやシミュレーションだとも言わない。
 // Actor はただ自分の仕事をしている人。操作の一覧は、画面を操作する道具の説明としてだけ書く。
 import type { ReadMemoryEntry } from "./memory.ts";
-import { formatClock, workstationApps, type Actor, type World } from "./schema.ts";
+import { formatDateClock, formatLongDate, formatClock, workstationApps, type Actor, type World } from "./schema.ts";
 
 const level = { low: "あまり慣れていない", mid: "ふつうに使える", high: "よく使いこなしている" } as const;
 
@@ -63,6 +63,8 @@ export interface HistoryEntry {
 }
 
 export interface ObservationInput {
+  /** 世界の日付（仮想時計が始まる日。YYYY-MM-DD）。 */
+  date: string;
   now: number;
   /** 同じ部屋で、席にいない人の名前。 */
   emptySeats?: string[];
@@ -82,20 +84,20 @@ export interface ObservationInput {
 }
 
 /** 「読んだもの」の節。中身は Actor に返った文字列そのまま（足したり直したりしない）。 */
-export function renderReadMemory(entries: ReadMemoryEntry[]): string {
+export function renderReadMemory(entries: ReadMemoryEntry[], date: string): string {
   const blocks = entries.map((e) => {
     const head = e.kind === "mail" ? `### メール [${e.key}] ${e.label}` : `### ファイル ${e.label}`;
-    return `${head}（${formatClock(e.t).slice(0, 5)} に読んだ${e.truncated ? "・途中まで" : ""}）\n${e.content}`;
+    return `${head}（${formatDateClock(date, e.t)} に読んだ${e.truncated ? "・途中まで" : ""}）\n${e.content}`;
   });
   return `## 読んだもの（読んだときの中身。ここで見返せる）\n${blocks.join("\n\n")}`;
 }
 
 export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: string; observation: string } {
   const obs: string[] = [];
-  obs.push(`## いまの時刻\n${formatClock(o.now).slice(0, 5)}`);
+  obs.push(`## いまの時刻\n${formatLongDate(o.date, o.now)}${formatClock(o.now).slice(0, 5)}`);
   if (o.emptySeats?.length) obs.push(`## 部屋の様子\n${o.emptySeats.map((n) => `- ${n}の席には誰もいません。`).join("\n")}`);
   if (o.notes?.length) obs.push(`## 自分のメモ（自分で書いたもの）\n${o.notes.map((n) => `- ${n}`).join("\n")}`);
-  if (o.readMemory?.length) obs.push(renderReadMemory(o.readMemory));
+  if (o.readMemory?.length) obs.push(renderReadMemory(o.readMemory, o.date));
   const news: string[] = [];
   if (o.newMailCount > 0) {
     news.push(`新しいメールが ${o.newMailCount} 通届いています。`);
@@ -114,7 +116,7 @@ export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: 
   }
   const observation = obs.join("\n\n");
   const hist = o.history.length
-    ? `## これまでの操作（古い順）\n${o.history.map((h) => `[${formatClock(h.t).slice(0, 5)}] ${h.line}`).join("\n")}\n\n`
+    ? `## これまでの操作（古い順）\n${o.history.map((h) => `[${formatDateClock(o.date, h.t)}] ${h.line}`).join("\n")}\n\n`
     : "";
   const tail = retryNote ? `\n\n（前の返事は使えませんでした: ${retryNote}。JSON オブジェクト 1 つだけで答えてください）` : "";
   return { prompt: `${hist}${observation}\n\n次の 1 手を JSON で答えてください。${tail}`, observation };

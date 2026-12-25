@@ -82,6 +82,7 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 
 `engine.ts` は (時刻, 種別[イベント < Actor], 連番) の順に取り出す。仮想時計は「各 Actor の `next_available_at` と Scenario event の `at` の早い方」へ飛ぶ。
 1 手の仮想所要時間は `actions.ts` の `durationMs`（click 3 秒、read_mail 20 秒、wait は指定分…）。**LLM の待ち時間は仮想時間に入れない**（実時間でだけ計る）。
+世界の日付は Scenario の `date`（省くと `DEFAULT_DATE` = 2026-10-19・月曜）。仮想時計の ms は開始日の 0:00 起点で、人に見える時刻（いまの時刻・操作の履歴・読んだ時刻）には日付と曜日を付ける。`run_meta.json` と評価役の入力にも同じ日付が入り、分岐は分岐元の日付で続ける（違う `date` の Scenario は始める前に誤り）。対象のアプリやデスクトップのアプリが出す日付は、コンテナの時計（本物の時刻）で、世界の日付にそろわない。
 メールが届く・同室の Actor が `say` するなど、他の Actor に影響する出来事は `wake()` で待機中（idle / `wait`）の Actor を起こす。手の途中の Actor は邪魔しない。
 同じ時刻の出来事では、欠勤と復帰を先に起こす（その時刻に届く依頼は、いない人には待たされ、戻った人はそのまま受け取る）。条件（`when`）の出来事は、Actor の手の後と出来事の後に調べるので、誰も動けない間でも起きる。復帰の予定（`at` の出来事）があれば時計はそこへ飛び、無ければ欠勤した人を待たずに静止で終わる。
 停止は `stop.at` の到達、StopCondition（`message_exists` / `mail_exists` / `new_files`。`message_exists` はメールでもその場の発言でも「X から Y へ〜を伝えた」を数える。判定は facts と世界の中身だけで、`actors.jsonl` は見ない）、全員が finish して静止、Run ごとの上限（`limits`）のどれか。上限を超えたら `limit_exceeded` を記録して止める。

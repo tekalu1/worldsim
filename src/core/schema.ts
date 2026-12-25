@@ -65,6 +65,15 @@ export const WorldSchema = z.object({
 // ---------- Scenario ----------
 const clock = z.string().regex(/^\d{1,2}:\d{2}$/, "時刻は HH:MM");
 
+const isCalendarDate = (s: string) => {
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().startsWith(s);
+};
+const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日付は YYYY-MM-DD").refine(isCalendarDate, "暦にない日付です");
+
+/** Scenario が date を省いたときの日付。月曜で、その週と翌週の月曜はどちらも日本の祝日でない（「来週月曜」で祝日の話が混ざらない）。 */
+export const DEFAULT_DATE = "2026-10-19";
+
 /**
  * メールの条件。from / to は完全一致（大文字小文字は無視）、subject は部分一致。
  * body_contains: 本文に全部の語が入っている。
@@ -147,6 +156,8 @@ export const LimitsSchema = z
 export const ScenarioSchema = z.object({
   name: z.string(),
   description: z.string().optional(),
+  /** 仮想時計が始まる日（YYYY-MM-DD）。省くと DEFAULT_DATE。分岐では分岐元の日付を使う。 */
+  date: calendarDate.optional(),
   /** 仮想時計の開始時刻。 */
   start: clock,
   events: z.array(EventSchema).default([]),
@@ -182,4 +193,23 @@ export function formatClock(ms: number): string {
   const s = total % 60;
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(h)}:${p(m)}:${p(s)}`;
+}
+
+/** 仮想時計の ms（開始日の 0:00 起点）が指す日。端末のタイムゾーンに依らないよう、UTC の暦で数える。 */
+const dayOf = (date: string, ms: number) => new Date(Date.parse(`${date}T00:00:00Z`) + Math.floor(ms / 86_400_000) * 86_400_000);
+
+/** 「10 月 19 日（月）」 */
+export function formatDate(date: string, ms = 0): string {
+  const d = dayOf(date, ms);
+  return `${d.getUTCMonth() + 1} 月 ${d.getUTCDate()} 日（${"日月火水木金土"[d.getUTCDay()]}）`;
+}
+
+/** 「2026 年 10 月 19 日（月）」 */
+export function formatLongDate(date: string, ms = 0): string {
+  return `${dayOf(date, ms).getUTCFullYear()} 年 ${formatDate(date, ms)}`;
+}
+
+/** 人に見える時刻。「10 月 19 日（月）09:12」 */
+export function formatDateClock(date: string, ms: number): string {
+  return `${formatDate(date, ms)}${formatClock(ms).slice(0, 5)}`;
 }

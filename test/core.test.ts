@@ -8,6 +8,7 @@ import { MemoryEnvironment } from "../src/core/memory-env.ts";
 import { createParts } from "../src/core/parts.ts";
 import { runWorld, unsupportedEvents } from "../src/core/run.ts";
 import { MemoryStore, readJson, readJsonl } from "../src/core/store.ts";
+import { formatDateClock } from "../src/core/schema.ts";
 import { parseScenario, parseWorld } from "../src/core/validate.ts";
 import { analyzeRunStore } from "../src/core/run-analysis.ts";
 import { ScriptedProvider } from "../src/llm/scripted.ts";
@@ -155,4 +156,69 @@ test("開けなかった画面（HTTP 400 以上・接続の失敗）への移�
   await runWorld({ world: w, scenario, env, store, llm, runId: "t-goto" });
   const gotos = readJsonl<any>(store, "facts.jsonl").filter((f) => f.type === "action_result" && f.action === "goto");
   assert.deepEqual(gotos.map((f) => [f.ok, f.error_code]), [[false, "HTTP_ERROR"], [false, "NAV_FAILED"], [true, undefined]]);
+});
+
+/** 台本の AI に、渡された指示文を控えさせる。 */
+function recording(inner: LlmProvider, prompts: string[]): LlmProvider {
+  return { name: inner.name, complete: (req) => (prompts.push(req.prompt), inner.complete(req)) };
+}
+
+async function runDated(extra: object, resume?: Parameters<typeof runWorld>[0]["resume"]) {
+  const w = world();
+  const store = new MemoryStore();
+  const prompts: string[] = [];
+  const scenario = parseScenario({ ...rawScenario(), ...extra }, w, parts);
+  await runWorld({ world: w, scenario, env: new MemoryEnvironment(w), store, llm: recording(script(), prompts), runId: "d", resume });
+  return { store, prompts };
+}
+
+test("人に見える時刻には世界の日付と曜日が付き、記録にも同じ日付が残る（省くと月曜の既定）", async () => {
+  const { store, prompts } = await runDated({});
+  assert.match(prompts[0], /## いまの時刻\n2026 年 10 月 19 日（月）09:00/);
+  assert.match(prompts.at(-1)!, /## これまでの操作（古い順）\n\[10 月 19 日（月）09:\d\d\] /);
+  assert.equal(readRunMeta(store).date, "2026-10-19");
+  assert.equal(readJson<any>(store, "scenario.json").date, "2026-10-19");
+  assert.equal(readJson<any>(store, "metrics.json").virtual.date, "2026-10-19");
+  assert.equal(readJsonl<any>(store, "facts.jsonl")[0].date, "2026-10-19");
+  assert.match(store.readText("digest.md")!, /仮想 2026 年 10 月 19 日（月） 09:00:00 → /);
+
+  // 評価役には世界の日付を伝え、本物の時計の時刻（browser_ts）は渡さない
+  const facts = readJsonl<any>(store, "facts.jsonl");
+  store.append("facts.jsonl", JSON.stringify({ ...facts.at(-1), id: "f9999", type: "http_error", browser_ts: "2001-02-03T04:05:06Z" }) + "\n");
+  const seen: string[] = [];
+  const judge = recording(new ScriptedProvider({ judge: [{ findings: [] }] }), seen);
+  await analyzeRunStore(store, { parts, judge: () => ({ llm: judge, model: "scripted" }) });
+  assert.match(seen[0], /## 世界の日付\n2026 年 10 月 19 日（月）/);
+  assert.match(seen[0], /f9999 http_error/);
+  assert.doesNotMatch(seen[0], /2001-02-03/);
+});
+
+test("date を書くとその日になる（暦にない日付は誤り）", async () => {
+  const { prompts, store } = await runDated({ date: "2026-12-31" });
+  assert.match(prompts[0], /2026 年 12 月 31 日（木）09:00/);
+  assert.equal(readRunMeta(store).date, "2026-12-31");
+  for (const date of ["2026-02-30", "2026/10/05", "10 月 5 日"]) {
+    assert.throws(() => parseScenario({ ...rawScenario(), date }, world(), parts), /date/);
+  }
+  assert.equal(formatDateClock("2026-12-31", 24 * 3600_000 + 9 * 3600_000), "1 月 1 日（金）09:00");
+});
+
+test("分岐は分岐元の日付で続ける（違う日付の Scenario は始める前に誤り）", async () => {
+  const resume = {
+    startMs: 9 * 3600_000,
+    date: "2026-10-05",
+    baselineFiles: [],
+    firedEvents: [],
+    timedEvents: [],
+    pendingEvents: [],
+    actors: {},
+    engineActors: {},
+    actorOrder: [],
+    heard: {},
+  };
+  const { prompts, store } = await runDated({}, resume);
+  assert.match(prompts[0], /2026 年 10 月 5 日（月）09:00/);
+  assert.equal(readRunMeta(store).date, "2026-10-05");
+  assert.equal(readJson<any>(store, "scenario.json").date, "2026-10-05");
+  await assert.rejects(runDated({ date: "2026-10-06" }, resume), /分岐元の日付 2026-10-05/);
 });
