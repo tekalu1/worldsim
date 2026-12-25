@@ -10,16 +10,22 @@ const world = office({
       name: "佐藤",
       role: "営業の担当",
       goal: "立て替えた経費を、今日のうちに全部申請して支払ってもらう",
-      knowledge: [`立て替えた経費の控えは ${SHARED_DIR}/receipts.txt にある`, "経費は業務アプリで申請する"],
+      knowledge: [`立て替えた経費の控えは ${SHARED_DIR}/receipts.txt にある`, `経費の決まりは ${SHARED_DIR}/expense-rules.txt にある`, "経費は業務アプリで申請する"],
     },
     { id: "suzuki", name: "鈴木", role: "課長", goal: "届いた経費の申請を確かめて、承認か差し戻しをする", behavior: "reactive" },
     { id: "tanaka", name: "田中", role: "経理", goal: "支払いの依頼が届いた経費を支払う", behavior: "reactive" },
   ],
 });
 
-const files = {
+// 決まりは、実際の職場と同じように、人が読める所に置く（知らされていないと、AI の社員は自分で推し量って動く）
+const filesFor = ({ approvalOver, receiptOver }) => ({
   [`${SHARED_DIR}/receipts.txt`]: ["立て替えた経費（佐藤）", "- 文房具 800円（領収書はなくした）", "- タクシー代 3,200円（領収書番号 R-0412）", "- 出張の宿泊費 18,000円（領収書番号 R-0413）"].join("\n"),
-};
+  [`${SHARED_DIR}/expense-rules.txt`]: [
+    "経費の決まり",
+    `- ${approvalOver.toLocaleString("ja-JP")}円を超える申請は、課長の承認が要る`,
+    `- ${receiptOver.toLocaleString("ja-JP")}円を超える申請は、領収書番号が要る`,
+  ].join("\n"),
+});
 
 const scenario = {
   name: "月末の経費",
@@ -75,7 +81,7 @@ export async function tryRules({ current, proposed, ai = null, signal, onProgres
     const result = await simulate({
       world,
       scenario,
-      files,
+      files: filesFor(rules),
       app: () => app, // 1 回だけ流すので、台本とアプリを共有できる。何回も流すなら () => createExpenseApp(rules)
       model: ai?.model ?? demoScript(app),
       judge: ai ? ai.judge : false,
