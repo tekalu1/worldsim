@@ -5,6 +5,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 
 const DIR = path.resolve(import.meta.dirname, "../../examples/expense");
@@ -39,6 +40,19 @@ const freePort = () =>
       s.close(() => resolve(port));
     });
   });
+
+test("見本の経費アプリ: 一覧にも知らせにも、領収書番号（無ければ「なし」）が出る", async () => {
+  const { createExpenseApp } = await import(pathToFileURL(path.join(DIR, "app.mjs")).href);
+  const app = createExpenseApp({ approvalOver: 0, receiptOver: 10000 });
+  const act = (name: string) => app.actions.find((a: { name: string }) => a.name === name);
+  const mails: string[] = [];
+  const ctx = { actor: { id: "sato", name: "佐藤" }, time: "09:00", notify: async (_to: string, _subject: string, body: string) => void mails.push(body) };
+  await act("submit_expense").run({ amount: 18000, purpose: "宿泊費", receipt_no: "R-0413" }, ctx);
+  await act("submit_expense").run({ amount: 800, purpose: "文房具" }, ctx);
+  const [hotel, stationery] = String(await act("list_claims").run({}, ctx)).split("\n");
+  for (const text of [hotel, mails[0]]) assert.match(text, /領収書番号: R-0413/);
+  for (const text of [stationery, mails[1]]) assert.match(text, /領収書番号: なし（10,000円以下は不要）/);
+});
 
 test("見本: 台本で前後を比べた結果が返り、画面が最後まで作れる", async () => {
   const port = await freePort();

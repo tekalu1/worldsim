@@ -11,7 +11,10 @@ const STATUS = { pending: "承認待ち", approved: "支払い待ち", rejected:
  */
 export function createExpenseApp(rules) {
   const claims = [];
-  const line = (c) => `${c.id} ${c.by} ${yen(c.amount)} ${c.purpose} [${STATUS[c.status]}]`;
+  // 領収書番号も出す。出ないと、承認する人が番号を確かめられない。
+  // 無いときは、決まりの上で不要なことも添える（「なし」だけだと、承認する人が不備と読んで差し戻す）
+  const receipt = (c) => c.receipt_no || `なし（${yen(rules.receiptOver)}以下は不要）`;
+  const line = (c) => `${c.id} ${c.by} ${yen(c.amount)} ${c.purpose}（領収書番号: ${receipt(c)}） [${STATUS[c.status]}]`;
   const find = (id, status) => claims.find((c) => c.id === id && c.status === status);
   const idParam = { id: { type: "string", description: "申請の番号（C1 など）" } };
 
@@ -35,7 +38,7 @@ export function createExpenseApp(rules) {
             return { ok: false, message: `${yen(rules.receiptOver)}を超える申請には領収書番号が必要です` };
           }
           const needsApproval = amount > rules.approvalOver;
-          const claim = { id: `C${claims.length + 1}`, by: ctx.actor.name, amount, purpose, status: needsApproval ? "pending" : "approved" };
+          const claim = { id: `C${claims.length + 1}`, by: ctx.actor.name, amount, purpose, receipt_no, status: needsApproval ? "pending" : "approved" };
           claims.push(claim);
           if (needsApproval) await ctx.notify("suzuki", `承認の依頼 ${claim.id}`, `${line(claim)}\n承認か差し戻しをお願いします。`);
           else await ctx.notify("tanaka", `支払いの依頼 ${claim.id}`, `${line(claim)}\n支払いをお願いします。`);
