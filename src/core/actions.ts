@@ -36,7 +36,91 @@ export const ActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("finish") }),
 ]);
 
-export type Action = z.infer<typeof ActionSchema>;
+/** 呼ぶ側が足した手を選んだもの。返事の {"type":"<手の名前>", ...引数} を、この形に直して記録する。 */
+export interface AppCall {
+  type: "app";
+  name: string;
+  args: Record<string, any>;
+  seconds: number;
+}
+
+export type Action = z.infer<typeof ActionSchema> | AppCall;
+
+// ---- 呼ぶ側が足す手（業務アプリの操作など）。中核は、その手が何をするかを知らない ----
+
+export interface ParamSpec {
+  type: "string" | "number" | "boolean";
+  description?: string;
+  /** string のときの選択肢。 */
+  enum?: readonly string[];
+  optional?: boolean;
+}
+
+/** 手の結果として起きた事実。記録の app_event になり、条件（目標）の app_event で見られる。 */
+export interface AppEvent {
+  name: string;
+  data?: Record<string, string | number | boolean | null>;
+}
+
+export interface ActionContext {
+  actor: { id: string; name: string };
+  /** 仮想の時刻（HH:MM）。 */
+  time: string;
+  /** 別の人に、アプリからの知らせのメールを送る（受け取った人は気づいて動く）。 */
+  notify(personId: string, subject: string, body: string): Promise<void>;
+  /** 呼ぶ側が中止すると立つ。 */
+  signal?: AbortSignal;
+}
+
+/** 文字列だけなら「うまくいった」。ok: false は、アプリが断った（決まりに合わないなど）。 */
+export type ActionOutcome = string | { ok?: boolean; message: string; events?: AppEvent[] };
+
+export interface CustomAction {
+  name: string;
+  /** 人物に見せる、この手の説明。 */
+  description: string;
+  params?: Record<string, ParamSpec>;
+  /** この手にかかる仮想の時間（秒）。省くと 30。 */
+  seconds?: number | ((args: Record<string, any>) => number);
+  /** この手を使える人の id。省くと全員。 */
+  people?: readonly string[];
+  run(args: Record<string, any>, ctx: ActionContext): ActionOutcome | Promise<ActionOutcome>;
+}
+
+const BUILT_IN_NAMES = new Set<string>(ActionSchema.options.map((o) => o.shape.type.value));
+
+export function checkCustomActions(actions: readonly CustomAction[]): void {
+  const seen = new Set<string>();
+  for (const a of actions) {
+    if (!/^[a-z][a-z0-9_]{0,39}$/.test(a.name)) throw new Error(`手の名前は小文字英数と _（40 文字まで）: ${a.name}`);
+    if (BUILT_IN_NAMES.has(a.name) || a.name === "app") throw new Error(`手の名前 ${a.name} は、もともとある手と重なる`);
+    if (seen.has(a.name)) throw new Error(`手の名前 ${a.name} が重複`);
+    if ("type" in (a.params ?? {})) throw new Error(`手 ${a.name}: 引数の名前に type は使えない`);
+    seen.add(a.name);
+  }
+}
+
+function paramSchema(p: ParamSpec): z.ZodType {
+  // LLM は数や真偽値を文字列で返すことがある
+  const base =
+    p.type === "number"
+      ? z.union([z.number(), z.string().regex(/^\s*-?\d+(\.\d+)?\s*$/, "数で書く").transform(Number)])
+      : p.type === "boolean"
+        ? z.union([z.boolean(), z.enum(["true", "false"]).transform((v) => v === "true")])
+        : p.enum?.length
+          ? z.enum(p.enum as [string, ...string[]])
+          : z.string();
+  return p.optional ? base.nullish().transform((v) => v ?? undefined) : base;
+}
+
+function parseAppCall(def: CustomAction, raw: unknown): { ok: true; call: AppCall } | { ok: false; message: string } {
+  const shape = Object.fromEntries(Object.entries(def.params ?? {}).map(([k, p]) => [k, paramSchema(p)]));
+  const r = z.object(shape).safeParse(raw);
+  if (!r.success) return { ok: false, message: r.error.issues.map((i) => `${i.path.join(".") || "action"}: ${i.message}`).join("; ").slice(0, 300) };
+  const args = Object.fromEntries(Object.entries(r.data).filter(([, v]) => v !== undefined));
+  const seconds = typeof def.seconds === "function" ? def.seconds(args) : (def.seconds ?? 30);
+  return { ok: true, call: { type: "app", name: def.name, args, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 30 } };
+}
 
 export const isBrowserAction = (a: Action): boolean => ["goto", "click", "fill", "press", "look"].includes(a.type);
 export const isGuiAction = (a: Action): boolean => a.type.startsWith("gui_");
@@ -70,6 +154,7 @@ export function durationMs(a: Action): number {
     case "note": return 10 * s + Math.min(a.text.length * 40, 60 * s);
     case "wait": return a.minutes * 60 * s;
     case "finish": return 0;
+    case "app": return a.seconds * s;
   }
 }
 
@@ -106,16 +191,22 @@ export interface Decision {
   action: Action;
 }
 
-export function parseDecision(text: string): { ok: true; decision: Decision } | { ok: false; reason: "parse" | "schema"; message: string } {
+export function parseDecision(text: string, custom: readonly CustomAction[] = []): { ok: true; decision: Decision } | { ok: false; reason: "parse" | "schema"; message: string } {
   let raw: any;
   try {
     raw = extractJson(text);
   } catch (e) {
     return { ok: false, reason: "parse", message: (e as Error).message };
   }
+  const thought = typeof raw?.thought === "string" ? raw.thought : "";
+  const def = custom.find((c) => c.name === raw?.action?.type);
+  if (def) {
+    const p = parseAppCall(def, raw.action);
+    return p.ok ? { ok: true, decision: { thought, action: p.call } } : { ok: false, reason: "schema", message: p.message };
+  }
   const act = ActionSchema.safeParse(raw?.action);
   if (!act.success) {
     return { ok: false, reason: "schema", message: act.error.issues.map((i) => `${i.path.join(".") || "action"}: ${i.message}`).join("; ").slice(0, 300) };
   }
-  return { ok: true, decision: { thought: typeof raw.thought === "string" ? raw.thought : "", action: act.data } };
+  return { ok: true, decision: { thought, action: act.data } };
 }

@@ -1,17 +1,36 @@
 // Actor に渡す文章。ここに「起きてほしい摩擦・逃げ道」を書かない。これがテストやシミュレーションだとも言わない。
 // Actor はただ自分の仕事をしている人。操作の一覧は、画面を操作する道具の説明としてだけ書く。
+import type { CustomAction, ParamSpec } from "./actions.ts";
 import type { ReadMemoryEntry } from "./memory.ts";
 import { formatClock, workstationApps, type Actor, type World } from "./schema.ts";
 
 const level = { low: "あまり慣れていない", mid: "ふつうに使える", high: "よく使いこなしている" } as const;
 
-export function buildSystem(actor: Actor, world: World): string {
+const sample = (p: ParamSpec) => (p.type === "number" ? "0" : p.type === "boolean" ? "true" : p.enum?.length ? `"${p.enum.join("|")}"` : `"..."`);
+
+/** 足した手の 1 行。JSON の形と説明を、ほかの手と同じ書き方で出す。 */
+function customLine(a: CustomAction): string {
+  const params = Object.entries(a.params ?? {});
+  const json = `{"type":"${a.name}"${params.map(([k, p]) => `,"${k}":${sample(p)}`).join("")}}`;
+  const notes = params.filter(([, p]) => p.description || p.optional).map(([k, p]) => `${k}: ${p.description ?? ""}${p.optional ? "（省ける）" : ""}`);
+  return `\n- ${json} ${a.description}${notes.length ? `（${notes.join("、")}）` : ""}`;
+}
+
+export interface SystemOptions {
+  /** 呼ぶ側が足した手（この人が使えるもの）。 */
+  actions?: readonly CustomAction[];
+  /** false なら、ブラウザーが無い。 */
+  browser?: boolean;
+}
+
+export function buildSystem(actor: Actor, world: World, o: SystemOptions = {}): string {
   const lines: string[] = [];
   lines.push(`あなたは「${actor.name}」です。${actor.role}`);
   lines.push(`今やりたいこと: ${actor.goal}`);
   if (actor.constraints.length) lines.push("気をつけていること:\n" + actor.constraints.map((c) => `- ${c}`).join("\n"));
+  const browser = o.browser !== false;
   lines.push(
-    `道具への慣れ: ブラウザー=${level[actor.tool_proficiency.browser]} / ファイル操作=${level[actor.tool_proficiency.files]} / メール=${level[actor.tool_proficiency.mail]}`,
+    `道具への慣れ: ${browser ? `ブラウザー=${level[actor.tool_proficiency.browser]} / ` : ""}ファイル操作=${level[actor.tool_proficiency.files]} / メール=${level[actor.tool_proficiency.mail]}`,
   );
   if (actor.initial_knowledge.length) lines.push("知っていること:\n" + actor.initial_knowledge.map((c) => `- ${c}`).join("\n"));
   const loc = world.topology.locations.find((l) => l.id === world.infrastructure.workstations[actor.workstation].location);
@@ -32,14 +51,18 @@ export function buildSystem(actor: Actor, world: World): string {
 - {"type":"gui_save"} 開いている文書を上書き保存する（ctrl+s と同じ）
 - {"type":"gui_shot"} デスクトップの全体を見る（窓の一覧が返る）`
     : "";
-  lines.push(`
-あなたは自分のパソコンの前にいます。一度に操作できるのは 1 つだけで、操作の結果を見てから次を決めます。
-使える操作:
+  const appLines = (o.actions ?? []).map(customLine).join("");
+  const browserLines = browser
+    ? `
 - {"type":"goto","url":"..."} ブラウザーでページを開く
 - {"type":"click","ref":"e12"} ブラウザーの画面にある要素（ref の番号）をクリックする
 - {"type":"fill","ref":"e12","text":"..."} 入力欄に文字を入れる（入っていた文字は置き換わる）
 - {"type":"press","key":"Enter"} キーを押す（キーの名前は Enter, Tab, Escape, ArrowDown など。同時に押すときは + でつなぐ）
-- {"type":"look"} ブラウザーの画面をもう一度見る
+- {"type":"look"} ブラウザーの画面をもう一度見る`
+    : "";
+  lines.push(`
+あなたは自分のパソコンの前にいます。一度に操作できるのは 1 つだけで、操作の結果を見てから次を決めます。
+使える操作:${appLines}${browserLines}
 - {"type":"ls","path":"/mnt/shared"} フォルダーの中身を見る
 - {"type":"read_file","path":"..."} ファイルを読む（読んだ中身は、あとで見返せるよう「読んだもの」に残る）
 - {"type":"write_file","path":"...","content":"..."} ファイルを書く（同じ名前があれば上書き）
@@ -49,7 +72,7 @@ export function buildSystem(actor: Actor, world: World): string {
 - {"type":"send_mail","to":["a@example.test"],"subject":"...","body":"..."} メールを送る${guiLines}
 - {"type":"say","to":"相手の名前","text":"..."} 同じ部屋にいる人に話しかける（to は話しかける相手の名前。部屋の全員に向けるときは省く）
 - {"type":"note","text":"..."} 自分用のメモに書き足す（書いたメモは、この先ずっと見えている）
-- {"type":"wait","minutes":5} しばらく待つ（新しいメール・声かけ・開いている画面の変化があれば、そこで切り上げる）
+- {"type":"wait","minutes":5} しばらく待つ（新しいメール・声かけ${browser ? "・開いている画面の変化" : ""}があれば、そこで切り上げる）
 - {"type":"finish"} 今やることが全部終わった、またはこれ以上できることが無いとき
 
 返事は、次の形の JSON オブジェクト 1 つだけにしてください（前後に説明を付けない）:

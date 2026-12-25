@@ -23,11 +23,13 @@ const fail = (code: string, message: string) => Object.assign(new Error(message)
 
 export class MemoryEnvironment implements Environment {
   readonly eventKinds: ReadonlySet<string>;
+  readonly hasBrowser: boolean;
   readonly fileMap = new Map<string, string>();
   readonly inbox: MemoryMail[] = [];
 
   constructor(private readonly world: World, private readonly o: MemoryEnvironmentOptions = {}) {
     this.eventKinds = new Set(Object.keys(o.events ?? {}));
+    this.hasBrowser = Boolean(o.screen);
     for (const [p, content] of Object.entries(o.files ?? {})) this.fileMap.set(p, content);
   }
 

@@ -77,7 +77,10 @@ export function parseScenario(raw: unknown, world: World, parts: WorldParts, fil
   const checkCond = (c: Condition, where: string): void => {
     if ("all" in c) c.all.forEach((x) => checkCond(x, where));
     else if ("any" in c) c.any.forEach((x) => checkCond(x, where));
-    else if ("mail_exists" in c) {
+    else if ("app_event" in c) {
+      const { actor } = c.app_event;
+      if (actor !== undefined && !world.actors.some((a) => a.id === actor)) errs.push(`${where}: app_event の actor ${actor} は World の誰でもない`);
+    } else if ("mail_exists" in c) {
       const { after, ...p } = c.mail_exists;
       for (const pat of [p, after]) {
         for (const a of [pat?.from, pat?.to]) if (a !== undefined && !known.has(a)) errs.push(`${where}: メールの条件のアドレス ${a} は World にも events にも出てこない`);

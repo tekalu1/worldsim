@@ -36,7 +36,11 @@ export class RunLog {
   readonly facts: FactBase[] = [];
   readonly steps: ActorStepRecord[] = [];
 
-  constructor(readonly store: RecordStore) {
+  constructor(
+    readonly store: RecordStore,
+    /** 事実を 1 件書くたびに呼ぶ（進み具合を外へ出す）。 */
+    private readonly onFact?: (f: FactBase) => void,
+  ) {
     store.write("facts.jsonl", "");
     store.write("actors.jsonl", "");
     store.ensureDir?.("screenshots");
@@ -49,6 +53,7 @@ export class RunLog {
     const f = JSON.parse(line) as FactBase;
     this.facts.push(f);
     this.store.append("facts.jsonl", line + "\n");
+    this.onFact?.(f);
     return f;
   }
 

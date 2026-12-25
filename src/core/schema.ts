@@ -95,6 +95,8 @@ export type Condition =
   /** メールだけの伝達（message_exists の via: mail と同じ。after もメール）。after: このメールが、after に合うメールより後に送られたものであること。 */
   | { mail_exists: MailPattern & { after?: MailPattern } }
   | { new_files: { dir: string; min: number } }
+  /** 呼ぶ側が足した手で起きた事実（app_event）。data は書いた項目が全部一致するもの、min は起きた回数。 */
+  | { app_event: { name: string; actor?: string; data?: Record<string, string | number | boolean>; min?: number } }
   | { all: Condition[] }
   | { any: Condition[] };
 
@@ -117,6 +119,14 @@ export const ConditionSchema: z.ZodType<Condition> = z.lazy(() =>
       mail_exists: MailPatternSchema.extend({ after: MailPatternSchema.optional() }),
     }),
     z.object({ new_files: z.object({ dir: z.string(), min: z.number().int().min(1).default(1) }) }),
+    z.object({
+      app_event: z.strictObject({
+        name: z.string().min(1),
+        actor: id.optional(),
+        data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+        min: z.number().int().min(1).optional(),
+      }),
+    }),
     z.object({ all: z.array(ConditionSchema).min(1) }),
     z.object({ any: z.array(ConditionSchema).min(1) }),
   ]),

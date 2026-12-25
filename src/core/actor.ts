@@ -1,13 +1,13 @@
 // Actor の実行時。1 手 = 観察 → LLM が JSON で 1 手選ぶ → Driver が実行 → facts / actors を記録 → 論理時間を進める。
 import { createHash } from "node:crypto";
-import { durationMs, isBrowserAction, isGuiAction, parseDecision, type Action, type Decision } from "./actions.ts";
+import { durationMs, isBrowserAction, isGuiAction, parseDecision, type Action, type ActionOutcome, type AppCall, type CustomAction, type Decision } from "./actions.ts";
 import type { EngineActor, TurnResult } from "./engine.ts";
 import type { LlmProvider } from "./llm.ts";
 import type { RunLog } from "./records.ts";
 import { upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
 import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
 import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "./environment.ts";
-import type { Actor, Limits, World } from "./schema.ts";
+import { formatClock, type Actor, type Limits, type World } from "./schema.ts";
 
 /** Run 全体で共有するもの。 */
 /** 聞こえた発言。to は話しかけられた相手の名前（自分なら「あなた」、全員に向けたものは無し）。 */
@@ -34,6 +34,14 @@ export interface RunContext {
   markDirty(): void;
   /** ブラウザーの操作が終わった（壁時計）。AI の代役への依頼が届くのを、時計を進める前に少し待つため。 */
   noteBrowserAction?(): void;
+  /** 呼ぶ側が足した手。 */
+  actions?: readonly CustomAction[];
+  /** false なら、ブラウザーが無い。 */
+  browser?: boolean;
+  /** 呼ぶ側が中止すると立つ。 */
+  signal?: AbortSignal;
+  /** 足した手からの知らせ（メール）。 */
+  notify?(m: { to: string; subject: string; body: string; by: string; now: number }): Promise<void>;
 }
 
 export const MAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -78,6 +86,10 @@ export function describeAction(a: Action): string {
     case "gui_key": return `gui_key ${a.key}`;
     case "gui_save": return "gui_save";
     case "gui_shot": return "gui_shot";
+    case "app": {
+      const args = Object.entries(a.args).map(([k, v]) => `${k}=${String(v).slice(0, 60)}`);
+      return [a.name, ...args].join(" ");
+    }
   }
 }
 
@@ -92,7 +104,7 @@ interface ExecOutcome {
   errorDetail?: string;
   /** actor_blocked の理由（Driver / LLM 側で止まったもの。アプリのせいではないもの）。 */
   blocked?: string;
-  kind: "browser" | "file" | "mail" | "say" | "wait" | "finish" | "note" | "desktop";
+  kind: "browser" | "file" | "mail" | "say" | "wait" | "finish" | "note" | "desktop" | "app";
   rpcMs?: number;
   rtt?: number;
   idle?: boolean;
@@ -135,6 +147,8 @@ function findPerson(world: World, called: string): World["actors"][number] | und
 export class ActorRuntime implements EngineActor {
   readonly id: string;
   private system: string;
+  /** この人が使える、足した手。 */
+  private custom: readonly CustomAction[];
   private addr: string;
   private history: HistoryEntry[] = [];
   private listedMail = new Set<string>();
@@ -179,7 +193,8 @@ export class ActorRuntime implements EngineActor {
     private ctx: RunContext,
   ) {
     this.id = actor.id;
-    this.system = buildSystem(actor, world);
+    this.custom = (ctx.actions ?? []).filter((a) => !a.people || a.people.includes(actor.id));
+    this.system = buildSystem(actor, world, { actions: this.custom, browser: ctx.browser });
     this.addr = world.infrastructure.workstations[actor.workstation].mail;
   }
 
@@ -263,7 +278,7 @@ export class ActorRuntime implements EngineActor {
     let blockedMsg = "";
     let retryNote: string | undefined;
     let observation = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 2 && !ctx.signal?.aborted; attempt++) {
       if (ctx.counters.llmCalls >= L.max_llm_calls) {
         ctx.limitHit = "max_llm_calls";
         break;
@@ -291,7 +306,7 @@ export class ActorRuntime implements EngineActor {
         ctx.log.fact(now, "llm_retry", { actor: this.id, reason: "llm_error", message: r.error.slice(0, 200) });
         continue;
       }
-      const p = parseDecision(r.text);
+      const p = parseDecision(r.text, this.custom);
       if (p.ok) {
         decision = p.decision;
         blocked = undefined;
@@ -303,6 +318,8 @@ export class ActorRuntime implements EngineActor {
       ctx.log.fact(now, "llm_retry", { actor: this.id, reason: blocked, message: p.message.slice(0, 200) });
     }
     if (ctx.counters.costUsd >= L.max_cost_usd && !ctx.limitHit) ctx.limitHit = "max_cost_usd";
+    // 中止された手は打たない（途中の返事を「決められなかった」と数えない）
+    if (ctx.signal?.aborted) return { durationMs: 0, idle: true };
     // 上限で考える前に止まった手は、詰まり（actor_blocked）ではない。手として数えず、止まるのは run の側が limit_exceeded で記録する
     if (!decision && usage.calls === 0 && ctx.limitHit) return { durationMs: 0, idle: true };
 
@@ -347,7 +364,7 @@ export class ActorRuntime implements EngineActor {
       actor: this.id,
       step,
       kind: out.kind,
-      action: action.type,
+      action: action.type === "app" ? action.name : action.type,
       desc,
       ok: out.ok,
       error_code: out.errorCode,
@@ -401,6 +418,7 @@ export class ActorRuntime implements EngineActor {
 
     if (isBrowserAction(a)) return await this.browserStep(a, step, now);
     if (isGuiAction(a)) return await this.guiStep(a, step, now);
+    if (a.type === "app") return await this.appStep(a, step, now);
 
     switch (a.type) {
       case "wait":
@@ -524,6 +542,29 @@ export class ActorRuntime implements EngineActor {
       default:
         return { ...base, ok: true, text: "ok" };
     }
+  }
+
+  /** 呼ぶ側が足した手。アプリが断っても投げても、その 1 手の失敗として人物に返す（記録の詰まりにはしない）。 */
+  private async appStep(a: AppCall, step: number, now: number): Promise<ExecOutcome> {
+    const { ctx } = this;
+    const def = this.custom.find((c) => c.name === a.name)!;
+    let out: ActionOutcome;
+    try {
+      out = await def.run(structuredClone(a.args), {
+        actor: { id: this.id, name: this.actor.name },
+        time: formatClock(now).slice(0, 5),
+        signal: ctx.signal,
+        notify: async (to, subject, body) => ctx.notify?.({ to, subject, body, by: `app:${a.name}`, now }),
+      });
+    } catch (e) {
+      const message = String((e as Error)?.message ?? e).slice(0, 500);
+      return { ok: false, kind: "app", errorCode: "APP_ERROR", errorDetail: message, text: `エラーになりました: ${message}` };
+    }
+    const o = typeof out === "string" ? { message: out } : out;
+    for (const ev of o.events ?? []) ctx.log.fact(now, "app_event", { actor: this.id, step, action: a.name, event: ev.name, data: ev.data });
+    ctx.markDirty();
+    const ok = o.ok !== false;
+    return { ok, kind: "app", errorCode: ok ? undefined : "APP_REJECTED", text: o.message };
   }
 
   private async browserStep(a: Action, step: number, now: number): Promise<ExecOutcome & { screenshot?: string; snapshot?: string }> {

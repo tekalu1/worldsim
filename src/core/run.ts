@@ -1,5 +1,6 @@
 // Run(World, Scenario): 実行環境を立て → Actor と Scenario の出来事を離散イベントループで回し → 記録して → 片付ける。
 // 1 回の試行がこのファイル。世界をどう立てるか・記録をどこに置くか・どの AI を使うかは、呼ぶ側が渡す。
+import { checkCustomActions, type CustomAction } from "./actions.ts";
 import { ActorRuntime, type RunContext } from "./actor.ts";
 import { RECORD_VERSION, writeAnalysis, type Metrics, type RunMeta } from "./analyze.ts";
 import type { CostBudget } from "./budget.ts";
@@ -28,7 +29,16 @@ export interface RunWorldOptions {
   /** 置き場の resolved_world.json に残す中身（省くと { world }）。 */
   worldRecord?: unknown;
   say?: (message: string) => void;
+  /** 人物が選べる手を足す（業務アプリの操作など）。 */
+  actions?: readonly CustomAction[];
+  /** 中止の合図。進行中の 1 手が終わった所で止め、stop_reason は aborted。 */
+  signal?: AbortSignal;
+  /** 事実を書くたびに呼ぶ。 */
+  onFact?: (fact: FactBase) => void;
 }
+
+/** 足した手の知らせ（notify）の差出人。 */
+export const APP_ADDRESS = "app@example.test";
 
 export interface RunResult {
   stop_reason: string;
@@ -52,6 +62,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
   const { world, scenario, env, store, llm, resume, runId } = o;
   const unsupported = unsupportedEvents(scenario, env);
   if (unsupported.length) throw new Error(`この実行環境はまだ起こせない出来事があります: ${unsupported.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
+  checkCustomActions(o.actions ?? []);
 
   const say = o.say ?? (() => {});
   const wallStart = Date.now();
@@ -61,7 +72,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
   writeJson(store, "resolved_world.json", o.worldRecord ?? { world });
   // 同じ初期状態の世界を後で立て直すのに使う
   writeJson(store, "scenario.json", scenario);
-  const log = new RunLog(store);
+  const log = new RunLog(store, o.onFact);
 
   let engineEnd = startMs;
   let stopReason = "error";
@@ -109,7 +120,8 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     for (const dir of condDirs) {
       for (const f of await env.files(dir)) files.push({ path: f.path, fresh: !baseline.has(f.path) });
     }
-    return { messages, files };
+    const events = log.facts.filter((f) => f.type === "app_event").map((f) => ({ name: String(f.event), actor: f.actor, data: f.data as Record<string, unknown> | undefined }));
+    return { messages, files, events };
   }
   const evalCond = async (c: Condition): Promise<boolean> => evalCondition(c, await liveEnv());
 
@@ -128,6 +140,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
 
   const engine = new Engine(startMs, stopAt, {
     shouldStop: () => {
+      if (o.signal?.aborted) return "aborted";
       if (ctx.limitHit) return `limit:${ctx.limitHit}`;
       if (Date.now() - wallStart > limits.max_wall_minutes * 60_000) {
         ctx.limitHit = "max_wall_minutes";
@@ -185,6 +198,18 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       dirty = true;
     },
     noteBrowserAction: () => env.onBrowserAction?.(),
+    actions: o.actions,
+    browser: env.hasBrowser,
+    signal: o.signal,
+    notify: async ({ to, subject, body, by, now }) => {
+      const a = world.actors.find((x) => x.id === to);
+      if (!a) throw new Error(`知らせの宛先 ${to} は World の誰でもない`);
+      const address = world.infrastructure.workstations[a.workstation].mail;
+      const r = await env.deliverMail({ from: APP_ADDRESS, from_name: "業務システム", to: [address], subject, body });
+      if (!r.ok) throw new Error(`知らせを送れない: ${r.error ?? "?"}`);
+      log.fact(now, "mail_sent", { by, from: APP_ADDRESS, to: [address], subject, mail_id: r.id });
+      engine.wake(to, now);
+    },
   };
 
   const run: RunHandle = {

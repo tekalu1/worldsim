@@ -159,7 +159,7 @@ export const FRICTION_FACTS = new Set([
   "same_screen_dwell", "repeated_action", "actor_blocked", "ref_gone", "limit_exceeded", "actor_step_cap", "actor_gave_up",
 ]);
 /** 窓の外でも 1 行で残す事実（仕事の流れの目印: 届いた・送った・できた・AI の往復・終わり）。 */
-export const MILESTONE_FACTS = new Set(["mail_received", "mail_sent", "file_created", "file_modified", "event_fired", "ai_request", "ai_reply", "stop_condition_met", "actor_finished", "run_finished", "say", "note_written"]);
+export const MILESTONE_FACTS = new Set(["mail_received", "mail_sent", "file_created", "file_modified", "event_fired", "ai_request", "ai_reply", "stop_condition_met", "actor_finished", "run_finished", "say", "note_written", "app_event"]);
 /** 考え（主観）に出た、詰まり・戸惑いの言葉。候補を拾うためだけに使う（摩擦かどうかは Judge が決める）。 */
 const THOUGHT_CONFUSION = /わから|分から|見つから|できな|出来な|うまくいかな|なぜ|どうして|どうすれば|困|戸惑|迷|エラー|失敗|反応しな|押せな|無効|送信できな|未送信|表示されな/;
 
