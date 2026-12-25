@@ -192,6 +192,9 @@ export const FRICTION_FACTS = new Set([
   "http_error", "request_failed", "nav_failed", "js_console_error", "js_page_error", "js_dialog", "outside_target", "no_visible_change",
   "same_screen_dwell", "repeated_action", "actor_blocked", "ref_gone", "limit_exceeded", "actor_step_cap", "actor_gave_up",
 ]);
+/** 時系列に添える画面差の長さの上限（文字）。1 手あたりと、1 試行の合計。 */
+export const SCREEN_CHANGE_LIMIT = { step: 700, trial: 14_000 };
+
 export function timelineWithScreens(store: RecordStore, world: any, parts: WorldParts, facts: FactBase[], steps: ActorStepRecord[]) {
   const changes = new Map<ActorStepRecord, string>();
   const hosts = new Set(Object.entries<any>(world?.infrastructure?.services ?? {})
@@ -242,11 +245,11 @@ export function buildRows(facts: FactBase[], steps: ActorStepRecord[], changes?:
     if (diff) changed.push([rows[rows.length - 1], diff]);
   }
   // 分割して読む長い試行でも、差の総量を固定する。要約した手にも同じ情報を残す。
-  let budget = 4000;
+  let budget = SCREEN_CHANGE_LIMIT.trial;
   const omitted = "（以降の画面差は省略）";
   for (const [row, diff] of changed) {
     const full = " 画面差: " + diff;
-    let note = full.length <= 200 ? full : full.slice(0, 194) + "…（省略）";
+    let note = full.length <= SCREEN_CHANGE_LIMIT.step ? full : full.slice(0, SCREEN_CHANGE_LIMIT.step - 6) + "…（省略）";
     if (budget < note.length + omitted.length) note = omitted;
     if (budget < note.length) break;
     row.text += "\n" + note.trimStart();
@@ -293,7 +296,7 @@ const CAUSE_DEFS = `- app_ux: 対象のソフトの作り（表示・言葉・�
 境目: 同じ情報と画面を渡された人にも起こりうるなら課題、AI の見え方・覚え方・道具の都合でだけ起きるなら simulation_artifact。`;
 
 /** 拾う段の答えの形（2 つの目で同じ）。 */
-const FINDING_RULES = `- 画面差は同じ人の前の画面との比較（−消えた行、+増えた行、数字は行番号）。操作の名前・画面の約束・本人の目的と実際の変化が合わなければ、本人が別の理由を口にしていても、裏付けのある変化を原因に書く。気づかず誤った内容を報告・送信した場合も同じ。設計どおりの変化は挙げない。表示範囲の移動や省略だけで消失を決めつけない。
+const FINDING_RULES = `- 画面差は同じ人の前の画面との比較（+増えた行、−消えた行、並びが動いた行。別の画面に移ったときは、その画面の中身）。操作の名前・画面の約束・本人の目的と実際の変化が合わなければ、本人が別の理由を口にしていても、裏付けのある変化を原因に書く。気づかず誤った内容を報告・送信した場合も同じ。設計どおりの変化は挙げない。表示範囲の移動や省略だけで消失を決めつけない。
 - 1 件には原因を 1 つだけ書く。同じ画面・同じ時間・同じ人に起きたことでも、直し方が違う原因は別の件にする。同じ原因で何人に何度起きても 1 件にまとめ、steps に全部の手の番号を入れる（steps は、その摩擦のために使った手だけ）。
 - root_cause は、何がそうさせたかを 1 文で書く（起きたことの言い換えにしない）。fix は、それを防ぐために変える 1 つのこと。
 - effect は、その摩擦が仕事に与えたことで、次のどれか 1 つ。重さ（severity）は書かない。遠回りの手数と時間は、こちらで記録から数えて決める。

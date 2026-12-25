@@ -22,37 +22,47 @@ export interface Screen {
 
 const clean = (s: string) => s.replace(/ \[(?:ref=(?:f\d+)?e\d+|active)\]/g, "").trim();
 
-// 同じ文字が複数回出ても、出現順に対応付ける。挿入で後続の行番号がずれただけなら移動ではない。
-function difference(before: string[], after: string[], route: string) {
-  const positions = new Map<string, number[]>();
-  for (let i = before.length - 1; i >= 0; i--) {
-    const line = before[i];
-    if (!positions.has(line)) positions.set(line, []);
-    positions.get(line)!.push(i);
+/** 差を取るための行。位置と、入れ物だけの行は、画面の中身ではないので除く。 */
+const contentLines = (text: string) => text.split("\n")
+  .map(l => l.replace(/ \[box=[^\]]*\]/g, "").replace(/^- '(.*)'(:?)/, "- $1$2").replace(/^- (?:(?:generic|text|paragraph): )?/, "").replace(/:$/, "").trim())
+  .filter(l => l && !/^(?:generic|list|listitem|group|region|img|row|rowgroup|separator|paragraph|status)$/.test(l));
+
+/** 2 つの画面に共通する行の並び（最長共通部分列）を除き、残りを増えた行・消えた行・並びが動いた行に分ける。 */
+export function screenDifference(beforeText: string, afterText: string, route: string): string {
+  const before = contentLines(beforeText), after = contentLines(afterText);
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  const x = before.slice(head, before.length - tail), y = after.slice(head, after.length - tail);
+  const width = y.length + 1, length = new Uint32Array((x.length + 1) * width);
+  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--)
+    length[i * width + j] = x[i] === y[j] ? length[(i + 1) * width + j + 1] + 1 : Math.max(length[(i + 1) * width + j], length[i * width + j + 1]);
+  const removed: string[] = [], added: string[] = [];
+  for (let i = 0, j = 0; i < x.length || j < y.length;) {
+    if (i < x.length && j < y.length && x[i] === y[j]) { i++; j++; }
+    else if (j >= y.length || (i < x.length && length[(i + 1) * width + j] >= length[i * width + j + 1])) removed.push(x[i++]);
+    else added.push(y[j++]);
   }
-  const used = new Set<number>();
-  const added: string[] = [], moved: string[] = [];
-  let last = -1;
-  for (const [i, line] of after.entries()) {
-    const old = positions.get(line)?.pop();
-    if (old === undefined) added.push(`+${i + 1} ${line}`);
-    else {
-      used.add(old);
-      if (old < last) moved.push(`順序 ${old + 1}→${i + 1} ${line}`);
-      last = Math.max(last, old);
-    }
-  }
-  if (used.size * 2 < Math.max(before.length, after.length))
-    return `大幅変更（差は省略） ${route} ${after[0] ?? ""} ${after.find(l => l.startsWith("- heading")) ?? ""}`;
-  const removed = before.flatMap((line, i) => used.has(i) ? [] : [`−${i + 1} ${line}`]);
-  // 最初の入れ替わりは、長い一覧でも新旧を並べて残す。
-  return [moved.shift(), removed.shift(), added.shift(), ...moved, ...removed, ...added].filter(Boolean).join(" / ");
+  const moved: string[] = [];
+  const gone = removed.filter(l => {
+    const k = added.indexOf(l);
+    if (k < 0) return true;
+    added.splice(k, 1);
+    moved.push(l);
+    return false;
+  });
+  // 部品の名前に入っている文字は、その中の行としてもう一度出るので 1 度だけ書く。
+  const once = (lines: string[]) => lines.filter((l, n) => !lines.some((other, m) => m !== n && other.includes(l) && (other.length > l.length || m < n)));
+  if ((before.length - gone.length) * 2 < Math.max(before.length, after.length)) return `別の画面 ${route} ${once(after).join(" / ")}`;
+  return [...once(added).map(l => "+" + l), ...once(gone).map(l => "−" + l), ...once(moved).map(l => "並びが動いた " + l)].join(" / ");
 }
 
 export function collectScreens(store: RecordStore, steps: ActorStepRecord[], facts: FactBase[], hosts: Set<string>, changes?: Map<ActorStepRecord, string>) {
   const results = new Map(facts.filter(f => f.type === "action_result").map(f => [f.step, f]));
   const seen = new Set<string>();
-  const previous = new Map<string, { raw: string; lines: string[] }>();
+  const previous = new Map<string, { raw: string; text: string }>();
+  const shown = new Map<string, number>();
   const screens: Screen[] = [];
   for (const s of steps) {
     const a = s.action as { type?: string; ref?: string };
@@ -69,13 +79,16 @@ export function collectScreens(store: RecordStore, steps: ActorStepRecord[], fac
     const body = [title, ...lines.map(l => /^  …\((?:上部|中ほど|下部)は省略\)/.test(l) ? "…" : l)].join("\n");
     const text = body.split("\n").map(clean).filter(l => l && l !== "- generic:").join("\n");
     const route = url.origin + url.pathname.replace(/\/(?:\d+|[a-f0-9-]{24,})(?=\/|$)/gi, "/:id");
-    const current = text.split("\n");
-    previous.set(s.actor, { raw, lines: current });
+    previous.set(s.actor, { raw, text });
     const result = results.get(s.step);
     if (!result?.id || result.actor !== s.actor) continue;
     const control = a.ref ? before?.raw.split("\n").find(l => l.includes("[ref=" + a.ref + "]")) ?? "" : "";
-    if (before && changes) {
-      const diff = difference(before.lines, current, route);
+    if (changes && text !== before?.text) {
+      let diff = screenDifference(before?.text ?? "", text, route);
+      // 同じ中身の画面に戻ったときは、前に見せた手を指すだけにする。
+      const first = shown.get(text);
+      if (diff.startsWith("別の画面") && first !== undefined) diff = `別の画面 ${route}（手 #${first} で開いた画面と同じ）`;
+      else shown.set(text, s.step);
       if (diff) changes.set(s, (control ? clean(control).slice(0, 50) + " → " : "") + diff);
     }
     if (result.ok === false) continue;

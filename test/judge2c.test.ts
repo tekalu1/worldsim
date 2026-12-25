@@ -2,7 +2,8 @@
 // LLM は使わない（決まった答えを返す偽物）。
 import { defaultParts } from "../src/parts/index.ts";
 import { fsStore } from "../src/store-fs.ts";
-import { collectScreens, screenFinding } from "../src/core/screen-review.ts";
+import { collectScreens, screenDifference, screenFinding } from "../src/core/screen-review.ts";
+import { SCREEN_CHANGE_LIMIT } from "../src/core/judge.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -511,12 +512,12 @@ test("画面差は同じ人の操作前後で取り、重複した画面に戻�
   const facts = steps.map(s => fact("f000" + s.step, s.t, "action_result", { actor: s.actor, step: s.step, ok: true }));
   const changes = new Map<ActorStepRecord, string>();
   collectScreens(fsStore(d), steps, facts, new Set(["desk"]), changes);
-  assert.match(changes.get(steps[2])!, /順序.*−4 C.*\+4 D/);
-  assert.match(changes.get(steps[3])!, /−4 D.*\+4 C/);
-  assert.equal(changes.size, 3);
-  assert.match(changes.get(steps[5])!, /大幅変更.*省略.*desk/);
+  assert.match(changes.get(steps[2])!, /\+D.*−C.*並びが動いた/);
+  assert.match(changes.get(steps[3])!, /\+C.*−D/);
+  assert.equal(changes.has(steps[4]), false, "中身が同じなら書かない");
+  assert.match(changes.get(steps[5])!, /別の画面.*desk.*新しい見出し/);
   for (const row of buildRows(facts, steps, changes).filter(r => r.step === 3)) {
-    assert.match(row.text, /画面差.*順序/);
+    assert.match(row.text, /画面差.*並びが動いた/);
     assert.doesNotMatch(row.brief, /active|ref=|別の人/);
   }
 });
@@ -524,13 +525,22 @@ test("画面差は同じ人の操作前後で取り、重複した画面に戻�
 test("画面差は連続入力の要約に残し、手と試行の上限を示す", () => {
   const steps = Array.from({ length: 40 }, (_, i) => st(i, "a", "fill", { text: "x" }));
   const facts = steps.map(s => fact("f" + s.step, s.t, "action_result", { actor: s.actor, step: s.step, ok: true }));
-  const changes = new Map(steps.map(s => [s, "長".repeat(500)]));
+  const changes = new Map(steps.map(s => [s, "長".repeat(SCREEN_CHANGE_LIMIT.step * 2)]));
   const rows = buildRows(facts, steps, changes);
   const base = buildRows(facts, steps);
   const lengths = rows.map((r,i) => r.text.length - base[i].text.length);
-  assert.ok(Math.max(...lengths) <= 200 && lengths.reduce((a,b) => a+b) <= 4000);
+  assert.ok(Math.max(...lengths) <= SCREEN_CHANGE_LIMIT.step + 1 && lengths.reduce((a,b) => a+b) <= SCREEN_CHANGE_LIMIT.trial + steps.length);
   const text = renderTimeline(rows, 1).text;
   assert.match(text, /連続入力.*画面差.*省略.*以降の画面差は省略/);
+});
+
+test("画面差は、挿入でずれた行と位置の変化を数えず、増えた項目・変わった値・入れ替わりを書く", () => {
+  const list = (names: string[], mode: string) => ["- heading \"候補\"", ...names.flatMap((n, i) => ["- listitem:", `- button "${n} を外す" [box=0,${i * 20},10,10]`, `- generic: ${n}`]),
+    `- 'button "既定: ${mode}" [box=${mode.length},0,9,9]':`, `- generic: ${mode}`, "- button \"保存\"", "- link \"一覧へ\"", "- text: 説明"].join("\n");
+  const one = screenDifference(list(["甲", "乙"], "中"), list(["丙", "甲", "乙"], "低"), "/x");
+  assert.equal(one, '+button "丙 を外す" / +button "既定: 低" / −button "既定: 中"');
+  assert.equal(screenDifference(list(["甲", "乙"], "中"), list(["甲", "乙"], "中").replaceAll("[box=0", "[box=7"), "/x"), "");
+  assert.match(screenDifference(list(["甲", "乙", "丙"], "中"), list(["乙", "丙", "甲"], "中"), "/x"), /^並びが動いた button "甲 を外す"/);
 });
 
 test("模擬だけで説明できる指摘を分け、可能性だけなら残す", async () => {
