@@ -207,6 +207,7 @@ export async function simulate(o: SimulateOptions): Promise<SimulationResult> {
                   return [{
                     trial: m.trial, actor: f.actor, time: f.evidence.time ?? "", observed: f.observed, impact: f.impact,
                     rootCause: f.root_cause, fix: f.fix,
+                    ...(f.revision ? { revision: f.revision } : {}),
                     screenOnly: f.effect === "screen_only", quotes: f.evidence.quotes,
                   }];
                 }),
