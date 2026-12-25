@@ -141,6 +141,7 @@ export function generateCompose(input: ComposeInput): { project: string; compose
       environment: {
         WS_MAILPIT_URL: `http://${mailId}:8025`,
         WS_TARGET_HOSTS: Object.keys(apps).join(","),
+        WS_TARGET_ORIGINS: Object.keys(apps).map((a) => `http://${a}:${rw.resolved.apps[a].web.port}`).join(","),
         WS_MAIL_ADDRESS: w.mail,
         ...(desktop ? { DISPLAY: ":99", WORLDSIM_DESKTOP: "1" } : {}),
       },

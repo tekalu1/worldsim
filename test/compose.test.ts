@@ -73,6 +73,7 @@ test("kind: app は別の Service として立ち、Workstation の対象 host �
   assert.ok(!("ports" in app));
   for (const id of ["ws-endo", "ws-mori"]) {
     assert.equal(compose.services[id].environment.WS_TARGET_HOSTS, "pleiad,control");
+    assert.equal(compose.services[id].environment.WS_TARGET_ORIGINS, "http://pleiad:7420,http://control:8080");
     assert.equal(compose.services[id].depends_on.control.condition, "service_healthy");
   }
 });

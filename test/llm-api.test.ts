@@ -129,8 +129,8 @@ test("api: 送り直しを使い切ったら誤り。直らないもの（400・
 
 test("api: 時間切れは送り直さずに誤りにする", async (t) => {
   const api = await fakeApi(t, [{ hang: true }]);
-  const r = await api.provider({ timeoutMs: 100 }).complete(ask);
-  assert.match(r.error!, /100ms で返事をしない/);
+  const r = await api.provider({ timeoutMs: 500 }).complete(ask);
+  assert.match(r.error!, /500ms で返事をしない/);
   assert.equal(api.seen.length, 1);
 });
 

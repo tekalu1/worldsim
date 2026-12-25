@@ -15,6 +15,19 @@ const HOME = process.env.HOME || os.homedir();
 const MAILPIT = process.env.WS_MAILPIT_URL || "http://mailpit:8025";
 const TARGET_HOSTS = (process.env.WS_TARGET_HOSTS || "").split(",").map((s) => s.trim()).filter(Boolean);
 const PROFILE_DIR = path.join(HOME, ".chromium-profile");
+// 世界の中は http だけ。本番では https で使うアプリの画面なので、対象のアプリだけ安全な接続として扱う
+// （そうしないと crypto.randomUUID・クリップボード・Service Worker などが使えず、本物では起きない失敗になる）
+const TARGET_ORIGINS = (process.env.WS_TARGET_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+// 軽い版（headless shell）はこの指定を無視するので、人が使うのと同じ通常版の Chromium で開く
+const CHROMIUM = {
+  channel: "chromium",
+  headless: true,
+  args: [
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    ...(TARGET_ORIGINS.length ? ["--unsafely-treat-insecure-origin-as-secure=" + TARGET_ORIGINS.join(",")] : []),
+  ],
+};
 
 const events = [];
 const pushEvent = (e) => events.push({ ts: new Date().toISOString(), ...e });
@@ -32,8 +45,7 @@ async function ensureBrowser() {
     }
     const { chromium } = await import("playwright-core");
     ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      ...CHROMIUM,
       viewport: { width: 1280, height: 800 },
       locale: "ja-JP",
       timezoneId: "Asia/Tokyo",
@@ -540,7 +552,7 @@ async function sysOp(op, a) {
   // 人物のブラウザーとは別のブラウザーで開くので、Cookie や localStorage は残らない
   if (op === "sys.probe_screen") {
     const { chromium } = await import("playwright-core");
-    const probe = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+    const probe = await chromium.launch(CHROMIUM);
     try {
       const p = await probe.newPage({ locale: "ja-JP" });
       const broken = [];
