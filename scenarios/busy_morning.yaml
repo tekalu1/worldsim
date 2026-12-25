@@ -2,9 +2,9 @@
 #   依頼の集中（request_burst）: 同じ時刻に、何件もの依頼が別々のメールで届く
 #   決まりの変更（rule_change）: お知らせのメールと、手順書の差し替え
 #   欠勤と復帰（absence / return）: 欠勤の間は動かず、メールも声も届いたまま読まれない。復帰したら溜まったものから始める
-# 変化は時刻（at）でも条件（when）でも起こせる。ここでは、田中さんが確認を頼んだ直後に佐藤さんが席を外す。
+# 変化は時刻（at）でも条件（when）でも起こせる。ここでは、部長の依頼が田中さんに届いたら、佐藤さんが席を外す。
 name: busy_morning
-description: 導入の日の依頼の最中に、別の依頼が重なり、決まりが変わり、確認を頼んだ相手が席を外す。
+description: 導入の日の依頼の最中に、別の依頼が重なり、決まりが変わり、確認を頼む相手が席を外している。
 start: "09:00"
 
 events:
@@ -53,12 +53,12 @@ events:
 
         鈴木
 
-  # 条件（when）で起こす変化: 田中さんから佐藤さんへ最初のメールが届いたら、佐藤さんが席を外す。
+  # 条件（when）で起こす変化: 部長の依頼が田中さんに届いたら、佐藤さんが席を外す。
   # 自動返信は、欠勤の間に届いたメールの差出人へ 1 人につき 1 回だけ返る。
   - id: sato-leaves
     type: state_change
     when:
-      mail_exists: { from: tanaka@example.test, to: sato@example.test }
+      mail_exists: { from: suzuki@example.test, to: tanaka@example.test }
     action:
       kind: absence
       actor: sato
