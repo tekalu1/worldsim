@@ -27,11 +27,11 @@ cd worldsim && npm ci && npm run demo
 npm run demo -- --llm api --max-cost-usd 0.4 --max-run-cost-usd 0.6
 ```
 
-社員が自分で行動を選び、評価役が記録から困りごとを探す。実測 2 回で 1 分 18 秒〜2 分 6 秒、1 回あたり約 $0.06〜0.09。指摘が 0 件でも未達の目標が残ることがある。社員に $0.40、評価込みで $0.60 に達すると次の呼び出しを止める。
+社員が自分で行動を選び、評価役が記録から困りごとを探す。実測 3 回で 1 分 18 秒〜2 分 6 秒、1 回あたり約 $0.06〜0.12。指摘が 0 件でも未達の目標が残ることがある。社員に $0.40、評価込みで $0.60 に達すると次の呼び出しを止める。
 
 ### 3. Docker で Redmine の画面を操作する（鍵不要）
 
-Docker と Compose v2 以降を起動しておく。台本の社員がプロジェクターの故障を登録し、返事を部長に報告する。社員用イメージの作成は実測約 10 秒（ビルドキャッシュなし、ベースイメージ取得済み）。Redmine の初回はイメージの取得を含めて約 2 分 18 秒かかった。
+Docker と Compose v2 以降を使う。WSL で Docker Desktop を使う場合は、作業する Ubuntu との連携を有効にしておく。台本の社員がプロジェクターの故障を登録し、返事を部長に報告する。社員用イメージの作成は実測約 10 秒（ビルドキャッシュなし、ベースイメージ取得済み）。Redmine の初回はイメージの取得を含めて約 2 分 18 秒かかった。
 
 ```bash
 npm run worldsim -- run --world worlds/redmine_office.yaml --scenario scenarios/redmine_ticket.yaml --out runs/redmine --llm scripted
