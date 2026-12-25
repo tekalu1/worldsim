@@ -39,8 +39,8 @@
 | 目的を果たしたかを、名前つきの目標ごとの割合で出す | 動く |
 | 人どうしの行き違いや確認待ちを、課題として数える | 分類はあるが、拾えるかは確かめていない |
 | 欠勤と復帰・依頼の集中・決まりの変更を途中で起こす | 動く（見本は [scenarios/busy_morning.yaml](scenarios/busy_morning.yaml)） |
-| アプリの入れ替え・権限の変更を途中で起こす | まだ |
-| 任意のアプリを載せる | [Pleiad](https://github.com/OzEngineJP/pleiad) と、小さな Web アプリだけ |
+| アプリの版の入れ替え・権限の変更を途中で起こす | 動く |
+| 任意のアプリを載せる | Docker で動く Web アプリは、World の YAML だけで載る（[手順](docs/architecture.md#5-新しい-world-を足すとき)。見本は Redmine） |
 | 別のアプリに組み込む | 動く（Docker もファイルも使わず、アプリの操作を人物の手にする。npm には未公開） |
 
 ## しくみ
@@ -101,7 +101,7 @@ console.log(result.goals); // [ { name: '見積もりを送れた', reached: 1, 
 
 ## 動かす
 
-要るもの: Docker（Compose v2）、Node.js 22.16 以降。AI を使うときは、Claude API の鍵（環境変数 `WORLDSIM_ANTHROPIC_API_KEY` か `ANTHROPIC_API_KEY`）か、[Claude Code](https://code.claude.com/docs) の `claude` コマンド。鍵があれば API を直接呼び、無ければ `claude` を使う（`--llm cli` で鍵があっても `claude` にする）。付属の世界は Pleiad を使うので、隣に置く（別の場所なら環境変数 `WORLDSIM_PLEIAD_REPO` で指す）。使う版は世界の `ref` でタグに固定してある。画面が開けないときは、人物を動かす前に止まる。
+要るもの: Docker（Compose v2）、Node.js 22.16 以降。AI を使うときは、Claude API の鍵（環境変数 `WORLDSIM_ANTHROPIC_API_KEY` か `ANTHROPIC_API_KEY`）か、[Claude Code](https://code.claude.com/docs) の `claude` コマンド。鍵があれば API を直接呼び、無ければ `claude` を使う（`--llm cli` で鍵があっても `claude` にする）。付属の世界の多くは Pleiad を使うので、隣に置く（別の場所なら環境変数 `WORLDSIM_PLEIAD_REPO` で指す。`worlds/redmine_office.yaml` は Pleiad が無くても動く）。使う版は世界の `ref` でタグに固定してある。画面が開けないときは、人物を動かす前に止まる。
 
 ```bash
 git clone https://github.com/OzEngineJP/pleiad.git
