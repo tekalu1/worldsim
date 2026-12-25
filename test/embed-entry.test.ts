@@ -1,5 +1,6 @@
 // 入口（src/index.ts）を読んだだけで、何が読み込まれるか。この試験では、src を静的に読み込まない。
 import assert from "node:assert/strict";
+import { execSync } from "node:child_process";
 import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
@@ -48,6 +49,16 @@ test("包みの定義: 入口は 1 つ。型も付ける。試験・記録・Stu
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   assert.deepEqual(Object.keys(pkg.exports), [".", "./package.json"]);
   for (const f of Object.values<string>(pkg.exports["."])) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
-  assert.ok(pkg.files.every((f: string) => f.startsWith("!") || /^(dist\/src|examples|NOTICE$)/.test(f)), pkg.files.join(" "));
-  assert.ok(pkg.files.includes("!dist/src/studio*"));
+  assert.deepEqual(Object.keys(pkg.dependencies), ["zod"]);
+  assert.equal(pkg.types, pkg.exports["."].types);
+});
+
+test("npm が包むファイルに組み込み用の入口と型があり、開発用の道具はない", () => {
+  const output = execSync("npm pack --dry-run --json --ignore-scripts", { cwd: ROOT, encoding: "utf8" });
+  const [archive] = JSON.parse(output);
+  const paths = new Set(archive.files.map((f: { path: string }) => f.path));
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  for (const file of Object.values<string>(pkg.exports["."])) assert.ok(paths.has(file.slice(2)), file);
+  for (const file of ["LICENSE", "NOTICE"]) assert.ok(paths.has(file), file);
+  for (const file of paths) assert.match(String(file), /^(LICENSE|NOTICE|README\.md|package\.json|dist\/src\/(index\.|core\/|embed\/|parts\/basic\.|llm\/(anthropic|types)\.))/);
 });

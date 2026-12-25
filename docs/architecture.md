@@ -43,7 +43,34 @@ WorldSim は、ほかのアプリの中の機能としても組み込めるよ�
 
 ### 組み込みの口（`src/index.ts`）
 
-別の Node のアプリから呼ぶ入口は `src/index.ts` の 1 つだけ（`package.json` の `exports`）。実装は `src/embed/`。最小の例は README、画面まで作った例は `examples/expense/`。
+別の Node のアプリから呼ぶ入口は `src/index.ts` の 1 つだけ（`package.json` の `exports`）。実装は `src/embed/`。以下は見積もりの送信を試す例。画面まで作った経費の例は [examples/expense](../examples/expense) にある。
+
+```js
+import { office, simulate, scripted } from "worldsim"; // 本物の AI は claudeApi({ apiKey })
+
+const result = await simulate({
+  world: office({ name: "受付", people: [{ id: "sato", name: "佐藤", role: "担当", goal: "見積もりを 1 件送る" }] }),
+  scenario: {
+    name: "見積もり", start: "09:00", stop: { at: "10:00" },
+    goals: [{ name: "見積もりを送れた", when: { app_event: { name: "sent" } } }],
+  },
+  // アプリの操作を、人物の手にする。試行ごとに呼ばれるので、状態はこの中に持つ
+  app: () => ({
+    actions: [{
+      name: "send_quote",
+      description: "見積もりを送る",
+      params: { amount: { type: "number", description: "金額（円）" } },
+      run: ({ amount }) =>
+        amount <= 100_000
+          ? { message: "送りました", events: [{ name: "sent" }] }
+          : { ok: false, message: "10 万円を超える見積もりは、承認が無いと送れません" },
+    }],
+  }),
+  model: scripted({ sato: [{ thought: "送る", action: { type: "send_quote", amount: 80_000 } }, { thought: "", action: { type: "finish" } }] }),
+  judge: false, // 本物の AI なら省くと、評価役が困りごと（result.issues）を挙げる
+});
+console.log(result.goals); // [ { name: '見積もりを送れた', reached: 1, trials: 1, rate: 1 } ]
+```
 
 | 出すもの | 中身 |
 |---|---|
@@ -59,7 +86,18 @@ WorldSim は、ほかのアプリの中の機能としても組み込めるよ�
 - 並行: モジュールに状態を持たないので、同じプロセスで何本でも呼べる。
 - 記録: `result.files` は `runs/<id>/` と同じ並び（`trial-1/`…・`judge.json`・`analysis.json`・`digest.md`）。置き場の口は同期なので、非同期の置き場に残すアプリは、終わってから書き出す。
 - 入口を読んでもコンテナ・ブラウザー・MCP・Studio・CLI を読み込まないこと（外の依存は `zod` だけ）は `test/embed-entry.test.ts` が固定する。
-- 包み（`npm pack`）に入るのは `dist/src`（Studio を除く）と `examples/`。コンテナを使う `worldsim run` と Studio は、リポジトリを取得して使う。
+- 組み込みに必要な依存は `zod` だけ。コマンドや Studio、見本はリポジトリから使う。経費の画面は `npm run example` で起動する。鍵があると有料で 2 通りを比較するので、台本に固定するには環境変数 `DEMO=1` を設定する。
+
+### Pleiad を使う世界
+
+`worlds/pleiad_team.yaml` の `ref` に合わせ、隣に対象の版を置く。別の場所にあるなら環境変数 `WORLDSIM_PLEIAD_REPO` に指定する。
+
+```bash
+git clone --depth 1 --branch v0.49.4 https://github.com/OzEngineJP/pleiad.git ../pleiad
+npm run worldsim -- run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/scripted --llm scripted
+```
+
+ほかの版も使う場合は必要なタグを追加で取得する。
 
 ## 2. 実行の流れ
 

@@ -6,6 +6,39 @@
 
 > **開発の途中です。** 動く部分はありますが、見つけた課題を信じて判断に使える所までは来ていません。形や使い方は予告なく変わります。今できることと、まだのことは下の「今の状態」にあります。
 
+## はじめ方
+
+### 1. 経費の申請が止まる理由を見る（無料）
+
+Git と Node.js 22.16 以降（npm 付き）を使う。Docker も鍵も不要。Windows ではコマンドプロンプトか PowerShell 7 で実行する。
+
+```bash
+git clone https://github.com/tekalu1/worldsim.git
+cd worldsim && npm ci && npm run demo
+```
+
+端末の「見つかった困りごと」を見る。領収書をなくした **800 円の文房具代**は、500 円を超えると領収書番号が必要なため申請できない。台本で失敗した操作とアプリの返事を表示する。鍵があっても AI は呼ばない。
+
+### 2. 同じ経費を Claude に任せる（有料）
+
+以降は 1 の準備を済ませた `worldsim` フォルダーで実行する。環境変数 `WORLDSIM_ANTHROPIC_API_KEY` に Claude API の鍵を設定する。Docker は不要。
+
+```bash
+npm run demo -- --llm api --max-cost-usd 0.4 --max-run-cost-usd 0.6
+```
+
+社員が自分で行動を選び、評価役が記録から困りごとを探す。実測 1 回で約 2 分 6 秒、約 $0.09。結果と費用は毎回変わる。社員に $0.40、評価込みで $0.60 に達すると次の呼び出しを止める。
+
+### 3. Docker で Redmine の画面を操作する（鍵不要）
+
+Docker と Compose v2 以降を起動しておく。台本の社員がプロジェクターの故障を登録し、返事を部長に報告する。社員用イメージの作成は実測約 10 秒（ビルドキャッシュなし、ベースイメージ取得済み）。初回は別途ダウンロード時間がかかる。
+
+```bash
+npm run worldsim -- run --world worlds/redmine_office.yaml --scenario scenarios/redmine_ticket.yaml --out runs/redmine --llm scripted
+```
+
+**結果を画面で見る**には `npm run studio` を実行し、表示された URL を開く。経費は端末に出た `expense-…`、Redmine は `redmine` を選ぶ。ファイルで読むなら `runs/expense-…/trial-1/digest.md` と `runs/redmine/digest.md`。評価役の指摘は `runs/expense-…/digest.md` にある。[記録の読み方と共有時の注意](docs/artifact-schema.md)
+
 ## 核（VP）
 
 機能を足す・削る・順番を決めるときは、下の目的のどれに効くかで決める。どれにも効かないものは作らない。
@@ -57,75 +90,7 @@
 
 ## 別のアプリに組み込む
 
-アプリの利用者が「この決まりに変えたらどうなるか」を試す機能を作れる。画面は通さず、アプリの操作を渡すと、AI の社員がそれを使って仕事をし、目標ごとの達した割合・困りごと・1 日の流れがオブジェクトで返る。Docker は要らない（Node.js 22.16 以降だけ）。
-
-経費の申請と承認の決まりを比べる見本（[examples/expense](examples/expense)）は、次の手順で動く。AI の鍵が無ければ台本で流れだけを見る。
-
-```bash
-git clone https://github.com/tekalu1/worldsim.git
-cd worldsim
-npm install
-npm run example     # 出た URL（http://127.0.0.1:3000）を開き、「この決まりに変えたらどうなるか」を押す
-```
-
-鍵を環境変数 `WORLDSIM_ANTHROPIC_API_KEY` に入れて起動すると、人物と評価役が本物の AI になる（費用がかかる。上限は決まり 1 つにつき $0.5。`MAX_COST_USD` で変える）。
-
-いちばん小さい例:
-
-```js
-import { office, simulate, scripted } from "worldsim"; // 本物の AI は claudeApi({ apiKey })
-
-const result = await simulate({
-  world: office({ name: "受付", people: [{ id: "sato", name: "佐藤", role: "担当", goal: "見積もりを 1 件送る" }] }),
-  scenario: {
-    name: "見積もり", start: "09:00", stop: { at: "10:00" },
-    goals: [{ name: "見積もりを送れた", when: { app_event: { name: "sent" } } }],
-  },
-  // アプリの操作を、人物の手にする。試行ごとに呼ばれるので、状態はこの中に持つ
-  app: () => ({
-    actions: [{
-      name: "send_quote",
-      description: "見積もりを送る",
-      params: { amount: { type: "number", description: "金額（円）" } },
-      run: ({ amount }) =>
-        amount <= 100_000
-          ? { message: "送りました", events: [{ name: "sent" }] }
-          : { ok: false, message: "10 万円を超える見積もりは、承認が無いと送れません" },
-    }],
-  }),
-  model: scripted({ sato: [{ thought: "送る", action: { type: "send_quote", amount: 80_000 } }, { thought: "", action: { type: "finish" } }] }),
-  judge: false, // 本物の AI なら省くと、評価役が困りごと（result.issues）を挙げる
-});
-console.log(result.goals); // [ { name: '見積もりを送れた', reached: 1, trials: 1, rate: 1 } ]
-```
-
-進み具合（`onProgress`）・中止（`signal`）・費用と回数の上限（`limits`）・前後の比較（`compare`）・自分の AI の呼び方（`Model`）は [docs/architecture.md](docs/architecture.md) の「境目」にある。
-
-## 動かす
-
-要るもの: Docker（Compose v2）、Node.js 22.16 以降。AI を使うときは、Claude API の鍵（環境変数 `WORLDSIM_ANTHROPIC_API_KEY` か `ANTHROPIC_API_KEY`）か、[Claude Code](https://code.claude.com/docs) の `claude` コマンド。鍵があれば API を直接呼び、無ければ `claude` を使う（`--llm cli` で鍵があっても `claude` にする）。付属の世界の多くは Pleiad を使うので、隣に置く（別の場所なら環境変数 `WORLDSIM_PLEIAD_REPO` で指す。`worlds/redmine_office.yaml` は Pleiad が無くても動く）。使う版は世界の `ref` でタグに固定してある。画面が開けないときは、人物を動かす前に止まる。
-
-```bash
-git clone https://github.com/OzEngineJP/pleiad.git
-git clone https://github.com/tekalu1/worldsim.git
-cd worldsim
-npm install
-npm test
-
-# 台本どおりに端から端まで（AI を使わない。初回はイメージのビルドで時間がかかる）
-npm run worldsim -- run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/scripted --llm scripted
-
-# 本物の AI で（鍵があれば Claude API、無ければ claude コマンド）
-export WORLDSIM_ANTHROPIC_API_KEY=...
-npm run worldsim -- run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/first --model haiku --max-run-cost-usd 1
-
-# 記録を画面で見る
-npm run studio
-```
-
-AI を使う実行には、Claude の利用枠か費用がかかる（鍵があると API の料金がかかる）。1 試行の上限は `--max-llm-calls` と `--max-cost-usd`、1 回の実行（試行の合計と評価役）の上限は `--max-run-cost-usd` で決められる。
-
-`runs/` には実行の記録が残る。その中の `checkpoints/` は世界の状態そのもの（対象アプリのトークンとメールの本文を含む）なので、共有しない。
+このリポジトリで `npm pack` を実行し、別のプロジェクトから `npm install <生成された .tgz のパス>` で入れる。**npm にある同名のパッケージは別の製品**。JavaScript と TypeScript の両方で `import { simulate, compare } from "worldsim"` が使える。[組み込みの例と設定](docs/architecture.md#組み込みの口srcindexts)
 
 ## ライセンス
 
