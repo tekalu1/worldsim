@@ -12,7 +12,7 @@ import type { LlmProvider, LlmRequest } from "../src/llm/types.ts";
 import { maskSecrets, type ActorStepRecord } from "../src/core/records.ts";
 import { median, type RunAggregate } from "../src/run-analysis.ts";
 import { parsePwJson, pickClusters } from "../src/specs.ts";
-import { AiStandInSchema, applyStandIn, RELAY_FILE, SETUP_FILE, standInPatches } from "../src/standin.ts";
+import { AiStandInSchema, applyStandIn, RELAY_FILE, SETUP_FILE, standInSlots } from "../src/standin.ts";
 import { autoConcurrency } from "../src/trials.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-p1-"));
@@ -228,15 +228,24 @@ test("countRetries と countRereads: wait は数えない。書いた後の読�
   assert.equal(r.total, 1);
 });
 
-test("applyStandIn: CRLF の写しにも当て、当て所が無ければ止める。中継と設定のファイルを置く", () => {
-  const si = AiStandInSchema.parse({ label: "社内 AI", description: "社内の AI アシスタント", account: "it-admin" });
+/** fake.mjs と agents.mjs の形だけを持つ写し（CRLF）を作る。 */
+function standInCopy(files: Record<string, string>): string {
   const d = tmp();
   fs.mkdirSync(path.join(d, "core", "backends"), { recursive: true });
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(d, "core", "backends", f), text.replace(/\r?\n/g, "\r\n") + "\r\n");
+  return d;
+}
+const standIn = () => AiStandInSchema.parse({ label: "社内 AI", description: "社内の AI アシスタント", account: "it-admin" });
+
+test("applyStandIn: CRLF の写しにも当て、当て所が無ければ止める。中継と設定のファイルを置く", () => {
+  const si = standIn();
+  // いちばん新しい形（どの所も最初の候補）
   const byFile = new Map<string, string[]>();
-  for (const p of standInPatches(si)) for (let i = 0; i < p.count; i++) byFile.set(p.file, [...(byFile.get(p.file) ?? []), p.find]);
-  for (const [f, finds] of byFile) fs.writeFileSync(path.join(d, f), finds.join("\n// --\n").replace(/\n/g, "\r\n") + "\r\n");
+  const patches = standInSlots(si).flatMap((s) => s.variants[0].patches);
+  for (const p of patches) for (let i = 0; i < p.count; i++) byFile.set(p.file, [...(byFile.get(p.file) ?? []), p.find]);
+  const d = standInCopy(Object.fromEntries([...byFile].map(([f, finds]) => [path.basename(f), finds.join("\n// --\n")])));
   const applied = applyStandIn(d, si);
-  assert.equal(applied.length, standInPatches(si).length);
+  assert.equal(applied.length, patches.length);
   const fake = fs.readFileSync(path.join(d, "core/backends/fake.mjs"), "utf8");
   assert.match(fake, /label: "社内 AI",/);
   assert.match(fake, /out\.text = await __worldsimReply\(/);
@@ -244,4 +253,34 @@ test("applyStandIn: CRLF の写しにも当て、当て所が無ければ止め�
   assert.ok(fs.existsSync(path.join(d, RELAY_FILE)) && fs.existsSync(path.join(d, SETUP_FILE)));
   // もう当てた写しには当て所が無いので止まる（Pleiad の版が変わったときに気づける）
   assert.throws(() => applyStandIn(d, si), /差し替えが当たらない/);
+});
+
+const OLD_FAKE = `label: "Fake (test)",
+description: "テスト用のダミー。LLM は呼ばない",
+return { loggedIn: true, detail: "テスト用のダミー" };
+auth.account = "tester";
+"": { label: "既定に従う", note: "テスト用の既定" },
+      } else {
+        out.text = text.startsWith("echo:") ? text.slice(5).trim() : text;
+        await say(emit, out.text, out.uuid);
+      }`;
+
+test("applyStandIn: 古い版の形にも当てる（返事はオウム返しの所、短い名前はファイルがあれば）", () => {
+  const si = standIn();
+  // エージェントの一覧のファイルが無い版
+  const oldest = standInCopy({ "fake.mjs": OLD_FAKE });
+  applyStandIn(oldest, si);
+  const fake = fs.readFileSync(path.join(oldest, "core/backends/fake.mjs"), "utf8");
+  assert.match(fake, /out\.text = await __worldsimReply\(\{ text, sessionId: id, cwd, model, history: s\.messages \}\);/);
+  assert.match(fake, /detail: "社内の AI アシスタント"/);
+  // 一覧はあるが、bundledPackage の無い版
+  const old = standInCopy({ "fake.mjs": OLD_FAKE, "agents.mjs": "  fake: {\n    module: './fake.mjs',\n    shortLabel: null," });
+  applyStandIn(old, si);
+  assert.match(fs.readFileSync(path.join(old, "core/backends/agents.mjs"), "utf8"), /shortLabel: "社内 AI",/);
+  // 一覧があるのに知らない形なら止める
+  const moved = standInCopy({ "fake.mjs": OLD_FAKE, "agents.mjs": "export const AGENTS = {};" });
+  assert.throws(() => applyStandIn(moved, si), /差し替えが当たらない（短い名前）/);
+  // 新しい形（審査モードの分岐がある）の当て所が変わったときは、古い形では当てずに止める
+  const changed = standInCopy({ "fake.mjs": `${OLD_FAKE}\nconst plain = isReviewMode();` });
+  assert.throws(() => applyStandIn(changed, si), /差し替えが当たらない（返事の出どころ）/);
 });

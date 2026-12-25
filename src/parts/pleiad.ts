@@ -4,11 +4,11 @@ import { z } from "zod";
 import type { EventKind, ServiceKind, WorldParts } from "../core/parts.ts";
 import type { World } from "../core/schema.ts";
 import { AiStandInSchema } from "../standin.ts";
-import type { AppSpec } from "./app.ts";
+import { checkSteps, readySpec, ReadySchema, resolveSeed, SeedSchema, StepSchema, type AppSpec } from "./app.ts";
 import type { ContainerSpec } from "./containers.ts";
 import { PLEIAD_CAUSE_HINTS } from "./pleiad-causes.ts";
 
-export const PleiadServiceSchema = z.object({
+export const PleiadServiceSchema = z.strictObject({
   kind: z.literal("pleiad"),
   /** 対象アプリのリポジトリ（git archive の元）。 */
   repo: z.string(),
@@ -18,6 +18,12 @@ export const PleiadServiceSchema = z.object({
   env: z.record(z.string(), z.string()).default({}),
   /** AI バックエンドの代役（.cache の写しにだけ当てる差し替え。src/standin.ts）。省くと fake のまま。 */
   ai_stand_in: AiStandInSchema.optional(),
+  /** 世界を立てるとき、Pleiad を起こす前に /data などへ置くファイル（from は World のフォルダーから）。 */
+  seed: z.array(SeedSchema).default([]),
+  /** 立ち上がった後、始める前に流す準備。http の path には {{token}} を書ける。 */
+  setup: z.array(StepSchema).default([]),
+  /** 立ち上がって使える状態かの確かめ（省くと画面が 200 で開けるまで）。 */
+  ready: ReadySchema,
   /** 途中で入れ替えられる版（git の版・環境変数の違い）。"initial" は始めの版の呼び名。 */
   versions: z.record(z.string(), z.strictObject({ ref: z.string().optional(), env: z.record(z.string(), z.string()).default({}) })).default({}),
 });
@@ -53,7 +59,7 @@ export const pleiadConfigKind: EventKind<PleiadConfigAction> = {
 };
 
 /** 立てる形にする。commit は ref を固めたもの（解決できなければ null で、イメージを作るときに誤りになる）。 */
-export function pleiadApp(id: string, s: PleiadService, repo: string, commit: string | null, resolveRef: (repo: string, ref: string) => string | null, errors: string[]): AppSpec {
+export function pleiadApp(id: string, s: PleiadService, repo: string, commit: string | null, resolveRef: (repo: string, ref: string) => string | null, errors: string[], worldDir: string): AppSpec {
   const container = (ref: string, env: Record<string, string>): ContainerSpec => ({
     build: { context: repo, dockerfile: "Dockerfile", recipe: "pleiad", args: {}, ref, paths: ["package.json", "package-lock.json", "core", "web", "assets", "skills", "scripts", "vite.config.mjs"], ...(s.ai_stand_in ? { stand_in: s.ai_stand_in } : {}) },
     environment: {
@@ -84,11 +90,15 @@ export function pleiadApp(id: string, s: PleiadService, repo: string, commit: st
     if (v.ref !== undefined && !at) errors.push(`services.${id}.versions.${name}: git の版 ${v.ref} が ${repo} に無い`);
     versions[name] = { containers: { [id]: container(at ?? "", { ...s.env, ...v.env }) }, setup: [] };
   }
+  const containers = { [id]: container(commit ?? "", s.env) };
+  const webPath = "/?token={token}";
+  checkSteps(s.setup, `services.${id}.setup`, containers, errors, ["token"]);
   return {
-    // 立ち上がりは healthcheck で見る（画面の URL は、ブラウザーでない呼び出しには 404 を返す）
-    web: { container: id, port: s.port, path: "/?token={token}", ready_timeout: 180 },
-    containers: { [id]: container(commit ?? "", s.env) },
-    setup: [],
+    // 画面はブラウザーで開いて確かめる（ブラウザーでない呼び出しには 404 を返す）
+    web: { container: id, port: s.port, path: webPath, ready: readySpec(s.ready, webPath) },
+    containers,
+    seed: resolveSeed(s.seed, { base: worldDir, containers, web: id, where: `services.${id}`, errors }),
+    setup: s.setup,
     permissions: {},
     versions,
     token: { env: "AGENT_HOST_TOKEN", log: "[?&]token=([A-Za-z0-9._~-]+)" },
