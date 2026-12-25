@@ -150,6 +150,23 @@ describe("選択の一覧と日付の欄（文字だけ）", () => {
     const shown = Array.from({ length: 50 }, (_, i) => `  - option "行${i}" [ref=e${i + 10}]`).join("\n");
     assert.equal(S.trimSnapshot(shown), shown);
   });
+
+  test("長すぎる画面は、中身の無い入れ物を省き、それでも超えれば末尾の送信ボタンを残して中ほどを省く", () => {
+    const tools = (n: number) => Array.from({ length: n }, (_, i) => `    - button "装飾の道具 ${i}" [ref=e${i + 100}]`);
+    const short = ['- generic [ref=e1]:', '  - button "保存" [ref=e2] [cursor=pointer]', "  - log [ref=e3]"].join("\n");
+    assert.equal(S.trimSnapshot(short), short.replace(" [cursor=pointer]", ""), "収まる画面は変えない");
+
+    const wrappers = Array.from({ length: 400 }, (_, i) => `  - generic [ref=e${i + 1000}]:`);
+    const clickable = "  - generic [ref=e9] [cursor=pointer]:";
+    const folded: string = S.trimSnapshot([...wrappers, clickable, "  - log [ref=e3]", '  - button "送信" [ref=e2]'].join("\n"));
+    assert.equal(folded, ['  - generic [ref=e9]:', '  - button "送信" [ref=e2]'].join("\n"));
+
+    const long: string = S.trimSnapshot(['- textbox "件名" [ref=e1]', ...tools(600), '- button "送信" [ref=e2]'].join("\n"));
+    assert.ok(long.startsWith('- textbox "件名" [ref=e1]\n'), long.slice(0, 200));
+    assert.ok(long.endsWith('- button "送信" [ref=e2]'), long.slice(-200));
+    assert.ok(long.includes("…(中ほどは省略)"));
+    assert.ok(long.length <= 9100 && long.split("\n").length <= 451, String(long.length));
+  });
 });
 
 const EXE = [
