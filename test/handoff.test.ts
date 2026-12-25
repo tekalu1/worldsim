@@ -106,7 +106,7 @@ function makeRun(): string {
   const cluster = (id: string, title: string, cause: string, index: number) => ({ id, title, cause, severity: "high", members: [{ trial: 1, index }], trials: [1], k: 1, n: 1, rate: 1 });
   wj(path.join(run, "judge.json"), {
     run_dir: run, model: "m", n: 1, llm: { calls: 0, cost_usd: 0, wall_ms: 0 },
-    trials: [{ trial: 1, dir: "runs\\r1\\trial-01", model: "m", findings: [finding("保存しただけで送ったと出る", "app_ux", { visual_check: { result: "human_reproducible" } }), finding("頼んだ内容が行き違う", "work_process"), finding("ref が古い", "simulation_artifact")], rejected: [], llm: {} }],
+    trials: [{ trial: 1, dir: "runs\\r1\\trial-01", model: "m", findings: [finding("保存しただけで送ったと出る", "app_ux", { visual_check: { result: "human_reproducible" }, root_cause: "知らせの文が保存と送信で同じ" }), finding("頼んだ内容が行き違う", "work_process"), finding("ref が古い", "simulation_artifact")], rejected: [], llm: {} }],
     clusters: [cluster("c1", "保存しただけで送ったと出る", "app_ux", 0), cluster("c2", "頼んだ内容が行き違う", "work_process", 1), cluster("c3", "ref が古い", "simulation_artifact", 2)],
   });
   return run;
@@ -174,6 +174,8 @@ test("包み: 事実と読み取りを分け、テストと次のコマンドを
   for (const heading of ["## 次にすること", "## 直ったと言える条件", "## 起きたこと（記録の事実）", "## AI の評価役の読み取り（事実ではなく、推測を含む）", "## 確かでないこと"]) assert.ok(md.includes(heading), heading);
   assert.match(md, /cli\.js" verify ".*c1" --app app=.* --test-only/);
   assert.match(md, /HTTP の失敗 500 POST http:\/\/app:8080\/x\?token=\*\*\*/);
+  // 評価役の原因の見立ては、推測の節にだけ置く
+  assert.ok(md.indexOf("原因の見立て: 知らせの文が保存と送信で同じ") > md.indexOf("## AI の評価役の読み取り"));
   // 仕事の流れの課題は、決まりや手順書を直す道を示し、やり取りを材料として持つ
   assert.match(work, /アプリの直しとは限らない/);
   assert.match(work, /a1@example\.test → a2@example\.test: メール 件名「相談」/);
@@ -196,6 +198,9 @@ test("確かめ直しの判定: テストと比較の両方を見る。知らな
   const grouped = verifyVerdict({ test: null, diff: { status: "continuing", rate_change: 0, a_members: ["c2", "c3"] } });
   assert.equal(grouped.verdict, "言えない");
   assert.match(grouped.reason, /c2・c3/);
+  // まだ起きたときは、比較が何と結び付けたかを読めるようにする
+  const matched = verifyVerdict({ test: "passed", diff: { status: "continuing", rate_change: 0, b: { title: "別の知らせ" }, match: { reason: "原因の鍵が一致" } } });
+  assert.match(matched.reason, /「別の知らせ」（根拠: 原因の鍵が一致）/);
 });
 
 test("直した版の指し方: フォルダー・版の名前・git の版と環境変数。元の World は変えない", () => {
