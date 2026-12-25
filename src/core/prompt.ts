@@ -64,6 +64,8 @@ export interface HistoryEntry {
 
 export interface ObservationInput {
   now: number;
+  /** 同じ部屋で、席にいない人の名前。 */
+  emptySeats?: string[];
   history: HistoryEntry[];
   newMailCount: number;
   /** 新しく届いたメールの通知（差出人・件名だけ。メールソフトの通知と同じ程度）。 */
@@ -91,6 +93,7 @@ export function renderReadMemory(entries: ReadMemoryEntry[]): string {
 export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: string; observation: string } {
   const obs: string[] = [];
   obs.push(`## いまの時刻\n${formatClock(o.now).slice(0, 5)}`);
+  if (o.emptySeats?.length) obs.push(`## 部屋の様子\n${o.emptySeats.map((n) => `- ${n}の席には誰もいません。`).join("\n")}`);
   if (o.notes?.length) obs.push(`## 自分のメモ（自分で書いたもの）\n${o.notes.map((n) => `- ${n}`).join("\n")}`);
   if (o.readMemory?.length) obs.push(renderReadMemory(o.readMemory));
   const news: string[] = [];

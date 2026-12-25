@@ -27,8 +27,10 @@ export interface RunContext {
   /** 聞こえた say（宛先 Actor ごとの待ち行列）。 */
   heard: Map<string, HeardRecord[]>;
   wake(actorId: string): void;
-  /** この Actor の声が届く（同じ Location、または access で繋がる）ほかの Actor。 */
-  listenersOf(actorId: string): { id: string; name: string }[];
+  /** この Actor の声が届く（同じ Location、または access で繋がる）ほかの Actor。away は席にいない（欠勤中）。 */
+  listenersOf(actorId: string): { id: string; name: string; away?: boolean }[];
+  /** 同じ Location の人のうち、席にいない人の名前（見れば分かること）。 */
+  emptySeats?(actorId: string): string[];
   actorByAddress(addr: string): string | undefined;
   /** メール・ファイルが動いた。Scenario の条件を評価し直してほしい。 */
   markDirty(): void;
@@ -121,6 +123,23 @@ export interface ActorState {
   readMemory?: ReadMemoryEntry[];
   /** Phase 2c: reactive の Actor が対応の最中。false なら出さない。 */
   engaged?: boolean;
+  /** 欠勤中の控え。欠勤していなければ出さない。 */
+  absence?: Absence;
+}
+
+/** 欠勤の控え（changes.ts が書き、Actor の状態として Checkpoint に残る）。 */
+export interface Absence {
+  /** いなくなる時刻。手の途中で欠勤になったら、その手が終わる時刻。 */
+  since: number;
+  auto_reply?: string;
+  /** 欠勤の前から何もすることが無かった。 */
+  was_idle: boolean;
+  /** 見終えたメール（欠勤の時点で届いていたものと、欠勤中に数えたもの）。 */
+  seen: string[];
+  /** 欠勤中に届いて、読まれずに待っているメール。 */
+  held: string[];
+  /** 自動返信を返し終えた相手。 */
+  replied: string[];
 }
 
 /** 呼び名（id・名前・名前の一部に「さん」を付けたもの）から、1 人に決まる人。 */
@@ -159,8 +178,15 @@ export class ActorRuntime implements EngineActor {
   private readMemory: ReadMemoryEntry[] = [];
   /** reactive の Actor が、メール・声かけに対応している最中（finish か wait で false に戻る）。 */
   private engaged = false;
+  /** 欠勤中なら控え。いない間は takeTurn が呼ばれない（engine.suspend）。 */
+  absence: Absence | null = null;
   llmCalls = 0;
   llmWallMs = 0;
+
+  /** 時刻 now に席にいないか。欠勤になっても、手の途中の間はまだ席にいる。 */
+  awayAt(now: number): boolean {
+    return this.absence !== null && now >= this.absence.since;
+  }
 
   /** 今ブラウザーで開いているページのホスト（無ければ null）。 */
   get browserHost(): string | null {
@@ -245,6 +271,7 @@ export class ActorRuntime implements EngineActor {
       : null;
     const obsInput = {
       now,
+      emptySeats: ctx.emptySeats?.(this.id) ?? [],
       history: this.history.slice(-12),
       newMailCount: unseen,
       newMail,
@@ -417,18 +444,23 @@ export class ActorRuntime implements EngineActor {
         ctx.log.fact(now, "actor_finished", { actor: this.id, step });
         return { ok: true, kind: "finish", text: "作業を終えました。", idle: true };
       case "say": {
-        const ls = ctx.listenersOf(this.id);
+        const all = ctx.listenersOf(this.id);
+        // 席にいない人には届かない（後から聞くこともない）
+        const ls = all.filter((l) => !l.away);
+        const absent = all.filter((l) => l.away);
         const target = a.to ? findPerson(this.world, a.to) : undefined;
         // to は話しかけた相手（World の人なら id、当てはまらなければ書かれたまま、全員に向けたものは null）
-        ctx.log.fact(now, "say", { actor: this.id, step, to: target?.id ?? a.to ?? null, text: a.text, heard_by: ls.map((l) => l.id) });
-        if (!ls.length) return { ok: true, kind: "say", text: "（声が届く範囲に誰もいない）" };
+        ctx.log.fact(now, "say", { actor: this.id, step, to: target?.id ?? a.to ?? null, text: a.text, heard_by: ls.map((l) => l.id), ...(absent.length ? { absent: absent.map((l) => l.id) } : {}) });
+        const missed = absent.filter((l) => !ls.length || l.id === target?.id).map((l) => l.name);
+        const note = missed.length ? `（${missed.join("、")}は席にいません）` : "";
+        if (!ls.length) return { ok: true, kind: "say", text: note || "（声が届く範囲に誰もいない）" };
         for (const l of ls) {
           const q = ctx.heard.get(l.id) ?? [];
           q.push({ from: this.actor.name, ...(a.to ? { to: l.id === target?.id ? "あなた" : (target?.name ?? a.to) } : {}), text: a.text });
           ctx.heard.set(l.id, q);
           ctx.wake(l.id);
         }
-        return { ok: true, kind: "say", text: `${ls.map((l) => l.name).join("、")}に伝えました。` };
+        return { ok: true, kind: "say", text: `${ls.map((l) => l.name).join("、")}に伝えました。${note}` };
       }
       default:
     }
@@ -677,6 +709,7 @@ export class ActorRuntime implements EngineActor {
       // 2c の状態。既定の値（空・false）のときは出さず、2b の Checkpoint とキーの並びも digest も変えない
       ...(this.readMemory.length ? { readMemory: this.readMemory.map((e) => ({ ...e })) } : {}),
       ...(this.engaged ? { engaged: true } : {}),
+      ...(this.absence ? { absence: structuredClone(this.absence) } : {}),
     };
   }
 
@@ -699,6 +732,7 @@ export class ActorRuntime implements EngineActor {
     this.notes = [...s.notes];
     this.readMemory = (s.readMemory ?? []).map((e) => ({ ...e }));
     this.engaged = Boolean(s.engaged);
+    this.absence = s.absence ? structuredClone(s.absence) : null;
   }
 
   /** 戻した直後、開いていたページを新しいブラウザーで開き直し、画面の一覧（ref）を今のものに揃える。 */

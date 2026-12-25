@@ -101,9 +101,10 @@ test("変化の種類は形を検証し、実行環境が起こせないもの�
   const events = changes.map((action, i) => ({ id: `c${i}`, type: "state_change", at: "09:30", action }));
   const scenario = parseScenario(rawScenario(events), w, parts);
   const env = new MemoryEnvironment(w);
-  assert.deepEqual(unsupportedEvents(scenario, env).map((u) => u.kind), changes.map((c) => c.kind));
+  // 欠勤・復帰・依頼の集中・決まりの変更は中核が起こすので、実行環境が持っていなくてよい
+  assert.deepEqual(unsupportedEvents(scenario, env).map((u) => u.kind), ["permission_change"]);
   const store = new MemoryStore();
-  await assert.rejects(runWorld({ world: w, scenario, env, store, llm: script(), runId: "t2" }), /起こせない出来事.*absence/);
+  await assert.rejects(runWorld({ world: w, scenario, env, store, llm: script(), runId: "t2" }), /起こせない出来事.*permission_change/);
   assert.equal(store.files.size, 0, "始める前に止まる");
 
   const bad = (action: object) => () => parseScenario(rawScenario([{ id: "bad", type: "state_change", at: "09:30", action }]), w, parts);
@@ -116,14 +117,14 @@ test("変化の種類は形を検証し、実行環境が起こせないもの�
 
 test("環境に出来事の起こし方を足すと、その種類を使える", async () => {
   const w = world();
-  const scenario = parseScenario(rawScenario([{ id: "off", type: "state_change", at: "09:00", action: { kind: "absence", actor: "baba" } }]), w, parts);
+  const scenario = parseScenario(rawScenario([{ id: "off", type: "state_change", at: "09:00", action: { kind: "permission_change", actor: "baba", revoke: ["approve"] } }]), w, parts);
   const fired: string[] = [];
-  const env = new MemoryEnvironment(w, { events: { absence: async (e) => (fired.push(e.id), { ok: true, actor: "baba" }) } });
+  const env = new MemoryEnvironment(w, { events: { permission_change: async (e) => (fired.push(e.id), { ok: true, actor: "baba" }) } });
   const store = new MemoryStore();
   await runWorld({ world: w, scenario, env, store, llm: script(), runId: "t3" });
   assert.deepEqual(fired, ["off"]);
   const fact = readJsonl<any>(store, "facts.jsonl").find((f) => f.event_id === "off");
-  assert.equal(fact.kind, "absence");
+  assert.equal(fact.kind, "permission_change");
   assert.equal(fact.actor, "baba");
 });
 
