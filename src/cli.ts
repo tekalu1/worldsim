@@ -223,6 +223,10 @@ async function main(): Promise<number> {
     const { runSimulation } = await import("./run.ts");
     const summary = await runSimulation({ ...common, outDir: values.out, keep: values.keep });
     console.log(JSON.stringify(summary, null, 2));
+    if (summary.script_failures) {
+      console.error(`台本の手が失敗したので、実走は失敗です: ${summary.script_failures.join(" / ")}`);
+      return 1;
+    }
     return 0;
   }
 

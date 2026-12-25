@@ -116,7 +116,7 @@ export class Infra {
   container = (svc: string) => containerName(this.runId, svc);
 
   /** イメージの名前だけを決める（ビルドしない）。 */
-  private imageNames(): { wsDir: string; short: string; suffix: string } {
+  private imageNames(): { wsDir: string; short: string; siSuffix: string } {
     const wsDir = path.join(this.root, "workstation");
     const h = createHash("sha256");
     for (const f of ["Dockerfile", "package.json", "agent.mjs", "refs.mjs", "screen.mjs"]) h.update(fs.readFileSync(path.join(wsDir, f)));
@@ -132,10 +132,12 @@ export class Infra {
     if (!commit) throw new Error(`Pleiad の ref を解決できない: ${repo} ${this.rw.resolved.pleiad.ref}`);
     const short = commit.slice(0, 12);
     const si = this.standIn;
-    // 代役を当てる版は、差し替えの中身のハッシュをタグと展開先に入れる（素の版と混ざらない）
-    const suffix = si ? `-si${standInHash(si)}` : "";
-    this.pleiadImage = `worldsim/pleiad:${short}${suffix}`;
-    return { wsDir, short, suffix };
+    // Dockerfile を直したら作り直すように、中身のハッシュをタグに入れる。
+    // 代役を当てる版は、差し替えの中身のハッシュもタグと展開先に入れる（素の版と混ざらない）
+    const df = createHash("sha256").update(fs.readFileSync(path.join(this.root, "docker", "pleiad.Dockerfile"))).digest("hex").slice(0, 8);
+    const siSuffix = si ? `-si${standInHash(si)}` : "";
+    this.pleiadImage = `worldsim/pleiad:${short}-d${df}${siSuffix}`;
+    return { wsDir, short, siSuffix };
   }
 
   hasDesktopWorkstation(): boolean {
@@ -161,7 +163,7 @@ export class Infra {
   /** イメージを用意する（Pleiad は版固定の git archive から、Workstation は内容ハッシュのタグで）。 */
   async prepareImages(log: (m: string) => void = () => {}): Promise<void> {
     // --- Workstation ---
-    const { wsDir, short, suffix } = this.imageNames();
+    const { wsDir, short, siSuffix } = this.imageNames();
     if ((await docker(["image", "inspect", this.workstationImage])).code === 0) {
       this.timings.workstation_build_cached = true;
     } else {
@@ -186,18 +188,17 @@ export class Infra {
       this.timings.pleiad_build_cached = true;
       return;
     }
-    const ctxDir = path.join(this.root, ".cache", `pleiad-${short}${suffix}`);
+    const ctxDir = path.join(this.root, ".cache", `pleiad-${short}${siSuffix}`);
     const t0 = Date.now();
-    if (!fs.existsSync(path.join(ctxDir, "package.json"))) {
-      fs.rmSync(ctxDir, { recursive: true, force: true });
-      fs.mkdirSync(ctxDir, { recursive: true });
-      log(`git archive ${short} → ${ctxDir}`);
-      await gitArchiveExtract(repo, commit!, ctxDir, ["package.json", "package-lock.json", "core", "web", "assets", "skills"]);
-      if (si) {
-        const applied = applyStandIn(ctxDir, si);
-        fs.writeFileSync(path.join(ctxDir, "WORLDSIM_STAND_IN.json"), JSON.stringify({ stand_in: si, applied }, null, 2));
-        log(`AI の代役を当てた（${applied.length} 箇所）: ${ctxDir}`);
-      }
+    // イメージが無いときは毎回取り出し直す（前の版の Dockerfile が取り出した分では足りないことがある）
+    fs.rmSync(ctxDir, { recursive: true, force: true });
+    fs.mkdirSync(ctxDir, { recursive: true });
+    log(`git archive ${short} → ${ctxDir}`);
+    await gitArchiveExtract(repo, commit!, ctxDir, PLEIAD_PATHS);
+    if (si) {
+      const applied = applyStandIn(ctxDir, si);
+      fs.writeFileSync(path.join(ctxDir, "WORLDSIM_STAND_IN.json"), JSON.stringify({ stand_in: si, applied }, null, 2));
+      log(`AI の代役を当てた（${applied.length} 箇所）: ${ctxDir}`);
     }
     log(`Pleiad イメージをビルド: ${this.pleiadImage}`);
     await dockerOk(["build", "-f", path.join(this.root, "docker", "pleiad.Dockerfile"), "-t", this.pleiadImage, ctxDir], { timeoutMs: 900_000 });
@@ -327,7 +328,17 @@ export class Infra {
   }
 }
 
-function gitArchiveExtract(repo: string, commit: string, dir: string, paths: string[]): Promise<void> {
+/**
+ * Pleiad のイメージに要るもの（実行する分と、画面のビルドに要る分）。版に無いものは飛ばす。
+ * 全体は取り出さない（リンクを含むフォルダーがあり、Windows では展開に失敗する）。
+ */
+const PLEIAD_PATHS = ["package.json", "package-lock.json", "core", "web", "assets", "skills", "scripts", "vite.config.mjs"];
+
+function gitArchiveExtract(repo: string, commit: string, dir: string, wanted: string[]): Promise<void> {
+  const top = spawnSync("git", ["-C", repo, "ls-tree", "--name-only", commit], { encoding: "utf8", windowsHide: true });
+  if (top.status !== 0) return Promise.reject(new Error(`git ls-tree が失敗: ${top.stderr.slice(0, 400)}`));
+  const present = new Set(top.stdout.split("\n"));
+  const paths = wanted.filter((p) => present.has(p));
   return new Promise((resolve, reject) => {
     const g = spawn("git", ["-C", repo, "archive", "--format=tar", commit, ...paths], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const t = spawn("tar", ["-x", "-C", dir], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });

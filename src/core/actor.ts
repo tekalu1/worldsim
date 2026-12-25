@@ -551,7 +551,7 @@ export class ActorRuntime implements EngineActor {
       return { ...base, ok: false, errorCode: code, errorDetail: r.error?.detail, blocked: driverSide ? (code === "BAD_REF" ? "bad_ref" : "driver_error") : undefined, text: `うまくいきませんでした: ${r.error?.message ?? code}` };
     }
     // action_note: Workstation が確かめた、その 1 手の結果（「「メッセージ」の欄に入れました。」など）。無ければ一般の言葉
-    const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string; action_note?: string };
+    const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string; action_note?: string; status?: number | null; nav_error?: string };
     this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot };
     let shotPath: string | undefined;
     if (res.screenshot_b64) {
@@ -573,8 +573,10 @@ export class ActorRuntime implements EngineActor {
       ctx.log.fact(now, "same_screen_dwell", { actor: this.id, step, count: this.dwell.count, first_step: this.dwell.first, url: res.url, title: res.title, screenshot: shotPath });
     }
     const snapPath = ctx.log.saveSnapshot(`${String(step).padStart(3, "0")}-${this.id}.txt`, `${res.title}\n${res.url}\n\n${res.snapshot}`);
-    const nav = a.type === "goto" ? `開きました（HTTP ${(res as any).status ?? "?"}）。` : a.type === "look" ? "画面を見ました。" : (res.action_note ?? "操作しました。");
-    return { ...base, ok: true, text: nav, screenshot: shotPath, snapshot: snapPath };
+    // 開けなかった・エラーのページ（HTTP 400 以上）は、失敗した操作として数える
+    const navCode = a.type !== "goto" ? undefined : res.nav_error ? "NAV_FAILED" : (res.status ?? 0) >= 400 ? "HTTP_ERROR" : undefined;
+    const nav = a.type === "goto" ? (res.nav_error ? `開けませんでした: ${res.nav_error}` : `開きました（HTTP ${res.status ?? "?"}）。`) : a.type === "look" ? "画面を見ました。" : (res.action_note ?? "操作しました。");
+    return { ...base, ok: !navCode, errorCode: navCode, text: nav, screenshot: shotPath, snapshot: snapPath };
   }
 
   // ------------------------------------------------------------------

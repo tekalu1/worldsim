@@ -8,7 +8,8 @@ infrastructure:
     pleiad:
       kind: pleiad
       repo: ../pleiad
-      ref: HEAD
+      # 動くことを確かめた版に固定する（Pleiad の変化で見本が壊れないように。上げるときは台本の実走で確かめる）
+      ref: v0.49.4
       ai_stand_in:
         mode: relay
         label: 社内 AI

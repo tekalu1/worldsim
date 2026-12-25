@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { parse } from "yaml";
 import { loadWorld, resolveWorld } from "../src/load.ts";
 import { containerName, generateCompose, projectName } from "../src/infra/compose.ts";
+import { screenProblem } from "../src/infra/ready.ts";
 
 const make = (runId = "Run_01") => {
   const { world, baseDir } = loadWorld(path.resolve("worlds/pleiad_team.yaml"));
@@ -80,4 +81,13 @@ test("web_app は別の Service として立ち、Workstation の対象 host に
 test("YAML に直列化できて、読み戻しても同じ", () => {
   const { compose, yaml } = make();
   assert.deepEqual(parse(yaml), JSON.parse(JSON.stringify(compose)));
+});
+
+test("画面が出ないアプリは、何が返ったかが分かる（世界を立てた直後の確かめ）", () => {
+  const ok = { status: 200, text: "新しい会話", broken: [] };
+  assert.equal(screenProblem(ok), null);
+  assert.equal(screenProblem({ ...ok, status: 404, text: "not found" }), "HTTP 404「not found」");
+  assert.match(screenProblem({ ...ok, broken: [{ url: "http://pleiad:7420/generated/react.mjs?token=abc123", status: 404 }] })!, /画面の部品が読めない: HTTP 404 .*token=\*\*\*$/);
+  assert.match(screenProblem({ ...ok, text: "  " })!, /何も出ない/);
+  assert.match(screenProblem({ status: null, error: "net::ERR_CONNECTION_REFUSED", text: "", broken: [] })!, /開けない（net::ERR_CONNECTION_REFUSED）/);
 });

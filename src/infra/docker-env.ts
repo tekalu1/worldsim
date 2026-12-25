@@ -25,6 +25,7 @@ import type { ResolvedWorld } from "../load.ts";
 import type { PleiadConfigAction } from "../parts/pleiad.ts";
 import { AiRelay, cannedReply, relayPrompt, relaySystem, type RelayRequest } from "../standin.ts";
 import type { Infra } from "./infra.ts";
+import { assertScreen } from "./ready.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const FALLBACK = "（応答を取得できませんでした。少し時間をおいて、もう一度送ってください）";
@@ -98,6 +99,9 @@ export class DockerEnvironment implements Environment {
     }
     await infra.up();
     this.infraOk = true;
+    // 人が使うアプリの画面（対象アプリと web_app）が出ないなら、人物を動かさずに止める
+    const urls = this.serviceUrls();
+    for (const id of [infra.pleiadId, ...Object.keys(this.o.rw.resolved.web_apps ?? {})]) await assertScreen(this.rpc0, id, urls[id]);
     run.log.fact(run.startMs, "infra_ready", { ...infra.timings });
     run.say(`[infra ${run.runId}] ready: up→ready ${infra.timings.up_to_ready_ms} ms`);
   }

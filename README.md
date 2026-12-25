@@ -54,7 +54,7 @@
 
 ## 動かす
 
-要るもの: Docker（Compose v2）、Node.js 22.16 以降。AI を使うときは、Claude API の鍵（環境変数 `WORLDSIM_ANTHROPIC_API_KEY` か `ANTHROPIC_API_KEY`）か、[Claude Code](https://code.claude.com/docs) の `claude` コマンド。鍵があれば API を直接呼び、無ければ `claude` を使う（`--llm cli` で鍵があっても `claude` にする）。付属の世界は Pleiad を使うので、隣に置く（別の場所なら環境変数 `WORLDSIM_PLEIAD_REPO` で指す）。
+要るもの: Docker（Compose v2）、Node.js 22.16 以降。AI を使うときは、Claude API の鍵（環境変数 `WORLDSIM_ANTHROPIC_API_KEY` か `ANTHROPIC_API_KEY`）か、[Claude Code](https://code.claude.com/docs) の `claude` コマンド。鍵があれば API を直接呼び、無ければ `claude` を使う（`--llm cli` で鍵があっても `claude` にする）。付属の世界は Pleiad を使うので、隣に置く（別の場所なら環境変数 `WORLDSIM_PLEIAD_REPO` で指す）。使う版は世界の `ref` でタグに固定してある。画面が開けないときは、人物を動かす前に止まる。
 
 ```bash
 git clone https://github.com/OzEngineJP/pleiad.git

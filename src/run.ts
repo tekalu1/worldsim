@@ -72,6 +72,8 @@ export interface TrialSummary {
   llm_share: number;
   browser_op_success_rate: number | null;
   actor_blocked_rate: number | null;
+  /** 台本（scripted）の手のうち失敗したもの。台本は全部の手が通る前提なので、1 つでもあれば実走は失敗。 */
+  script_failures?: string[];
 }
 
 export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
@@ -156,6 +158,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
   });
 
   const m = r.metrics;
+  const failures = llm.name === "scripted" ? r.facts.filter((f) => f.type === "action_result" && f.ok === false).map((f) => `${f.actor} の ${f.step} 手目 ${f.desc}（${f.error_code ?? "失敗"}）`) : [];
   return {
     run_id: runId,
     trial: o.trial ?? null,
@@ -168,5 +171,6 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
     llm_share: m.wall.llm_share,
     browser_op_success_rate: m.browser_ops.success_rate,
     actor_blocked_rate: m.actor_blocked.rate,
+    ...(failures.length ? { script_failures: failures } : {}),
   };
 }

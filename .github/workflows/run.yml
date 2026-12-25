@@ -1,9 +1,12 @@
-# 手で始める実走。Docker の世界をランナーに立てて流し、runs/ を成果物に残す。
-# 自動では走らせない（api は費用がかかる。手で始められるのは、書き込みの権限がある人だけ）。
+# 実走。Docker の世界をランナーに立てて流し、runs/ を成果物に残す。
+# main への push では台本の実走を 1 本流す（AI なし。画面が開けること・台本の手が通ることの確かめ）。PR では流さない。
+# AI の実走（api）は手で始める（費用がかかる。手で始められるのは、書き込みの権限がある人だけ）。
 # 公開のリポジトリなので、実行の記録・要約・成果物は誰でも読める。
 # 鍵はリポジトリの秘密 WORLDSIM_ANTHROPIC_API_KEY。ランナーに claude は無いので、口は api か scripted（台本。AI なし）。
 name: 実走
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       world:
@@ -30,32 +33,30 @@ on:
         description: 走らせた後に評価役で分析する（api のときだけ）
         type: boolean
         default: false
-      pleiad_ref:
-        description: 対象の Pleiad の版（ブランチ・タグ・コミット）
-        default: main
 permissions:
   contents: read
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # 入力はシェルの文に直接埋めず、環境変数で渡す
+    # 入力はシェルの文に直接埋めず、環境変数で渡す。push では入力が空なので、ここの値（台本を 1 本）になる
     env:
-      WORLD: ${{ inputs.world }}
-      SCENARIO: ${{ inputs.scenario }}
-      RUNS: ${{ inputs.runs }}
+      WORLD: ${{ inputs.world || 'worlds/pleiad_team.yaml' }}
+      SCENARIO: ${{ inputs.scenario || 'scenarios/first_task.yaml' }}
+      RUNS: ${{ inputs.runs || '1' }}
       PARALLEL: ${{ inputs.parallel }}
-      MAX_COST_USD: ${{ inputs.max_cost_usd }}
-      WORLDSIM_LLM: ${{ inputs.llm }}
+      MAX_COST_USD: ${{ inputs.max_cost_usd || '1' }}
+      WORLDSIM_LLM: ${{ inputs.llm || 'scripted' }}
       OUT: runs/actions-${{ github.run_number }}-${{ github.run_attempt }}
       WORLDSIM_PLEIAD_REPO: ${{ github.workspace }}/pleiad-src
     steps:
       - uses: actions/checkout@v7
+      # 版は World の services.pleiad.ref で決まる。固定したタグを取り出せるように、タグと履歴ごと取る
       - name: 対象の Pleiad（公開リポジトリ）
         uses: actions/checkout@v7
         with:
           repository: OzEngineJP/pleiad
-          ref: ${{ inputs.pleiad_ref }}
+          fetch-depth: 0
           path: pleiad-src
           persist-credentials: false
       - uses: actions/setup-node@v7
@@ -68,7 +69,7 @@ jobs:
         run: free -m
       - name: 実走
         env:
-          WORLDSIM_ANTHROPIC_API_KEY: ${{ secrets.WORLDSIM_ANTHROPIC_API_KEY }}
+          WORLDSIM_ANTHROPIC_API_KEY: ${{ inputs.llm == 'api' && secrets.WORLDSIM_ANTHROPIC_API_KEY || '' }}
         run: node dist/src/cli.js run --world "$WORLD" --scenario "$SCENARIO" --out "$OUT" --runs "$RUNS" ${PARALLEL:+--concurrency "$PARALLEL"} --max-run-cost-usd "$MAX_COST_USD"
       - name: 評価役の分析
         if: inputs.analyze && inputs.llm == 'api'

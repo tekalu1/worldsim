@@ -48,6 +48,8 @@ cli.ts  worldsim run --world W --scenario S --out runs/<id>
       └ core/run.ts
           1. env.start      コンテナの環境: infra.ts がイメージを用意（git archive → .cache/ → docker/pleiad.Dockerfile、
                             Workstation は内容ハッシュのタグ）→ compose.ts が docker-compose.yaml を生成 → docker compose up -d --wait
+                            → ready.ts が案内する URL を実際に開き、画面が出なければ（200 でない・部品が読めない・
+                            中身が空）人物を動かす前に止める（Pleiad と web_app）
           2. engine.ts      離散イベントループ（1 本の優先度つきキュー）
           3. actor.ts       Actor の 1 手 = observe → LLM → execute → facts/actors を書く → 仮想時間を進める
                             出来事の後は、目標（goals）と終わりの条件を判定する
@@ -186,7 +188,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 ## 4. 使い方
 
-前提: Docker（Compose v2）、Node ≥ 22.16（開発は 24）、本物の LLM を使うときは Claude API の鍵か `claude` CLI。Pleiad は World の `repo` / `ref` で指す（読み取りだけ。`git archive` で `.cache/` に展開する）。
+前提: Docker（Compose v2）、Node ≥ 22.16（開発は 24）、本物の LLM を使うときは Claude API の鍵か `claude` CLI。Pleiad は World の `repo` / `ref` で指す（読み取りだけ。`git archive` で `.cache/` に展開する）。同梱の世界は、対象アプリの変更で見本が壊れないように `ref` を動くことを確かめたタグに固定する。画面のビルドが要る版は、`docker/pleiad.Dockerfile` の最初の段で作る（開発用の依存は動かすイメージに残さない）。
 
 ```bash
 npm install
@@ -198,7 +200,7 @@ node dist/src/cli.js validate --world worlds/pleiad_team.yaml --scenario scenari
 # 起動・初期化の時間だけ測る（Actor は走らせない）
 node dist/src/cli.js infra --world worlds/pleiad_team.yaml --out runs/infra-check1
 
-# 台本どおりに端から端まで（LLM を使わない）
+# 台本どおりに端から端まで（LLM を使わない。台本の手が 1 つでも失敗したら終了コード 1）
 node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/scripted1 --llm scripted
 
 # 本物の LLM（haiku。鍵があれば Claude API、無ければ Claude Code CLI）
@@ -229,7 +231,7 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 ### GitHub Actions（`.github/workflows/`）
 
 - `check.yml`: PR と `main` への push で型・単体の試験・`check:css`・`llm-compare.mjs --plan`（Docker も AI も使わない）。
-- `run.yml`: 手で始める実走（自動では走らない）。`gh workflow run run.yml -f runs=2 -f parallel=2 -f max_cost_usd=1 -f llm=api`（ほかの入力は `world`・`scenario`・`analyze`・`pleiad_ref`）。API の鍵はリポジトリの秘密 `WORLDSIM_ANTHROPIC_API_KEY`。`runs/` は成果物として 7 日残る（`gh run download <番号>`）。公開のリポジトリなので記録と成果物は誰でも読める。成果物には `checkpoints/` を入れず、`token=` の値は伏せる。
+- `run.yml`: 実走。`main` への push で台本の実走を 1 本流す（AI なし。画面が開けること・台本の手が通ることの確かめ。PR では流さない）。AI の実走は手で始める: `gh workflow run run.yml -f runs=2 -f parallel=2 -f max_cost_usd=1 -f llm=api`（ほかの入力は `world`・`scenario`・`analyze`。Pleiad の版は World の `ref`）。API の鍵はリポジトリの秘密 `WORLDSIM_ANTHROPIC_API_KEY`（`llm=api` のときだけ渡す）。`runs/` は成果物として 7 日残る（`gh run download <番号>`）。公開のリポジトリなので記録と成果物は誰でも読める。成果物には `checkpoints/` を入れず、`token=` の値は伏せる。
 
 ### 計測・診断のスクリプト（`scripts/`、先に `npm run build`）
 

@@ -147,13 +147,15 @@ async function browserOp(op, a) {
   const shot = a.screenshot !== false;
   if (op === "browser.goto") {
     let resp = null;
+    let navError;
     try {
       resp = await page.goto(a.url, { waitUntil: "domcontentloaded", timeout: 15000 });
     } catch (e) {
-      pushEvent({ type: "nav_failed", url: a.url, error: String(e.message).split("\n")[0].slice(0, 200) });
+      navError = String(e.message).split("\n")[0].slice(0, 200);
+      pushEvent({ type: "nav_failed", url: a.url, error: navError });
     }
     await settle();
-    return { ...(await observePage(shot)), status: resp?.status() ?? null };
+    return { ...(await observePage(shot)), status: resp?.status() ?? null, nav_error: navError };
   }
   if (op === "browser.click") {
     let target = null;
@@ -522,9 +524,30 @@ async function guiOp(op, a) {
 
 // ---------- System（ホスト専用） ----------
 async function sysOp(op, a) {
-  if (op === "sys.http_get") {
-    const r = await fetch(a.url, { signal: AbortSignal.timeout(a.timeoutMs ?? 3000) });
-    return { status: r.status };
+  // 世界を立てた直後の確かめ: アプリの画面を開き、返ってきたものを読む。
+  // 人物のブラウザーとは別のブラウザーで開くので、Cookie や localStorage は残らない
+  if (op === "sys.probe_screen") {
+    const { chromium } = await import("playwright-core");
+    const probe = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+    try {
+      const p = await probe.newPage({ locale: "ja-JP" });
+      const broken = [];
+      p.on("response", (r) => {
+        if (r.status() >= 400 && ["script", "stylesheet"].includes(r.request().resourceType())) broken.push({ url: r.url(), status: r.status() });
+      });
+      let resp;
+      try {
+        resp = await p.goto(a.url, { waitUntil: "load", timeout: 30000 });
+      } catch (e) {
+        return { status: null, error: String(e.message).split("\n")[0].slice(0, 300), text: "", broken };
+      }
+      await p.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+      await p.waitForFunction(() => document.body?.innerText.trim(), null, { timeout: 10000 }).catch(() => {});
+      const text = await p.innerText("body").catch(() => "");
+      return { status: resp?.status() ?? null, text: text.slice(0, 300), broken: broken.slice(0, 5) };
+    } finally {
+      await probe.close();
+    }
   }
   if (op === "sys.files_list") {
     const out = [];

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { loadScenario, loadWorld, parseScenario, parseWorld, resolveWorld, ValidationError } from "../src/load.ts";
+import { findPleiad } from "../src/parts/pleiad.ts";
 import { formatClock, parseClock } from "../src/core/schema.ts";
 
 const worldFile = path.resolve("worlds/pleiad_team.yaml");
@@ -67,6 +68,13 @@ test("陽性対照の答えは World / Scenario / Actor に書かれていない
   for (const f of files) {
     const text = fs.readFileSync(f, "utf8");
     for (const re of banned) assert.ok(!re.test(text), `${path.basename(f)} に ${re} が書かれている`);
+  }
+});
+
+test("同梱の世界は、対象アプリの版をタグに固定する（HEAD だと対象の変化で見本が壊れる）", () => {
+  for (const f of fs.readdirSync("worlds").filter((f) => f.endsWith(".yaml"))) {
+    const p = findPleiad(loadWorld(path.join("worlds", f)).world);
+    if (p) assert.match(p.service.ref, /^v\d+\.\d+\.\d+/, f);
   }
 });
 

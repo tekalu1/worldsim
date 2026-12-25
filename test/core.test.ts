@@ -143,3 +143,15 @@ test("まとまりの費用の上限に達すると止まり、呼んだ口の�
   assert.equal(r.meta.llm_provider, "paid");
   assert.equal(budget.spentUsd, 1.2);
 });
+
+test("開けなかった画面（HTTP 400 以上・接続の失敗）への移動は、失敗した操作になる", async () => {
+  const w = world();
+  const scenario = parseScenario({ ...rawScenario(), goals: [] }, w, parts);
+  const pages: Record<string, object> = { "http://app/missing": { status: 404 }, "http://down/": { status: null, nav_error: "net::ERR_CONNECTION_REFUSED" }, "http://app/": { status: 200 } };
+  const env = new MemoryEnvironment(w, { screen: async (_ws, _op, args) => ({ ok: true, result: { url: args.url, title: "", snapshot: "", ...pages[args.url] } }) });
+  const store = new MemoryStore();
+  const llm = new ScriptedProvider({ aoki: [...Object.keys(pages).map((url) => step({ type: "goto", url })), step({ type: "finish" })], baba: [step({ type: "finish" })] });
+  await runWorld({ world: w, scenario, env, store, llm, runId: "t-goto" });
+  const gotos = readJsonl<any>(store, "facts.jsonl").filter((f) => f.type === "action_result" && f.action === "goto");
+  assert.deepEqual(gotos.map((f) => [f.ok, f.error_code]), [[false, "HTTP_ERROR"], [false, "NAV_FAILED"], [true, undefined]]);
+});
