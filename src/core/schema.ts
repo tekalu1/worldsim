@@ -77,6 +77,8 @@ const isCalendarDate = (s: string) => {
 };
 const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日付は YYYY-MM-DD").refine(isCalendarDate, "暦にない日付です");
 
+export const worldTime = (date: string, ms: number): number => Date.parse(`${date}T00:00:00+09:00`) + ms;
+
 /** Scenario が date を省いたときの日付。月曜で、その週と翌週の月曜はどちらも日本の祝日でない（「来週月曜」で祝日の話が混ざらない）。 */
 export const DEFAULT_DATE = "2026-10-19";
 

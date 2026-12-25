@@ -402,6 +402,11 @@ work_process の種類（work_process_kind）が違うときは、work_process_k
 
 答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"..."},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]}},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
 
+function clockNotice(meta: any): string {
+  const names = meta?.unsynced_clocks;
+  return names?.length ? `\n${names.join("、")} の時計は職場に合わせられず、関連する画面やデータには実際の日時が混じる。これによる時刻の食い違いは模擬環境の都合であり、アプリの課題に挙げないこと。` : "";
+}
+
 /** 対象のソフトと、World の道具を、Judge に伝える文。サービスの種類ごとの言い方は、登録された部品が持つ。 */
 export function describeTarget(world: any, parts: WorldParts): string {
   const services = Object.entries<any>(world?.infrastructure?.services ?? {});
@@ -855,7 +860,7 @@ export async function judgeTrial(store: RecordStore, llm: LlmProvider, modelName
   const { rows, screens } = timelineWithScreens(store, world, opts.parts, facts, steps);
   const { text: timeline, compressed } = renderTimeline(rows);
   const input = { rows_total: rows.length, compressed, chars: timeline.length };
-  const target = describeTarget(world, opts.parts);
+  const target = describeTarget(world, opts.parts) + clockNotice(meta);
   const flow = workFlowOf(store, world, facts, steps);
   const ledger = flow ? renderWorkFlow(flow) : undefined;
   const header = `## 対象のソフトと道具
@@ -1255,7 +1260,7 @@ export async function recheckRunVisually(j: RunJudgement, llm: LlmProvider, opts
   for (const t of j.trials) {
     const store = opts.storeOf(t.dir);
     const steps = readJsonl<ActorStepRecord>(store, "actors.jsonl");
-    const target = describeTarget(worldOf(store), opts.parts);
+    const target = describeTarget(worldOf(store), opts.parts) + clockNotice(readJson(store, "run_meta.json"));
     const usage: TrialJudgement["llm"] = { calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 };
     const v = { candidates: 0, checked: 0, changed: 0, images: 0, image_bytes: 0, snapshot_fallback: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0 };
     for (const f of t.findings) {

@@ -68,6 +68,8 @@ export interface ActionContext {
   actor: { id: string; name: string };
   /** 仮想の時刻（HH:MM）。 */
   time: string;
+  /** 操作開始の仮想日時（ミリ秒、Unix 時刻）。 */
+  nowMs: number;
   /** 別の人に、アプリからの知らせのメールを送る（受け取った人は気づいて動く）。 */
   notify(personId: string, subject: string, body: string): Promise<void>;
   /** 呼ぶ側が中止すると立つ。 */

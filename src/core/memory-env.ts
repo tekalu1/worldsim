@@ -1,7 +1,7 @@
 // メモリの上だけで動く最小の実行環境。コンテナも画面も使わず、メールと共有フォルダーを持つ世界を立てる。
 // 試験と、ほかのアプリの中に組み込むときの土台。画面や、mail・file 以外の出来事は、呼ぶ側が関数を足して持つ。
 import type { Environment, FireResult, MailSummary, OutgoingMail, RunHandle, WorkstationPort, WorkstationResponse } from "./environment.ts";
-import type { ScenarioEvent, World } from "./schema.ts";
+import { worldTime, type ScenarioEvent, type World } from "./schema.ts";
 
 export interface MemoryMail extends MailSummary {
   from_name?: string;
@@ -33,7 +33,10 @@ export class MemoryEnvironment implements Environment {
     for (const [p, content] of Object.entries(o.files ?? {})) this.fileMap.set(p, content);
   }
 
-  async start(): Promise<void> {}
+  private now = Date.now;
+  async start(run?: RunHandle): Promise<void> {
+    if (run) this.now = () => worldTime(run.scenario.date!, run.now());
+  }
   async stop(): Promise<void> {}
 
   serviceUrls(): Record<string, string> {
@@ -133,7 +136,7 @@ export class MemoryEnvironment implements Environment {
 
   private put(m: OutgoingMail & { cc?: string[] }): string {
     const id = `m${this.inbox.length + 1}`;
-    this.inbox.push({ id, from: m.from, from_name: m.from_name, to: m.to, cc: m.cc, subject: m.subject, text: m.body, created: new Date().toISOString() });
+    this.inbox.push({ id, from: m.from, from_name: m.from_name, to: m.to, cc: m.cc, subject: m.subject, text: m.body, created: new Date(this.now()).toISOString() });
     return id;
   }
 

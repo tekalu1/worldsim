@@ -7,7 +7,7 @@ import type { RunLog } from "./records.ts";
 import { actionMemo, recipients, upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
 import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
 import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "./environment.ts";
-import { formatClock, type Actor, type Limits, type World } from "./schema.ts";
+import { formatClock, worldTime, type Actor, type Limits, type World } from "./schema.ts";
 
 /** Run 全体で共有するもの。 */
 /** 聞こえた発言。to は話しかけられた相手の名前（自分なら「あなた」、全員に向けたものは無し）。 */
@@ -613,6 +613,7 @@ export class ActorRuntime implements EngineActor {
       out = await def.run(structuredClone(a.args), {
         actor: { id: this.id, name: this.actor.name },
         time: formatClock(now).slice(0, 5),
+        nowMs: worldTime(ctx.date, now),
         signal: ctx.signal,
         notify: async (to, subject, body) => ctx.notify?.({ to, subject, body, by: `app:${a.name}`, now }),
       });

@@ -347,6 +347,7 @@ test("画面の引用は、渡した文字のまま（部品の番号なし・�
 test("画面の引用は操作した部品と操作後の画面で照合し、同じ表示と対象外のサイトを除く", async () => {
   const d = trialOnDisk();
   fs.mkdirSync(path.join(d, "snapshots"));
+  fs.writeFileSync(path.join(d, "run_meta.json"), JSON.stringify({ unsynced_clocks: ["backend"] }));
   const pages = [
     'http://pleiad/\n\n- button "公開" [ref=e1]',
     'http://pleiad/item/12\n\n- text: 公開完了\n- text: 現在非公開 [ref=f2e3]',
@@ -369,6 +370,9 @@ test("画面の引用は操作した部品と操作後の画面で照合し、�
   const llm = new ScriptedProvider({ judge: [{ findings: [] }], "judge-screen": [answers] });
   const j = await judgeTrial(d, llm, "m");
   const prompt = llm.calls.find(c => c.actorId === "judge-screen")!.prompt;
+  for (const c of llm.calls.filter(c => ["judge", "judge-screen"].includes(c.actorId))) {
+    assert.match(c.prompt, /backend の時計.*アプリの課題に挙げない/);
+  }
   assert.equal(prompt.split("現在非公開").length, 2);
   assert.doesNotMatch(prompt, /外部の表示/);
   assert.equal(j.rejected.length, 2);

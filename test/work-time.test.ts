@@ -36,6 +36,28 @@ async function run(work_time: object[] | undefined, actions: object[], options =
   return { ...r, work: r.facts.filter((f) => f.type === "work_time"), prompts: llm.calls.map((c) => c.prompt) };
 }
 
+test("作業で 3 時間飛ぶと環境と組み込みの操作とメールが同じ日時を受け取る", async () => {
+  const world = parseWorld({ ...base, work_time: [{ ...file, minutes: 180 }] }, parts);
+  const scenario = parseScenario({ name: "clock", date: "2030-01-02", start: "09:00", stop: { at: "15:00" } }, world, parts);
+  const observed: number[] = [];
+  class Timed extends MemoryEnvironment {
+    async setTime(ms: number) { observed.push(ms); }
+  }
+  const env = new Timed(world);
+  const llm = new ScriptedProvider({ staff: [write("a"), { type: "check" }, finish].map(action => ({ thought: "", action })) });
+  let stamp = 0;
+  await runWorld({ world, scenario, env, store: new MemoryStore(), llm, runId: "clock", actions: [{
+    name: "check", description: "日時を確認", async run(_, ctx) {
+      stamp = ctx.nowMs;
+      await ctx.notify("lead", "日時", "確認");
+      return "ok";
+    },
+  }] });
+  assert.equal(observed[0], parseClock("12:00") + 30100);
+  assert.equal(stamp, Date.parse("2030-01-02T12:00:30.100+09:00"));
+  assert.equal(Date.parse(env.inbox[0].created), stamp);
+});
+
 test("新しい書類ごとに本人だけが時間を使う。再保存では増えず、途中の連絡は後で見える", async () => {
   const r = await run([file], [write("a"), write("a"), write("b")], { events: [urgent] });
   assert.equal(r.work.length, 2);

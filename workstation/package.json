@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "nodemailer": "11.2.0",
     "playwright-core": "1.65.1"
   }
 }

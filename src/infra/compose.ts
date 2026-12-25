@@ -26,8 +26,9 @@ export interface ComposeInput {
   desktopWorkstationImage?: string;
   /** 共有フォルダーの初期ファイルを置いたホストのフォルダー（絶対パス、/ 区切り）。 */
   seedDir: string;
-  /** false なら shared-init は何もしない（Checkpoint から戻した volume を初期ファイルで上書きしない）。 */
+  /** false なら共有ファイルを置かない（Checkpoint から戻した volume を初期ファイルで上書きしない）。 */
   seedShared?: boolean;
+  clockMs?: number;
 }
 
 export const projectName = (runId: string): string => "worldsim-" + runId.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
@@ -64,6 +65,8 @@ export function generateCompose(input: ComposeInput): { project: string; compose
   const mailId = Object.keys(services).find((k) => services[k].kind === "mailpit")!;
 
   const volumes: Record<string, object> = { "mailpit-data": {}, shared: {} };
+  const clock = input.clockMs !== undefined;
+  if (clock) volumes["world-clock"] = {};
   const networks: Record<string, object> = { world: { internal: true } };
   const svc: Record<string, any> = {};
   const webDepends: Record<string, { condition: string }> = {};
@@ -88,10 +91,15 @@ export function generateCompose(input: ComposeInput): { project: string; compose
       });
       const usesShared = c.volumes.some((m) => m.type === "volume" && m.source === "shared");
       const depends_on = {
-        ...(usesShared ? { "shared-init": { condition: "service_completed_successfully" } } : {}),
+        ...(usesShared || clock ? { "shared-init": { condition: "service_completed_successfully" } } : {}),
         ...Object.fromEntries(Object.entries(c.depends_on).map(([d, v]) => [appServiceName(appId, d, app.web), v])),
       };
       const environment = { ...c.environment, ...(isWeb && app.token ? { [app.token.env]: app.token.value } : {}) };
+      if (clock) {
+        mounts.push("world-clock:/run/world-clock:ro");
+        environment.LD_PRELOAD = ["/run/world-clock/clock.so", environment.LD_PRELOAD].filter(Boolean).join(":");
+        environment.TZ ??= "Asia/Tokyo";
+      }
       const { command, entrypoint, user, working_dir, tmpfs, shm_size, init, restart, mem_limit, healthcheck } = c;
       svc[service] = {
         image: app.images[name],
@@ -112,7 +120,7 @@ export function generateCompose(input: ComposeInput): { project: string; compose
     image: "axllent/mailpit:latest",
     container_name: containerName(runId, mailId),
     // アプリが SMTP の認証を付けて送ってきても受ける（世界の中だけの受け口）
-    environment: { MP_DATABASE: "/data/mailpit.db", MP_MAX_MESSAGES: "5000", MP_SMTP_AUTH_ACCEPT_ANY: "1", MP_SMTP_AUTH_ALLOW_INSECURE: "1" },
+    environment: { ...(clock ? { MP_USE_MESSAGE_DATES: "1" } : {}), MP_DATABASE: "/data/mailpit.db", MP_MAX_MESSAGES: "5000", MP_SMTP_AUTH_ACCEPT_ANY: "1", MP_SMTP_AUTH_ALLOW_INSECURE: "1" },
     volumes: ["mailpit-data:/data"],
     // アプリの中のコンテナ（通知を出す裏の処理など）からもメールを送れる
     networks: ["world", ...appNetworks],
@@ -128,6 +136,20 @@ export function generateCompose(input: ComposeInput): { project: string; compose
     network_mode: "none",
     restart: "no",
   };
+
+  if (input.clockMs !== undefined) {
+    const initial = Buffer.alloc(8);
+    initial.writeBigInt64LE(BigInt(input.clockMs));
+    const init = svc["shared-init"];
+    init.user = "0";
+    init.volumes.push("world-clock:/run/world-clock");
+    init.command = ["sh", "-ec", [
+      "cp /opt/ws/clock.so /run/world-clock/",
+      `echo ${initial.toString("base64")} | base64 -d > /run/world-clock/ms`,
+      "chown pwuser /run/world-clock/ms",
+      ...(seedShared ? ["runuser -u pwuser -- cp -a /seed/. /mnt/shared/"] : []),
+    ].join("\n")];
+  }
 
   for (const [id, w] of Object.entries(ws)) {
     volumes[`home-${id}`] = {};
@@ -145,7 +167,7 @@ export function generateCompose(input: ComposeInput): { project: string; compose
         WS_MAIL_ADDRESS: w.mail,
         ...(desktop ? { DISPLAY: ":99", WORLDSIM_DESKTOP: "1" } : {}),
       },
-      volumes: [`home-${id}:/home/pwuser`, "shared:/mnt/shared"],
+      volumes: [`home-${id}:/home/pwuser`, "shared:/mnt/shared", ...(clock ? ["world-clock:/run/world-clock"] : [])],
       networks: ["world"],
       depends_on: {
         "shared-init": { condition: "service_completed_successfully" },

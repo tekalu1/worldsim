@@ -25,6 +25,7 @@ export interface RunMeta {
   stop_reason: string;
   /** 世界の日付（仮想時計が始まる日。YYYY-MM-DD）。日付を持つ前の記録には無い。 */
   date?: string;
+  unsynced_clocks?: string[];
   virtual_start_ms: number;
   virtual_end_ms: number;
   wall_start_iso: string;

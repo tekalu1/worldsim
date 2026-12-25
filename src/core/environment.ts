@@ -120,6 +120,8 @@ export interface Environment {
 
   /** 立てる。 */
   start(run: RunHandle): Promise<void>;
+  /** 開始日の午前 0 時からの経過ミリ秒。開始時は start で受け取る。 */
+  setTime?(now: number): Promise<void>;
   /** 本文の {{service.<id>.url}} を置き換える URL（世界の中から見えるもの）。start の後に呼ぶ。 */
   serviceUrls(): Record<string, string>;
   /** 人の操作を実行する口。起きた事実は、応答の events で返る。 */

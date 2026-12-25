@@ -34,6 +34,13 @@ const pushEvent = (e) => events.push({ ts: new Date().toISOString(), ...e });
 
 // ---------- Browser ----------
 let ctx = null;
+let worldTime;
+function writeTime(ms) {
+  const data = Buffer.alloc(8);
+  data.writeBigInt64LE(BigInt(ms));
+  // 同じ領域を上書きする。切り詰めると他のプロセスの mmap が壊れる。
+  fs.writeFileSync("/run/world-clock/ms", data, { flag: "r+" });
+}
 let page = null;
 
 async function ensureBrowser() {
@@ -50,6 +57,7 @@ async function ensureBrowser() {
       locale: "ja-JP",
       timezoneId: "Asia/Tokyo",
     });
+    if (worldTime !== undefined) await ctx.clock.setFixedTime(worldTime);
     ctx.on("response", (r) => {
       const status = r.status();
       if (status >= 400) pushEvent({ type: "http_error", status, method: r.request().method(), url: r.url() });
@@ -302,13 +310,9 @@ async function fileOp(op, a) {
   throw Object.assign(new Error(`unknown op ${op}`), { code: "UNKNOWN_OP" });
 }
 
-// ---------- Mail (Mailpit REST) ----------
-async function mp(method, p, body) {
-  const r = await fetch(MAILPIT + p, {
-    method,
-    headers: body ? { "content-type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+// ---------- Mail ----------
+async function mp(p) {
+  const r = await fetch(MAILPIT + p);
   const text = await r.text();
   if (!r.ok) throw Object.assign(new Error(`Mailpit ${r.status}: ${text.slice(0, 200)}`), { code: "MAIL_ERROR" });
   return text ? JSON.parse(text) : {};
@@ -335,12 +339,12 @@ async function mailOp(op, a) {
     if (a.subject) q.push(`subject:"${a.subject}"`);
     // 条件が無いときは全件の一覧（search の "*" は今の Mailpit では 1 件も返さない）
     const res = q.length
-      ? await mp("GET", `/api/v1/search?query=${encodeURIComponent(q.join(" "))}&limit=${a.limit ?? 50}`)
-      : await mp("GET", `/api/v1/messages?limit=${a.limit ?? 50}`);
+      ? await mp(`/api/v1/search?query=${encodeURIComponent(q.join(" "))}&limit=${a.limit ?? 50}`)
+      : await mp(`/api/v1/messages?limit=${a.limit ?? 50}`);
     return { total: res.messages_count ?? res.total ?? (res.messages ?? []).length, messages: (res.messages ?? []).map(summarize) };
   }
   if (op === "mail.read") {
-    const m = await mp("GET", `/api/v1/message/${encodeURIComponent(a.id)}`);
+    const m = await mp(`/api/v1/message/${encodeURIComponent(a.id)}`);
     return {
       id: m.ID,
       from: addr(m.From),
@@ -353,11 +357,15 @@ async function mailOp(op, a) {
     };
   }
   if (op === "mail.send" || op === "sys.mail_inject") {
-    const to = [].concat(a.to ?? []).map((e) => ({ Email: e }));
-    const body = { From: { Email: a.from, Name: a.from_name ?? "" }, To: to, Subject: a.subject ?? "", Text: a.body ?? "" };
-    if (a.cc?.length) body.Cc = a.cc.map((e) => ({ Email: e }));
-    const r = await mp("POST", "/api/v1/send", body);
-    return { id: r.ID, to: to.map((t) => t.Email) };
+    // 送信 API は Date の指定を拒むので、日時を付けたメールを SMTP で届ける。
+    const { default: mail } = await import("nodemailer");
+    const transport = mail.createTransport({ host: new URL(MAILPIT).hostname, port: 1025, ignoreTLS: true });
+    const sent = await transport.sendMail({
+      from: { address: a.from, name: a.from_name ?? "" }, to: a.to, cc: a.cc,
+      subject: a.subject, text: a.body, date: worldTime === undefined ? new Date() : new Date(worldTime),
+    });
+    // Mailpit は受理したメールの ID を応答の末尾に返す。
+    return { id: sent.response.trim().split(/\s+/).at(-1), to: [].concat(a.to ?? []) };
   }
   throw Object.assign(new Error(`unknown op ${op}`), { code: "UNKNOWN_OP" });
 }
@@ -554,6 +562,7 @@ async function sysOp(op, a) {
     const probe = await chromium.launch(CHROMIUM);
     try {
       const p = await probe.newPage({ locale: "ja-JP" });
+      if (worldTime !== undefined) await p.clock.setFixedTime(worldTime);
       const broken = [];
       p.on("response", (r) => {
         if (r.status() >= 400 && ["script", "stylesheet"].includes(r.request().resourceType())) broken.push({ url: r.url(), status: r.status() });
@@ -594,6 +603,12 @@ async function sysOp(op, a) {
     };
     try { walk(a.dir); } catch {}
     return { files: out };
+  }
+  if (op === "sys.clock") {
+    if (a.write) writeTime(a.ms);
+    worldTime = a.ms;
+    if (ctx) await ctx.clock.setFixedTime(worldTime);
+    return {};
   }
   if (op === "sys.ready") return { ok: true, home: HOME, browser: Boolean(ctx) };
   // Checkpoint: ブラウザーの状態（Cookie・localStorage と開いているページの URL）。ブラウザーを起動していなければ空を返す（起動もしない）

@@ -153,6 +153,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
   let before: CondEnv | undefined;
   let completing = false;
   const engine = new Engine(startMs, stopAt, {
+    onAdvance: env.setTime?.bind(env),
     beforeTurn: work.length ? async () => { before = await liveEnv(); } : undefined,
     shouldStop: () => {
       if (o.signal?.aborted) return "aborted";

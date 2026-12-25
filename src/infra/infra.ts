@@ -200,7 +200,7 @@ export class Infra {
   private workstationTags(): string {
     const wsDir = path.join(this.root, "workstation");
     const h = createHash("sha256");
-    for (const f of ["Dockerfile", "package.json", "agent.mjs", "refs.mjs", "screen.mjs"]) h.update(fs.readFileSync(path.join(wsDir, f)));
+    for (const f of ["Dockerfile", "package.json", "agent.mjs", "clock.c", "refs.mjs", "screen.mjs"]) h.update(fs.readFileSync(path.join(wsDir, f)));
     const baseTag = h.digest("hex").slice(0, 12);
     this.workstationImage = `worldsim/workstation:${baseTag}`;
     const dh = createHash("sha256").update(baseTag);
@@ -354,9 +354,48 @@ export class Infra {
     this.writeComposeFile();
   }
 
+  clockMs?: number;
+  private readonly clockStarts = new Map<string, number>();
+
+  /** date だけでは静的な本体を見落とす。稼働中の本体が実際に時計を読んだ記録も調べる。 */
+  async checkClocks(names = [...Object.keys(this.appImages()), this.mailId]): Promise<string[]> {
+    const failed: string[] = [];
+    for (const name of names) {
+      const result = await docker(["exec", this.container(name), "sh", "-ec", [
+        "date +%s",
+        "for f in /dev/shm/.world-clock-*; do",
+        '  pid=${f##*-}',
+        '  [ -f "$f" ] && [ ! -L "$f" ] && [ "$pid" != "$$" ] || continue',
+        '  [ -r "/proc/$pid/comm" ] || continue',
+        '  read -r comm < "/proc/$pid/comm" || continue',
+        '  read -r stamp exe < "$f" || continue',
+        '  if [ "$comm" = "$exe" ]; then echo "$stamp"; exit 0; fi',
+        "done",
+        "exit 1",
+      ].join("\n")], { timeoutMs: 5000 });
+      const [seconds, observed] = result.stdout.trim().split(/\s+/).map(Number);
+      // 版の入れ替えで起動し直さなかったコンテナは、最初に読んだ時刻が前のまま。
+      if (result.code !== 0 || seconds !== Math.floor(this.clockMs! / 1000) ||
+          !Number.isFinite(observed) || (observed !== this.clockMs && observed !== this.clockStarts.get(name))) {
+        failed.push(name);
+      } else {
+        this.clockStarts.set(name, observed);
+      }
+    }
+    return failed;
+  }
+
+  async setClock(ms: number): Promise<void> {
+    await Promise.all(Object.keys(this.rw.world.infrastructure.workstations).map(async (id, i) => {
+      const r = await this.rpc(id).call("sys.clock", { ms, write: i === 0 });
+      if (!r.ok) throw new Error(`${id} の時計を合わせられません: ${r.error?.message}`);
+    }));
+    this.clockMs = ms;
+  }
+
   private writeComposeFile(): void {
     const seedDir = toSlash(path.join(this.outDir, "seed"));
-    const { yaml } = generateCompose({ rw: this.rw, runId: this.runId, apps: this.composeApps(), workstationImage: this.workstationImage, desktopWorkstationImage: this.desktopWorkstationImage, seedDir, seedShared: this.seedShared });
+    const { yaml } = generateCompose({ rw: this.rw, runId: this.runId, apps: this.composeApps(), workstationImage: this.workstationImage, desktopWorkstationImage: this.desktopWorkstationImage, seedDir, clockMs: this.clockMs, seedShared: this.seedShared });
     fs.writeFileSync(this.composeFile, yaml);
   }
 
@@ -414,6 +453,7 @@ export class Infra {
       const ready = await c.call("sys.ready", {}, 30_000);
       if (!ready.ok) throw new Error(`Workstation ${id} の RPC が返らない: ${ready.error?.message}`);
     }
+    if (this.clockMs !== undefined) await this.setClock(this.clockMs);
     this.timings.workstations_ready_ms = Date.now() - t1;
     const t2 = Date.now();
     for (const id of Object.keys(this.apps)) await this.waitApp(id);
@@ -492,7 +532,7 @@ export class Infra {
   }
 
   /** 版を入れ替える。ボリュームは残り、ほかのアプリと端末は触らない（開いていた画面はそのまま）。 */
-  async switchVersion(appId: string, version: string): Promise<{ from: string; to: string; ms: number; setup: StepResult[] }> {
+  async switchVersion(appId: string, version: string): Promise<{ from: string; to: string; ms: number; services: string[]; setup: StepResult[] }> {
     const t0 = Date.now();
     const from = this.appVersions[appId] ?? INITIAL_VERSION;
     this.containersOf(appId, version); // 無い版はここで誤りにする
@@ -505,7 +545,7 @@ export class Infra {
     const steps = app.versions[version]?.setup ?? [];
     const setup = await this.runSteps(appId, steps);
     if (steps.length && setup.every((r) => r.ok)) await this.waitApp(appId);
-    return { from, to: version, ms: Date.now() - t0, setup };
+    return { from, to: version, services, ms: Date.now() - t0, setup };
   }
 
   rpc(wsId: string): RpcClient {

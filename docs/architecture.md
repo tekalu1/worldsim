@@ -144,7 +144,11 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 
 `engine.ts` は (時刻, 種別[イベント < Actor], 連番) の順に取り出す。仮想時計は「各 Actor の `next_available_at` と Scenario event の `at` の早い方」へ飛ぶ。
 1 手の仮想所要時間は `actions.ts` の `durationMs`（click 3 秒、read_mail 20 秒、wait は指定分…）。**LLM の待ち時間は仮想時間に入れない**（実時間でだけ計る）。
-世界の日付は Scenario の `date`（省くと `DEFAULT_DATE` = 2026-10-19・月曜）。仮想時計の ms は開始日の 0:00 起点で、人に見える時刻（いまの時刻・操作の履歴・読んだ時刻）には日付と曜日を付ける。`run_meta.json` と評価役の入力にも同じ日付が入り、分岐は分岐元の日付で続ける（違う `date` の Scenario は始める前に誤り）。対象のアプリやデスクトップのアプリが出す日付は、コンテナの時計（本物の時刻）で、世界の日付にそろわない。
+世界の日付は Scenario の `date`（省くと `DEFAULT_DATE` = 2026-10-19・月曜）。仮想時計の ms は開始日の 0:00 起点で、人に見える時刻（いまの時刻・操作の履歴・読んだ時刻）には日付と曜日を付ける。`run_meta.json` と評価役の入力にも同じ日付が入り、分岐は分岐元の日付で続ける（違う `date` の Scenario は始める前に誤り）。組み込みの操作は `ctx.time`（時分）と `ctx.nowMs`（日本時間の開始日から計算した Unix 時刻のミリ秒）を受け取る。
+
+コンテナでの実走では、開始時（分岐では控えの時刻）からアプリとデータベースに読み取り専用の時計を渡す。Linux の共有ライブラリが `time`・`gettimeofday`・`clock_gettime` の実時刻を共有メモリ上の値に置き換える。出来事や操作の前に時刻が進むたび、端末がこの値とブラウザーのページの `Date` を更新する。メールには送信時の仮想日時を付ける。単調時計、ページのタイマー、端末のデスクトップ、実行時間の計測は実時間のまま。
+
+開始前と版の入れ替え時に、コンテナの時刻と稼働中のプロセスが読んだ値を確かめる。静的リンク、時計を直接読む処理、確認用のコマンドがない環境などで確認できない場合は、その名前を記録し、評価役にも伝える。複数の実行方式が一つのコンテナに混在する場合、全処理の同期は保証できない。
 メールが届く・同室の Actor が `say` するなど、他の Actor に影響する出来事は `wake()` で待機中（idle / `wait`）の Actor を起こす。手の途中の Actor は邪魔しない。
 同じ時刻の出来事では、欠勤と復帰を先に起こす（その時刻に届く依頼は、いない人には待たされ、戻った人はそのまま受け取る）。条件（`when`）の出来事は、Actor の手の後と出来事の後に調べるので、誰も動けない間でも起きる。復帰の予定（`at` の出来事）があれば時計はそこへ飛び、無ければ欠勤した人を待たずに静止で終わる。
 停止は `stop.at` の到達、StopCondition（`message_exists` / `mail_exists` / `new_files`。`message_exists` はメールでもその場の発言でも「X から Y へ〜を伝えた」を数える。判定は facts と世界の中身だけで、`actors.jsonl` は見ない）、全員が finish して静止、Run ごとの上限（`limits`）のどれか。上限を超えたら `limit_exceeded` を記録して止める。
@@ -154,7 +158,7 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 - ネットワークはすべて `internal: true`（アプリも Workstation もインターネットに出られない）。`ports:` は 1 つも書かない。制御は `docker exec -i <ws> node /opt/ws/agent.mjs` の標準入出力（ホストに開くポートは 0 個）。
 - アプリ（`kind: app` と `kind: pleiad`）はどちらも同じ形（`AppSpec`）にしてから立てる。画面のコンテナは `world` ネットワークにサービスの id の名前で、ほかのコンテナ（データベースなど）は `<id>-<名前>` でアプリごとの `app-<id>` ネットワークに置く（Workstation からは見えない。中では compose に書いた名前で通じる）。Mailpit は全部のネットワークにいる。Workstation の対象 host（`outside_target` の判定）には、アプリの id が入る。世界の中は http だけなので、対象のアプリの画面（`http://<id>:<port>`）だけは、Workstation のブラウザーが安全な接続として扱う（本番の https と同じように、`crypto.randomUUID`・クリップボード・Service Worker などが使える）。
 - 状態は名前付きボリュームだけ: `<id>-<名前>`（アプリ）/ `mailpit-data` / `shared` / `home-<ws>`。イメージが `VOLUME` を宣言していて書いていない置き場にも名前を付ける（匿名のボリュームは控えと分岐に残らないので）。`down -v` で全部が初期状態に戻る。
-- `shared-init`（一度だけ走る）が共有フォルダーに初期ファイルを置く。Workstation は Mailpit と画面のコンテナの後に起動する。
+- `shared-init`（一度だけ走る）が共有フォルダーに初期ファイルを置き、実走では時計用のボリュームを初期化する。Workstation は Mailpit と画面のコンテナの後に起動する。
 - Pleiad は `AGENT_HOST_BACKENDS=fake`（本物の AI を呼ばない）。起動ログのトークン付き URL は、Deploy イベントの「お知らせメール」で Actor に渡る（`{{service.pleiad.url}}`）。
 - 版の入れ替え（`app_version`）は、compose を書き直して、そのアプリのコンテナだけを `up -d --no-deps` で作り直す。ボリュームと名前は変わらないので、データは残り、開いていた画面は次の操作で新しい版に当たる。権限の変更（`permission_change`）は、World のアプリに書いた手（コンテナの中のコマンドか、世界の中からの HTTP）を流す。
 - Workstation = `mcr.microsoft.com/playwright:v1.65.1-noble` + 小さな RPC エージェント。自分の home と共有フォルダー `/mnt/shared`、メール（Mailpit）を持つ。

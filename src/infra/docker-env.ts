@@ -6,7 +6,7 @@ import type { RunMeta } from "../core/analyze.ts";
 import { SHARED_DIR, type Environment, type FireResult, type MailSummary, type OutgoingMail, type RunHandle, type WorkstationPort } from "../core/environment.ts";
 import type { EngineNext, StopReason } from "../core/engine.ts";
 import type { LlmProvider } from "../core/llm.ts";
-import type { ScenarioEvent } from "../core/schema.ts";
+import { worldTime, type ScenarioEvent } from "../core/schema.ts";
 import { writeJson, type RecordStore } from "../core/store.ts";
 import {
   captureCheckpoint,
@@ -75,6 +75,20 @@ export class DockerEnvironment implements Environment {
     };
   }
 
+  private midnight = 0;
+  private readonly unsynced = new Set<string>();
+
+  async setTime(now: number): Promise<void> {
+    await this.o.infra.setClock(this.midnight + now);
+  }
+
+  private async checkClocks(run: RunHandle, names?: string[]): Promise<void> {
+    const failed = await this.o.infra.checkClocks(names);
+    for (const name of failed) this.unsynced.add(name);
+    run.log.fact(run.now(), "clock_checked", { unsynced_clocks: failed });
+    if (failed.length) run.say(`職場の時刻を確認できないコンテナ: ${failed.join("、")}`);
+  }
+
   async start(run: RunHandle): Promise<void> {
     const { infra, restore } = this.o;
     if (restore) {
@@ -85,6 +99,8 @@ export class DockerEnvironment implements Environment {
     }
     if (!this.o.imagesReady) await infra.prepareImages((m) => run.say(`[infra] ${m}`));
     else await infra.useImages();
+    this.midnight = worldTime(run.scenario.date!, 0);
+    infra.clockMs = this.midnight + run.startMs;
     infra.writeCompose();
     if (restore) {
       // 作るだけ（起動しない）→ ボリュームへ控えの中身を書く → 書いた直後のボリュームを観測して、取った時と突き合わせる → 起動
@@ -103,6 +119,7 @@ export class DockerEnvironment implements Environment {
     }
     this.infraOk = true;
     await infra.up((m) => run.say(`[infra ${run.runId}] ${m}`));
+    await this.checkClocks(run);
     // 分岐では準備は流さない（中身は控えに入っている）
     if (!restore) await infra.setup((m) => run.say(`[infra ${run.runId}] ${m}`));
     // 準備を流した後に、人が使うアプリの画面が出ないなら、人物を動かさずに止める
@@ -153,6 +170,7 @@ export class DockerEnvironment implements Environment {
     const { infra } = this.o;
     try {
       const r = await infra.switchVersion(a.service, a.ref);
+      await this.checkClocks(run, r.services);
       // Pleiad のコンテナが替わると、中で動かしていた AI の代役の中継も切れる
       if (a.service === infra.pleiadId && this.relay) {
         this.relay.stop();
@@ -383,6 +401,7 @@ export class DockerEnvironment implements Environment {
       app_commit: rw.resolved.pleiad.commit,
       app_image: infra.appImages()[infra.pleiadId] ?? Object.entries(infra.appImages()).map(([svc, image]) => `${svc}=${image}`).join(" "),
       ai_stand_in: si ? { mode: si.mode, label: si.label, model: relayLlm && si.mode === "relay" ? si.model : null, provider: relayLlm?.name ?? null, ...this.ai } : null,
+      unsynced_clocks: [...this.unsynced],
       infra: { ...infra.timings, teardown_ms: this.downMs },
       branch: restore ? ({ ...restore.branch, restore: this.restoreInfo } as any) : null,
       checkpoints: this.taken.map((m) => ({

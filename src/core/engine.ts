@@ -80,6 +80,8 @@ export interface EngineEvent {
 export type StopReason = "stop_time" | "stop_condition" | "quiescent" | "checkpoint_done" | `limit:${string}` | "aborted";
 
 export interface EngineHooks {
+  /** 時刻が進んだ後、出来事や操作の前に環境の時計を合わせる。 */
+  onAdvance?(now: number): Promise<void>;
   beforeTurn?(): Promise<void>;
   /** Actor の 1 手のあと（仮想時刻 now）。条件で起きるイベントの発火と停止判定に使う。 */
   afterTurn?(now: number, actorId: string): Promise<{ fire?: EngineEvent[]; stop?: StopReason | null } | void>;
@@ -263,6 +265,12 @@ export class Engine {
     this.heap.push({ at, order: 1, seq: this.seq++, kind: "actor", id, version: v });
   }
 
+  private async advanceTo(at: number): Promise<void> {
+    if (at <= this.now) return;
+    this.now = at;
+    await this.hooks.onAdvance?.(at);
+  }
+
   async run(): Promise<{ reason: StopReason; now: number }> {
     for (;;) {
       const lim = this.hooks.shouldStop?.(this.now);
@@ -282,17 +290,17 @@ export class Engine {
         if (stop) return { reason: stop, now: this.now };
       }
       if (this.completionAt < this.stopAt && this.completionAt <= (top?.at ?? Infinity)) {
-        this.now = this.completionAt;
+        await this.advanceTo(this.completionAt);
         return { reason: "stop_condition", now: this.now };
       }
       if (!top) return { reason: "quiescent", now: this.now };
       if (top.at >= this.stopAt) {
-        this.now = Math.max(this.now, this.stopAt);
+        await this.advanceTo(this.stopAt);
         return { reason: "stop_time", now: this.now };
       }
       this.heap.pop();
       if (top.kind === "actor" && top.version !== this.versions.get(top.id)) continue; // 古い予約
-      if (top.at > this.now) this.now = top.at;
+      await this.advanceTo(top.at);
 
       if (top.kind === "event") {
         await this.events.get(top.id)!.fire(this.now);

@@ -63,6 +63,7 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | type | いつ |
 |---|---|
 | `run_started` / `run_finished` / `run_error` | 始まり（設定・上限・AI の代役）・終わり（`stop_reason`）・落ちた。分岐の Run の `run_started` には `branch`（§8.3）が付き、`t` は分岐の時刻から始まる |
+| `clock_checked` | 職場の時計を確認できないコンテナの名前を `unsynced_clocks` に記録。試行全体の一覧は `run_meta.json` の同名の項目に残す |
 | `infra_ready` | 世界が立った（ビルドと起動の時間） |
 | `ai_stand_in_ready` | AI の代役の中継がつながった |
 | `event_fired` / `stop_condition_met` | Scenario の Event が起きた / 終わりの条件を満たした |
