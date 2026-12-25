@@ -11,10 +11,11 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 | World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） |
 | Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ 目標（`goals`。名前つきの条件）+ StopCondition + `limits` |
 | Run(World, Scenario) | `src/core/run.ts`（1 試行の繰り返し）/ `src/run.ts`（コンテナとディスクの組み立て）/ `src/trials.ts`（×N） | 実行環境を立てる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
-| Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（spec） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦の Playwright spec を作り、まっさらな世界で走らせる → `analysis.json`・`digest.md` |
+| Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
 | Compare(RunA, RunB) | `src/core/compare.ts` | 完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続（再現率の変化）。同じ Run の中では比べない |
+| 直しへの受け渡し | `src/core/handoff.ts`（包みの中身と判定）/ `src/handoff.ts`（書き出し）/ `src/verify.ts`（確かめ直し） | 課題ごとの包み（`handoff/`）を作り、直した版で自動テストと流し直し・比較を行って「直ったか」を返す（[`artifact-schema.md`](artifact-schema.md) §13） |
 | AI の代役 | `src/standin.ts` | World の `ai_stand_in` で宣言。`.cache/` の Pleiad の写しの fake バックエンドに、名前の表示と返事の出どころだけを当てる（元のリポジトリは触らない）。返事は中継（下の §2.1）で LLM が作る |
-| MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `compare` / `list` |
+| MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `handoff` / `verify` / `compare` / `list` |
 | Actor | `src/core/actor.ts` / `prompt.ts` / `actions.ts` | 観察 → LLM が JSON で 1 手選ぶ → 実行環境の端末の口が実行 → 記録 → 時計を進める |
 | Driver | `workstation/agent.mjs`（Workstation の中）/ `src/infra/rpc.ts`（ホスト側） | Browser（Playwright）・File・Mail。`say`（発話）は中核が同室の Actor に届け、話しかけた相手（`to`）を記録する |
 | LLM | `src/core/llm.ts`（口）/ `src/llm/`（実装。選ぶのは `createProvider`） | `api`（Claude API を直接）・`cli`（Claude Code CLI の headless）・`scripted`（台本） |
@@ -85,7 +86,9 @@ cli.ts  worldsim run ... --runs N [--concurrency K]
 cli.ts  worldsim analyze runs/<id>
   └ run-analysis.ts → core/run-analysis.ts
        試行ごとに analyze → judge（Judge・まとまり・k/N。judge.json があれば再利用、--rejudge で作り直す）
-       → specs.ts（k/N の高い app_ux / system_error の摩擦を spec に → まっさらな世界で実行）→ analysis.json / digest.md
+       → specs.ts（k/N の高い app_ux / system_error の摩擦を自動テストに → まっさらな世界の直す前の版で失敗するかを確かめる）→ analysis.json / digest.md
+cli.ts  worldsim handoff runs/<id> → handoff.ts → core/handoff.ts（課題ごとの包み）
+cli.ts  worldsim verify runs/<id>/handoff/<課題> → verify.ts（直した版で 自動テスト → 流し直し → 比較）
 ```
 
 ### 2.1 AI の代役と中継
@@ -253,6 +256,11 @@ node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/fi
 node dist/src/cli.js analyze runs/A          # --specs write（作るだけ）/ none、--rejudge、--min-k k
 node dist/src/cli.js analyze runs/B
 node dist/src/cli.js compare runs/A runs/B   # → runs/compare-A-vs-B/compare.md
+
+# 直しへの受け渡し: 課題ごとの包みを作り、直した版を指して「直ったか」を確かめる
+node dist/src/cli.js handoff runs/A           # → runs/A/handoff/index.md
+node dist/src/cli.js verify runs/A/handoff/c1 --app <サービスの id>=<直したソースのフォルダー・git の版・版の名前> --test-only
+node dist/src/cli.js verify runs/A/handoff/c1 --app <サービスの id>=<同上>   # 流し直して比べる
 node dist/src/cli.js list
 node dist/src/cli.js mcp                     # stdio の MCP サーバー（MCP のクライアントの設定に command: node, args: [dist/src/cli.js, mcp]）
 node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出た URL のトークンで開く。下の「Studio」）

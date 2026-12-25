@@ -44,12 +44,18 @@ export const pleiadServiceKind: ServiceKind<PleiadService> = {
   schema: PleiadServiceSchema,
   describe: (name, s) => `${name}（${s.repo ? "ブラウザーで使う業務アシスタント" : "業務ソフト"}。中の AI の返事は、記録の仕組みが用意した代役が作る）`,
   causeHints: PLEIAD_CAUSE_HINTS,
+  testNotes: ["AI の返事は数秒で届くが、中身は毎回違う。返事の文そのものは確かめない。"],
 };
 
 export const pleiadConfigKind: EventKind<PleiadConfigAction> = {
   kind: "pleiad_config",
   schema: PleiadConfigSchema,
   check: (a, ctx) => (ctx.world.infrastructure.services[a.service]?.kind === "pleiad" ? [] : [`event ${ctx.eventId}: ${a.service} は pleiad のサービスではない`]),
+  stateText: (a) => [
+    ...(a.login ? ["AI のアカウントにログイン済み"] : []),
+    ...(a.work_folder ? [`作業フォルダー ${a.work_folder} を作り、それを使う会話を 1 つ作ってある`] : []),
+    ...(a.first_message ? [`その会話で「${a.first_message}」と送り、AI の返事が届いている`] : []),
+  ],
 };
 
 /** 立てる形にする。commit は ref を固めたもの（解決できなければ null で、イメージを作るときに誤りになる）。 */

@@ -559,9 +559,10 @@ const rateTxt = (c) => c.k + '/' + c.n;
 
 function specStatusHtml(s) {
   if (!s) return '<span class="sp-res">—</span>';
-  if (s.status === 'passed') return '<span class="sp-res">' + si('i-warn', 'c-hot') + '再現した</span>';
-  if (s.status === 'failed') return '<span class="sp-res">' + si('i-minus', 'c-keep') + '再現せず</span>';
-  return '<span class="sp-res">' + si('i-err', 'c-over') + '実行できず</span>';
+  if (s.status === 'adopted') return '<span class="sp-res">' + si('i-warn', 'c-hot') + 'テストあり</span>';
+  if (s.status === 'rejected') return '<span class="sp-res">' + si('i-minus', 'c-keep') + '不採用</span>';
+  if (s.status === 'written') return '<span class="sp-res">' + si('i-minus', 'c-keep') + '未確認</span>';
+  return '<span class="sp-res">' + si('i-err', 'c-over') + '作れず</span>';
 }
 
 function analyzeKpis(a) {

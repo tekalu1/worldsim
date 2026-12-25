@@ -1,6 +1,6 @@
 // Studio の試験用データ。Run Artifact（docs/artifact-schema.md）の形をした小さな runs/ を tmp に作る。
 // 本物の runs/ は git に入れないので、試験と Playwright の smoke はこれで動く。
-// - fx-a: 試行 2 本・摩擦 2 つ（c1 high app_ux・c2 low work_process）・spec 1 つ（再現した）
+// - fx-a: 試行 2 本・摩擦 2 つ（c1 high app_ux・c2 low work_process）・自動テスト 1 つ（採用）
 // - fx-b: 試行 2 本・摩擦 2 つ（c1' は fx-a の c1 と題が同じ = 継続、c3 は新規）。c2 は解消
 // - 画面の写真は小さな PNG（zlib で作る）
 import fs from "node:fs";
@@ -201,7 +201,7 @@ function writeRun(runsDir: string, runId: string, clusters: ClusterSpec[], compl
     llm_calls: { actor: 12, ai_stand_in: 0, judge: 0, spec: 0 },
   };
   const first = cl[0];
-  const specs = first ? { convention: "fixture", min_k: 1, specs: [{ cluster: first.id, title: first.title, rate: first.rate, k: first.k, n: first.n, file: `specs/${first.id}.spec.ts`, attempts: [{ status: "passed", duration_ms: 1200 }], status: "passed", reproduced: true, duration_ms: 1200 }], skipped_clusters: [] } : null;
+  const specs = first ? { convention: "fixture", min_k: 1, specs: [{ cluster: first.id, title: first.title, rate: first.rate, k: first.k, n: first.n, file: `specs/${first.id}.spec.ts`, attempts: [{ status: "failed", duration_ms: 1200 }], status: "adopted", duration_ms: 1200 }], skipped_clusters: [] } : null;
   wj(path.join(dir, "analysis.json"), { aggregate, clusters: cl, specs });
   fs.writeFileSync(path.join(dir, "digest.md"), `# Friction Digest（${runId}）\n\n${cl.map((c) => `- [${c.cause}/${c.severity}] ${c.title} (${c.k}/${c.n})`).join("\n")}\n`);
   if (first) {

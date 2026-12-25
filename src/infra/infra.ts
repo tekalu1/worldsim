@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ResolvedWorld } from "../load.ts";
 import { appServiceName, appVolumeKey, containerName, generateCompose, projectName, type ComposeApp } from "./compose.ts";
 import { docker, dockerOk, exec } from "./docker.ts";
@@ -12,7 +13,8 @@ import { INITIAL_VERSION, type AppSpec, type Step } from "../parts/app.ts";
 import type { BuildSpec, ContainerSpec, Mount } from "../parts/containers.ts";
 import type { PleiadService } from "../parts/pleiad.ts";
 
-export function findRoot(from = process.cwd()): string {
+/** WorldSim の置き場所（docker/・workstation/・.cache/）。どのフォルダーから打っても同じになるように、このファイルの場所から探す。 */
+export function findRoot(from = path.dirname(fileURLToPath(import.meta.url))): string {
   let d = path.resolve(from);
   for (;;) {
     const pj = path.join(d, "package.json");

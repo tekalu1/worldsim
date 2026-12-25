@@ -96,7 +96,7 @@ describe("読む API", () => {
     assert.equal(r.judge.clusters.length, 2);
     assert.match(r.digest, /Friction Digest/);
     assert.deepEqual(Object.keys(r.specs.files), ["c1.spec.ts"]);
-    assert.equal(r.specs.results.specs[0].status, "passed");
+    assert.equal(r.specs.results.specs[0].status, "adopted");
     assert.deepEqual(r.trials.map((t: any) => t.trial), [1, 2]);
   });
   test("trial: facts / actors の生の行・写真の一覧・World", async () => {
