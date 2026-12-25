@@ -22,7 +22,8 @@
   "files": [
     "dist/src",
     "!dist/src/studio*",
-    "examples"
+    "examples",
+    "NOTICE"
   ],
   "bin": {
     "worldsim": "dist/src/cli.js"
@@ -32,6 +33,7 @@
     "prepack": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && npm run build",
     "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
     "worldsim": "node dist/src/cli.js",
+    "example": "npm run build && node examples/expense/server.mjs",
     "studio": "node dist/src/cli.js studio",
     "check:css": "node scripts/check-studio-css.mjs",
     "llm:compare": "npm run build && node scripts/llm-compare.mjs",

@@ -38,6 +38,6 @@ test("包みの定義: 入口は 1 つ。型も付ける。試験・記録・Stu
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   assert.deepEqual(Object.keys(pkg.exports), [".", "./package.json"]);
   for (const f of Object.values<string>(pkg.exports["."])) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
-  assert.ok(pkg.files.every((f: string) => f.startsWith("!") || /^(dist\/src|examples)/.test(f)), pkg.files.join(" "));
+  assert.ok(pkg.files.every((f: string) => f.startsWith("!") || /^(dist\/src|examples|NOTICE$)/.test(f)), pkg.files.join(" "));
   assert.ok(pkg.files.includes("!dist/src/studio*"));
 });

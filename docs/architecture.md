@@ -39,6 +39,26 @@ WorldSim は、ほかのアプリの中の機能としても組み込めるよ�
 - `test/boundary.test.ts` が、中核が外側を読み込むことと、中核に製品の名前（Docker・Claude・Pleiad・Mailpit・Playwright）が入ることを落とす。
 - 記録には形の版（`run_meta.record_version`）がある。版の合わない古い記録は、読めないと分かる誤りになる。
 
+### 組み込みの口（`src/index.ts`）
+
+別の Node のアプリから呼ぶ入口は `src/index.ts` の 1 つだけ（`package.json` の `exports`）。実装は `src/embed/`。最小の例は README、画面まで作った例は `examples/expense/`。
+
+| 出すもの | 中身 |
+|---|---|
+| `simulate(o)` | メモリの上の世界を `trials` 回流し（同時には最大 4）、評価役で調べて `SimulationResult` を返す。`app`（試行ごとに呼ぶ）・`files`（初めからあるファイル）・`model`・`judge`・`limits`・`signal`・`onProgress` |
+| `compare(before, after, o?)` | 2 つの結果の `files` から、目標の割合の差と、困りごとの解消・新規・継続を出す。結果を JSON で保存しておけば、後からでも比べられる |
+| `office(o)` | 1 つの部屋に何人かがいる世界を短く書く。メールは `<id>@example.test`。World は `worlds/*.yaml` と同じ形でも渡せる |
+| `claudeApi(o)` / `scripted(scripts)` / `Model` | 用意した AI の口（Claude API・台本）と、呼ぶ側が自分で作るときの形（`complete(request) → {text, costUsd?}`） |
+
+- 手（`CustomAction`、`core/actions.ts`）: 名前・説明・引数の形（`string` / `number` / `boolean`）・`run`・かかる仮想の秒数（既定 30）・使える人（`people`）。人物の手の一覧に足される。`run` の `events` は facts の `app_event` になり、条件の `app_event` で目標や終わりの条件にできる。`{ok: false}` はアプリが断った（`APP_REJECTED`）、投げた誤りは `APP_ERROR` として、その 1 手の失敗になる。`ctx.notify(人, 件名, 本文)` は知らせのメールで、待っている人（`reactive`）が起きる。
+- 画面が無いので、人物の手の一覧にブラウザーの手は出ない。起こせる出来事は `mail` と `file`。
+- 上限: `limits.maxCostUsd` は全試行と評価役の合計（`Model` が `costUsd` を返すときだけ効く）。超えるのは、同時に呼んでいる分まで。ほかは試行ごと。実時間の全体の上限は `signal: AbortSignal.timeout(ms)`。中止は、呼んでいる最中の AI の返事を待ってから止まる。
+- 鍵: `claudeApi` に渡した鍵だけを使う（環境変数は読まない）。記録と結果に鍵は入らない。
+- 並行: モジュールに状態を持たないので、同じプロセスで何本でも呼べる。
+- 記録: `result.files` は `runs/<id>/` と同じ並び（`trial-1/`…・`judge.json`・`analysis.json`・`digest.md`）。置き場の口は同期なので、非同期の置き場に残すアプリは、終わってから書き出す。
+- 入口を読んでもコンテナ・ブラウザー・MCP・Studio・CLI を読み込まないこと（外の依存は `zod` だけ）は `test/embed-entry.test.ts` が固定する。
+- 包み（`npm pack`）に入るのは `dist/src`（Studio を除く）と `examples/`。コンテナを使う `worldsim run` と Studio は、リポジトリを取得して使う。
+
 ## 2. 実行の流れ
 
 ```

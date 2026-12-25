@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>経費の決まりを変えたらどうなるか</title>
+<style>
+  :root { --line: #d9dde3; --sub: #5b6573; --accent: #1f5fbf; --bad: #b3261e; --good: #1b6e3c; --bg: #f6f7f9; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 system-ui, "Yu Gothic UI", "Hiragino Sans", sans-serif; color: #1d232b; background: var(--bg); }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  h3 { font-size: 15px; margin: 16px 0 8px; }
+  p { margin: 0 0 8px; }
+  .sub { color: var(--sub); }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-top: 16px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 640px) { .two { grid-template-columns: 1fr; } }
+  fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0; padding: 12px; }
+  legend { font-weight: 600; padding: 0 4px; }
+  label { display: block; margin-bottom: 8px; }
+  input { width: 130px; font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; text-align: right; }
+  button { font: inherit; padding: 8px 20px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.ghost { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .actions { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { font-weight: 600; color: var(--sub); font-size: 13px; }
+  .bad { color: var(--bad); }
+  .good { color: var(--good); }
+  ol.log { margin: 0; padding-left: 20px; font-size: 13px; max-height: 240px; overflow: auto; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--accent); }
+  .tag { display: inline-block; font-size: 12px; border-radius: 4px; padding: 0 6px; border: 1px solid currentColor; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>経費の決まりを変えたらどうなるか</h1>
+  <p class="sub">AI の社員（担当の佐藤・課長の鈴木・経理の田中）が、今の決まりと新しい決まりの両方で同じ仕事をします。データは試し用で、本番には何も書きません。</p>
+  <p class="sub" id="mode"></p>
+
+  <section>
+    <form id="form">
+      <div class="two">
+        <fieldset>
+          <legend>今の決まり</legend>
+          <label><input type="number" name="current.approvalOver" value="0" min="0" required> 円を超える申請は、課長の承認が要る</label>
+          <label><input type="number" name="current.receiptOver" value="10000" min="0" required> 円を超える申請は、領収書番号が要る</label>
+        </fieldset>
+        <fieldset>
+          <legend>新しい決まり</legend>
+          <label><input type="number" name="proposed.approvalOver" value="5000" min="0" required> 円を超える申請は、課長の承認が要る</label>
+          <label><input type="number" name="proposed.receiptOver" value="500" min="0" required> 円を超える申請は、領収書番号が要る</label>
+        </fieldset>
+      </div>
+      <div class="actions">
+        <button type="submit" id="start">この決まりに変えたらどうなるか</button>
+        <button type="button" class="ghost" id="stop" hidden>中止する</button>
+        <span id="status" class="sub" role="status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section id="progress" hidden>
+    <h2>進み具合</h2>
+    <div class="two">
+      <div><h3>今の決まり</h3><ol class="log" id="log-current"></ol></div>
+      <div><h3>新しい決まり</h3><ol class="log" id="log-proposed"></ol></div>
+    </div>
+  </section>
+
+  <div id="result" hidden></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const table = (head, rows) => el("table", {},
+  el("thead", {}, el("tr", {}, ...head.map((h) => el("th", { textContent: h })))),
+  el("tbody", {}, ...rows.map((r) => el("tr", {}, ...r.map((c) => (c instanceof Node ? el("td", {}, c) : el("td", { textContent: c })))))));
+const pct = (x) => (x === null ? "-" : `${Math.round(x * 100)}%`);
+const names = { sato: "佐藤", suzuki: "鈴木", tanaka: "田中" };
+// 操作の名前を画面の言葉にする（引数はそのまま後ろに付ける）
+const LABELS = { submit_expense: "経費を申請", list_claims: "申請の一覧を見る", approve: "承認", reject: "差し戻し", pay: "支払い", read_file: "ファイルを読む", inbox: "受信箱を見る", read_mail: "メールを読む", send_mail: "メールを送る", say: "話しかける", note: "メモする", wait: "待つ", finish: "仕事を終える" };
+const label = (action) => action.replace(/^[a-z_]+/, (name) => LABELS[name] ?? name);
+const SIDES = [["current", "今の決まり"], ["proposed", "新しい決まり"]];
+let usesAi = false;
+let controller = null;
+
+fetch("/api/info").then((r) => r.json()).then((info) => {
+  usesAi = info.ai;
+  $("#mode").textContent = info.ai
+    ? `本物の AI を呼びます（費用がかかります。上限は決まり 1 つにつき $${info.maxCostUsd}）。`
+    : "台本の見本です。AI は呼ばず、人物は決まった手順で動きます（費用はかかりません）。AI の鍵を設定して起動し直すと、人物と評価役が本物の AI になります。";
+});
+
+function progress(side, p) {
+  const line = p.type === "step" ? `${p.time} ${names[p.actor] ?? p.actor}: ${label(p.action)}${p.ok ? "" : "（うまくいかない）"}`
+    : p.type === "goal_reached" ? `${p.time} 達成: ${p.goal}`
+    : p.type === "judging" ? "評価役が課題を調べています…"
+    : p.type === "trial_finished" ? "終わりました" : null;
+  if (!line) return;
+  const list = $(`#log-${side}`);
+  list.append(el("li", { textContent: line, className: p.type === "step" && !p.ok ? "bad" : p.type === "goal_reached" ? "good" : "" }));
+  list.scrollTop = list.scrollHeight;
+}
+
+function render(data) {
+  const box = $("#result");
+  box.replaceChildren();
+  const sides = SIDES.map(([key, label]) => ({ key, label, r: data[key].result }));
+
+  const goals = data.comparison.goals.map((g) => {
+    const change = g.change > 0 ? el("span", { className: "good", textContent: "良くなった" })
+      : g.change < 0 ? el("span", { className: "bad", textContent: "悪くなった" }) : "変わらない";
+    return [g.name, pct(g.before), pct(g.after), change];
+  });
+  box.append(el("section", {}, el("h2", { textContent: "目標は達成できたか" }), table(["目標", "今の決まり", "新しい決まり", "違い"], goals)));
+
+  const count = (r, actor) => r.trials.reduce((n, t) => n + t.timeline.filter((e) => e.actor === actor && data.appActions.includes(e.action.split(" ")[0])).length, 0);
+  const work = Object.keys(data.names).map((id) => [data.names[id], `${count(sides[0].r, id)} 手`, `${count(sides[1].r, id)} 手`]);
+  box.append(el("section", {}, el("h2", { textContent: "それぞれの仕事の量（経費アプリを操作した回数）" }), table(["人", "今の決まり", "新しい決まり"], work)));
+
+  const refused = sides.flatMap(({ label, r }) => r.trials.flatMap((t) => t.timeline.filter((e) => !e.ok).map((e) => [label, e.time, data.names[e.actor] ?? e.actor, label(e.action), e.result])));
+  box.append(el("section", {}, el("h2", { textContent: "うまくいかなかった操作" }),
+    refused.length ? table(["決まり", "時刻", "人", "操作", "返ってきたこと"], refused) : el("p", { textContent: "ありません。" })));
+
+  const issues = el("section", {}, el("h2", { textContent: "見つかった困りごと" }));
+  if (!usesAi) {
+    issues.append(el("p", { className: "sub", textContent: "困りごとは AI の評価役が記録を読んで見つけます。台本の見本では動きません。" }));
+  } else {
+    const failed = sides.filter((s) => s.r.judge.status !== "done");
+    for (const s of failed) issues.append(el("p", { className: "bad", textContent: `${s.label}の評価ができませんでした: ${s.r.judge.message ?? ""}` }));
+    const status = { resolved: ["解消する", "good"], new: ["新しく起きる", "bad"], continuing: ["変わらず起きる", ""] };
+    const rows = data.comparison.issues.map((i) => [el("span", { className: `tag ${status[i.status][1]}`, textContent: status[i.status][0] }), i.title]);
+    if (data.comparison.issuesCompared) issues.append(rows.length ? table(["変化", "困りごと"], rows) : el("p", { textContent: "どちらでも見つかりませんでした。" }));
+    for (const s of sides) {
+      if (!s.r.issues.length) continue;
+      issues.append(el("details", {}, el("summary", { textContent: `${s.label}の困りごとの中身（${s.r.issues.length} 件）` }),
+        table(["困りごと", "起きたこと"], s.r.issues.map((i) => [i.title, i.examples.map((e) => e.observed).join(" / ")]))));
+    }
+  }
+  box.append(issues);
+
+  const lines = el("section", {}, el("h2", { textContent: "1 日の流れ" }));
+  for (const { label, r } of sides) {
+    lines.append(el("details", {}, el("summary", { textContent: label }),
+      table(["時刻", "人", "操作", "考え"], r.trials.flatMap((t) => t.timeline.map((e) => [e.time, data.names[e.actor] ?? e.actor, label(e.action), e.thought])))));
+  }
+  box.append(lines);
+
+  if (usesAi) {
+    const cost = sides.reduce((n, s) => n + s.r.costUsd, 0) + data.comparison.costUsd;
+    box.append(el("p", { className: "sub", textContent: `かかった費用: $${cost.toFixed(3)}。AI の社員は毎回同じようには動きません。1 回の結果は目安です。` }));
+  }
+  box.hidden = false;
+}
+
+$("#form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = new FormData($("#form"));
+  const body = { current: {}, proposed: {} };
+  for (const [name, value] of form) {
+    const [side, key] = name.split(".");
+    body[side][key] = Number(value);
+  }
+  controller = new AbortController();
+  $("#start").disabled = true;
+  $("#stop").hidden = false;
+  $("#status").textContent = "試しています…";
+  $("#result").hidden = true;
+  $("#progress").hidden = false;
+  for (const [side] of SIDES) $(`#log-${side}`).replaceChildren();
+  let finished = false;
+  try {
+    const res = await fetch("/api/try", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const rows = buffer.split("\n");
+      buffer = rows.pop();
+      for (const row of rows.filter(Boolean)) {
+        const message = JSON.parse(row);
+        if (message.type === "progress") progress(message.side, message.progress);
+        else if (message.type === "result") { render(message); finished = true; $("#status").textContent = "終わりました"; }
+        else throw new Error(message.message);
+      }
+    }
+    if (!res.ok && buffer) throw new Error(JSON.parse(buffer).message);
+    if (!finished) throw new Error("途中で接続が切れました");
+  } catch (e) {
+    $("#status").textContent = e.name === "AbortError" ? "中止しました" : `失敗しました: ${e.message}`;
+  } finally {
+    $("#start").disabled = false;
+    $("#stop").hidden = true;
+  }
+});
+
+$("#stop").addEventListener("click", () => controller?.abort());
+</script>
+</body>
+</html>
