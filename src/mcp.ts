@@ -1,6 +1,6 @@
 // worldsim mcp: stdio の MCP サーバー。道具は run / analyze / handoff / verify / compare / list。
 // run・analyze・verify は長い（数分〜）ので、子のプロセスで裏に走らせてすぐ返す。進み具合は list で見る。
-// compare は数十秒で終わるので、その場で結果を返す。
+// compare はその場で結果を返す。
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -194,7 +194,7 @@ export function createServer(opts: { root?: string } = {}): McpServer {
     "compare",
     {
       title: "2 つの Run を比べる",
-      description: "分析済みの 2 つの Run（A・B）を比べる。完了時間の中央値・HTTP/JS エラー率・対象外への逸脱率・やり直しの回数と、摩擦の解消・新規・継続（再現率の変化）。同じ Run の中では比べない。",
+      description: "分析済みの 2 つの Run（A = 変える前・B = 変えた後）を比べ、入れ替えてよいかを返す。課題ごとに全部の試行を LLM で見直して、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数と一緒に出す（match が title なら LLM を使わず、判定は出さない）。目標の達成・完了時間・エラー率・やり直しなども比べる。同じ Run の中では比べない。",
       inputSchema: { a: z.string().regex(/^[A-Za-z0-9_-]+$/), b: z.string().regex(/^[A-Za-z0-9_-]+$/), match: z.enum(["llm", "title"]).default("llm") },
     },
     async (a) => {

@@ -48,9 +48,12 @@ const pending = new Set();
 let timer = null, pollTimer = null, lastShot = null;
 
 const STATUS = {
-  new: { label: '新規', ic: 'i-err', c: 'c-over', order: 0 },
-  continuing: { label: '継続', ic: 'i-minus', c: 'c-keep', order: 1 },
-  resolved: { label: '解消', ic: 'i-ok', c: 'c-ok', order: 2 },
+  new: { label: '新しく起きた', ic: 'i-err', c: 'c-over' },
+  increased: { label: '増えた', ic: 'i-up', c: 'c-over' },
+  fixed: { label: '直った', ic: 'i-ok', c: 'c-ok' },
+  reduced: { label: '減った', ic: 'i-down', c: 'c-ok' },
+  unclear: { label: '差があるとは言えない', ic: 'i-minus', c: 'c-keep' },
+  unchecked: { label: '見直していない', ic: 'i-minus', c: 'c-keep' },
 };
 const stIcon = (s) => si(STATUS[s].ic, STATUS[s].c, STATUS[s].label);
 const CAUSE_LABEL = { app_ux: 'app_ux', system_error: 'system_error', work_process: 'work_process', simulation_artifact: 'simulation_artifact' };
@@ -663,8 +666,11 @@ const sgn = (d) => (d === 0 ? '±0' : (d < 0 ? '−' : '+') + Math.abs(d));
 function cmpRows() {
   const c = curCmp();
   if (!c || !c.compare) return [];
-  return (c.compare.frictions || []).map((f, i) => ({ i, f, st: f.status })).sort((a, b) => STATUS[a.st].order - STATUS[b.st].order || a.i - b.i);
+  // 並びは比較の結果のまま（確かめたい順）
+  return (c.compare.frictions || []).map((f, i) => ({ i, f, st: f.status }));
 }
+/** 見直しで数えた「起きた回/場面まで進んだ回」。見直していなければ、評価役の一覧の k/N。 */
+const sideTxt = (f, side) => (f.counts ? (f.counts[side].reached ? f.counts[side].k + '/' + f.counts[side].reached : '場面なし') : f[side] ? rateTxt(f[side]) : '—');
 const rowTitle = (f) => (f.b ? f.b.title : f.a.title);
 const rowCause = (f) => (f.b || f.a).cause;
 
@@ -684,22 +690,27 @@ function renderCompare() {
   if (state.cmpA === state.cmpB) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">同じ Run どうしは比べない</div><div>Run A と Run B を別のものにする。</div></div>'; return; }
   const c = curCmp();
   if (!c) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="tl-note">読み込み中…</div>'; return; }
-  if (c.creating) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">この組の比較はまだ無い</div><div>' + si('i-runs', 'c-keep') + ' compare を作っている（原因の種類・画面・要素で突き合わせる。迷うものだけ LLM）…</div></div>'; return; }
+  if (c.creating) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">この組の比較はまだ無い</div><div>' + si('i-runs', 'c-keep') + ' compare を作っている（原因の種類・画面・要素で突き合わせる）…</div></div>'; return; }
   if (c.error) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">比較を出せなかった</div><div>' + esc(c.error) + '</div></div>'; return; }
   const cm = c.compare;
   const methodLabel = cm.match && cm.match.method === 'cause+llm' ? '原因（規則＋LLM）' : cm.match && cm.match.method === 'cause' ? '原因（規則）' : cm.match && cm.match.method === 'title' ? '題の一致' : 'LLM';
   $('cmpMeta').textContent = c.id + ' · 突き合わせ: ' + methodLabel;
+  const decision = cm.decision ? '<div class="sec">' + cm.decision.lines.map((l, i) => '<div class="note-line">' + (i ? '' : si(cm.decision.result === 'yes' ? 'i-ok' : cm.decision.result === 'no' ? 'i-err' : 'i-warn', cm.decision.result === 'yes' ? 'c-ok' : cm.decision.result === 'no' ? 'c-over' : 'c-keep')) + esc(l) + '</div>').join('') + '</div>' : '';
   const kp = ['completion_rate', 'completion_min_median', 'app_error_rate', 'outside_target_rate'].map((name) => {
     const m = (cm.metrics || []).find((x) => x.name === name);
     if (!m) return '';
     const def = METRIC[name];
     const d = def.d(m.delta == null ? 0 : m.delta);
-    const better = m.better === 'b' ? 'c-ok' : m.better === 'a' ? 'c-over' : '';
-    const ic = d === 0 || !better ? '' : si(d < 0 ? 'i-down' : 'i-up', better, m.better === 'b' ? '改善' : '悪化');
+    // 色と矢印は、ばらつきを踏まえても差があると言える数にだけ付ける
+    const better = m.verdict === 'better' ? 'c-ok' : m.verdict === 'worse' ? 'c-over' : '';
+    const ic = d === 0 || !better ? '' : si(d < 0 ? 'i-down' : 'i-up', better, m.verdict === 'better' ? '改善' : '悪化');
     return '<div class="kpi" title="' + esc(m.note || '') + '"><div class="k">' + esc(def.label) + '</div><div class="v">' + esc(def.fmt(m.b)) + '<small>' + def.unit + '</small></div>' +
       '<div class="d">' + ic + '<span>' + sgn(d) + (def.unit === '%' ? 'pt' : def.unit) + '</span><span>A ' + esc(def.fmt(m.a)) + def.unit + '</span></div></div>';
   }).join('');
   const rows = cmpRows();
+  const busy = state.job && state.job.status === 'running';
+  // 直った・新しく起きたの判定は、全部の試行の見直し（LLM）をしてから出す
+  const recheck = cm.recheck || !rows.length ? '' : '<div class="sec"><div class="row"><button type="button" class="btn" data-act="recheck"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>課題を見直して判定する（LLM の費用がかかる）</button></div></div>';
   const counts = { all: rows.length };
   rows.forEach((r) => { counts[r.st] = (counts[r.st] || 0) + 1; });
   if (state.chip !== 'all' && !counts[state.chip]) state.chip = 'all';
@@ -708,13 +719,13 @@ function renderCompare() {
   const sel = state.sel.compare && state.sel.compare.kind === 'friction' ? state.sel.compare.i : null;
   const list = rows.filter((r) => state.chip === 'all' || r.st === state.chip).map((r) => {
     const f = r.f;
-    const rr = (f.a ? rateTxt(f.a) : '—') + ' → ' + (f.b ? rateTxt(f.b) : '—');
+    const rr = sideTxt(f, 'a') + ' → ' + sideTxt(f, 'b');
     const ch = f.rate_change == null ? '' : ' ' + sgn(Math.round(f.rate_change * 100)) + 'pt';
     const tip = STATUS[r.st].label + (f.a ? ' · A: ' + f.a.title : '') + (f.b ? ' · B: ' + f.b.title : '');
     return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-selected="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc(rowCause(f)) + '</span>' +
       '<span class="rr">' + rr + '<span class="rc">' + esc(ch) + '</span></span><button type="button" class="ib" data-jump-fr="' + r.i + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>';
   }).join('');
-  body.innerHTML = '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">Friction</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">' + si('i-ok', 'c-ok') + '摩擦の差は無い</div>') + '</div>';
+  body.innerHTML = decision + recheck + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">Friction</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">' + si('i-ok', 'c-ok') + '摩擦の差は無い</div>') + '</div>';
 }
 
 /* ================= 根拠（Analyze / Compare の引き出し） ================= */
@@ -988,7 +999,7 @@ function currentDrawer() {
   }
   if (m === 'analyze') { const c = ((curRunView() && curRunView().analysis && curRunView().analysis.clusters) || []).find((x) => x.id === sel.id); return evidenceDrawer(ev || null, (c ? c.id + ' · ' + c.title : sel.id)); }
   const cmp = curCmp(), fr = cmp.compare.frictions[sel.i];
-  const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[fr.status].label], ['A', fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' + rateTxt(fr.a) : '—'], ['B', fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' + rateTxt(fr.b) : '—'], ['再現率の変化', fr.rate_change == null ? '' : sgn(Math.round(fr.rate_change * 100)) + 'pt']]);
+  const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[fr.status].label], ['A', (fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'a')], ['B', (fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'b')], ['起きた割合の変化', fr.rate_change == null ? '' : sgn(Math.round(fr.rate_change * 100)) + 'pt']]);
   return evidenceDrawer(ev || null, STATUS[fr.status].label + ' · ' + rowTitle(fr), extra);
 }
 
@@ -1224,6 +1235,7 @@ function pollJob(id) {
         state.jobMsg = null;
         if (j.kind === 'run' && j.run_id) { state.job = null; await openRun(j.run_id, 'studio'); return; }
         if (j.kind === 'analyze') { state.job = null; renderAll(); return; }
+        if (j.kind === 'compare') { cmpCache.clear(); state.sel.compare = null; }
       } else {
         state.jobMsg = { text: (j.label || j.kind) + ' が失敗した（exit ' + j.exit_code + '）: ' + (j.log_tail || []).slice(-1)[0], title: (j.log_tail || []).join('\n') };
       }
@@ -1375,6 +1387,7 @@ $('cmpBody').addEventListener('click', (e) => {
 });
 $('anBody').addEventListener('click', (e) => {
   if (e.target.closest('[data-act="analyze"]')) { startJob('/analyze', { run: state.runId, specs: 'none' }); return; }
+  if (e.target.closest('[data-act="recheck"]')) { startJob('/compare', { a: state.cmpA, b: state.cmpB, match: 'llm' }); return; }
   const sp = e.target.closest('[data-spec]');
   if (sp) { state.anSpec = sp.dataset.spec; renderAnalyze(); return; }
   const jb = e.target.closest('[data-jump-cl]');

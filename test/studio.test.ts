@@ -166,7 +166,7 @@ describe("書く API（検査）", () => {
 });
 
 describe("compare を作って読む", () => {
-  test("まだ無い組は found:false → POST で作る（題の一致・LLM なし）→ 解消・新規・継続に分かれる", async () => {
+  test("まだ無い組は found:false → POST で作る（題の一致・LLM なし）→ 見直していないので判定は出さず、両方・片方の行に分かれる", async () => {
     const before = await json(await get("/api/compare/fx-a/fx-b"));
     assert.equal(before.found, false);
     const started = await post("/api/compare", { a: "fx-a", b: "fx-b", match: "title" });
@@ -180,12 +180,16 @@ describe("compare を作って読む", () => {
     assert.equal(r.id, "compare-fx-a-vs-fx-b-title");
     assert.equal(r.compare.match.method, "title");
     assert.equal(r.compare.match.cost_usd, 0);
-    const by = (s: string) => r.compare.frictions.filter((f: any) => f.status === s);
-    assert.equal(by("continuing").length, 1);
-    assert.equal(by("continuing")[0].a.title, FIXTURE_TITLE_SHARED);
-    assert.equal(by("continuing")[0].rate_change, -0.5);
-    assert.equal(by("resolved").length, 1);
-    assert.equal(by("new").length, 1);
+    const rows: any[] = r.compare.frictions;
+    assert.deepEqual(rows.map((f) => f.status), ["unchecked", "unchecked", "unchecked"]);
+    const both = rows.filter((f) => f.a && f.b);
+    assert.equal(both.length, 1);
+    assert.equal(both[0].a.title, FIXTURE_TITLE_SHARED);
+    assert.equal(both[0].rate_change, -0.5);
+    assert.equal(rows.filter((f) => f.a && !f.b).length, 1);
+    assert.equal(rows.filter((f) => !f.a && f.b).length, 1);
+    assert.equal(r.compare.recheck, null);
+    assert.equal(r.compare.decision.result, "check");
     const cr = r.compare.metrics.find((m: any) => m.name === "completion_rate");
     assert.equal(cr.better, "b"); // 完了率は大きいほど良い
     assert.match(r.md, /fx-a/);

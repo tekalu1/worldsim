@@ -35,8 +35,8 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
   worldsim verify <runs/run_id>/handoff/<課題> [--app <id>=<直したソースのフォルダー|git の版|版の名前>] [--env <id>:K=V] [--test-only]
                [--world <world.yaml>] [--scenario <scenario.yaml>] [--runs N] [--max-cost-usd x] [--max-run-cost-usd x]
       「この課題が直ったか」を確かめる（自動テスト → 同じシナリオの流し直し → 直す前との比較）。直っていれば終了コード 0
-  worldsim compare <runs/A> <runs/B> [--out <dir>] [--match cause|llm|title]
-      2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続）
+  worldsim compare <runs/A> <runs/B> [--out <dir>] [--match cause|llm|title] [--max-run-cost-usd x]
+      2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、目標達成率、課題を見直した判定と回数）
   worldsim list                                       runs/ の下の Run・比較の一覧
   worldsim mcp                                        stdio の MCP サーバー（道具: run / analyze / handoff / verify / compare / list）
   worldsim studio [--port p] [--runs-dir <dir>]       Run Artifact を読んで描く Web UI（127.0.0.1 だけ。URL のトークンは起動ごとに変わる）
@@ -176,8 +176,8 @@ async function main(): Promise<number> {
       const match = values.match === "title" || values.match === "cause" || values.match === "llm" ? values.match : undefined;
       if (values.match && !match) return (console.error("--match は cause / llm / title"), 2);
       // LLM は compareRuns が match（既定 llm）を見て作る。ここで null を渡すと、既定のときに LLM が呼ばれない
-      const r = await compareRuns(a, b, { match, outDir: values.out });
-      console.log(JSON.stringify({ metrics: r.metrics, frictions: r.frictions, match: r.match }, null, 2));
+      const r = await compareRuns(a, b, { match, outDir: values.out, maxCostUsd: values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined });
+      console.log(JSON.stringify({ decision: r.decision, goals: r.goals, metrics: r.metrics, frictions: r.frictions, match: r.match, recheck: r.recheck }, null, 2));
       console.log(`OK: ${r.out_dir}/compare.json, compare.md`);
       return 0;
     } catch (e) {

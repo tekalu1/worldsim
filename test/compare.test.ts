@@ -1,0 +1,229 @@
+// 比較の数え方・判定・見直し。AI は使わない（見直し役は、記録に書いた印を読むだけの代役）。
+import assert from "node:assert/strict";
+import test from "node:test";
+import { compareStores, type CompareResult } from "../src/core/compare.ts";
+import type { LlmProvider } from "../src/core/llm.ts";
+import { createParts } from "../src/core/parts.ts";
+import { countChecks, recheckTrial, type RecheckIssue } from "../src/core/recheck.ts";
+import { MemoryStore, readJson, writeJson } from "../src/core/store.ts";
+import { fisherP, rankTest, rateVerdict, requiredRuns, significant } from "../src/core/verdict.ts";
+
+const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
+
+test("割合の検定と、数の検定", () => {
+  close(fisherP(6, 6, 0, 6), 2 / 924);
+  close(fisherP(2, 3, 1, 3), 1);
+  close(rankTest([1, 2, 3], [4, 5, 6]).p, 0.1);
+  close(rankTest([5, 5, 5], [5, 5, 5]).p, 1);
+});
+
+test("まとめて比べるときは、どう偏っても言えない行を数に入れない", () => {
+  const strong = { p: 0.05, minP: 0.002 };
+  const rare = { p: 1, minP: 1 };
+  assert.deepEqual(significant([strong, rare, rare, rare], 0.08).flags, [true, false, false, false]);
+  // 言える行が増えるほど、線は厳しくなる
+  assert.deepEqual(significant([strong, { p: 1, minP: 0.002 }, { p: 1, minP: 0.002 }, { p: 1, minP: 0.002 }], 0.08).flags, [false, false, false, false]);
+});
+
+test("判定の名前", () => {
+  assert.equal(rateVerdict(6, 6, 0, 6, true), "fixed");
+  assert.equal(rateVerdict(6, 6, 1, 6, true), "reduced");
+  assert.equal(rateVerdict(0, 6, 6, 6, true), "new");
+  assert.equal(rateVerdict(1, 6, 6, 6, true), "increased");
+  assert.equal(rateVerdict(2, 3, 1, 3, false), "unclear");
+  assert.equal(rateVerdict(3, 3, 0, 0, true), "unclear");
+});
+
+// docs/architecture.md の「何回流せば言えるか」の表。数え方を変えたら、表も直す
+test("必要な回数の表", () => {
+  const table: [number, number, number, number][] = [
+    [1, 0, 4, 5],
+    [1, 0.1, 6, 7],
+    [0.9, 0.1, 7, 10],
+    [0.8, 0, 7, 9],
+    [0.6, 0.1, 17, 22],
+    [0.5, 0, 12, 17],
+    [0.3, 0, 25, 33],
+    [0.9, 0.5, 24, 33],
+  ];
+  for (const [a, b, one, several] of table) assert.deepEqual([requiredRuns(a, b, 0.04), requiredRuns(a, b, 0.01)], [one, several], `${a} → ${b}`);
+  assert.equal(requiredRuns(0.5, 0.5, 0.05), null);
+});
+
+// ---- 試行ごとの見直しと、2 つの Run の比較 ----
+
+interface TrialSpec {
+  /** この試行で見直し役が「起きた」と答える課題。 */
+  occurred?: string[];
+  /** 場面まで進まない課題。 */
+  unreached?: string[];
+  completed?: boolean;
+  goal?: boolean;
+  retries?: number;
+  minutes?: number;
+}
+
+/** 記録の「手の結果」に印を書いた Run を作る。listed は、評価役の一覧に載る課題。 */
+function run(id: string, trials: TrialSpec[], listed: string[]): MemoryStore {
+  const store = new MemoryStore(id);
+  trials.forEach((t, i) => {
+    const dir = `trial-${String(i + 1).padStart(2, "0")}`;
+    const mark = [...(t.occurred ?? []).map((x) => `[起きた ${x}]`), ...(t.unreached ?? []).map((x) => `[未到達 ${x}]`)].join("");
+    store.write(`${dir}/facts.jsonl`, JSON.stringify({ id: "f0001", t: 0, tc: "09:00:00", type: "action_result", actor: "a", step: 1, ok: true }) + "\n");
+    store.write(`${dir}/actors.jsonl`, JSON.stringify({ step: 1, t: 0, tc: "09:00:00", actor: "a", action: { type: "look" }, result: `画面${mark}`, thought: "" }) + "\n");
+    writeJson(store, `${dir}/metrics.json`, {
+      outcome: { completed: t.completed ?? true, completion_min: (t.completed ?? true) ? (t.minutes ?? 10) : null },
+      rates: { app_error_rate: 0, outside_target_rate: 0, retries: t.retries ?? 0 },
+      goals: [{ name: "届く", reached: t.goal ?? true }],
+    });
+  });
+  const has = (x: string, t: TrialSpec) => (t.occurred ?? []).includes(x);
+  const clusters = listed.map((x, i) => ({
+    id: `c${i + 1}`,
+    title: `課題 ${x}`,
+    cause: "app_ux",
+    severity: "mid",
+    members: trials.flatMap((t, n) => (has(x, t) ? [{ trial: n + 1, index: 0 }] : [])),
+    trials: trials.flatMap((t, n) => (has(x, t) ? [n + 1] : [])),
+    k: trials.filter((t) => has(x, t)).length,
+    n: trials.length,
+    rate: trials.filter((t) => has(x, t)).length / trials.length,
+  }));
+  const completed = trials.filter((t) => t.completed ?? true).length;
+  writeJson(store, "analysis.json", {
+    aggregate: { run_id: id, scenario: "s", n: trials.length, completed, completion_rate: completed / trials.length, completion_min_median: completed ? 10 : null, app_error_rate: 0, outside_target_rate: 0, retries_total: 0, goals: [{ name: "届く" }] },
+    clusters,
+  });
+  return store;
+}
+
+/** 印を読むだけの見直し役。seen に、受け取った指示を残す。 */
+function reader(seen: string[] = []): LlmProvider {
+  return {
+    name: "reader",
+    async complete(req) {
+      seen.push(req.prompt);
+      const record = req.prompt.slice(0, req.prompt.indexOf("## 確かめる課題"));
+      const results = [...req.prompt.matchAll(/^### (p\d+): 課題 (\S+)$/gm)].map(([, id, x]) => {
+        const occurred = record.includes(`[起きた ${x}]`);
+        return { id, reached: !record.includes(`[未到達 ${x}]`), occurred, facts: occurred ? ["f0001"] : [], reason: "" };
+      });
+      return { text: JSON.stringify({ results }), costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+    },
+  };
+}
+
+const parts = createParts();
+async function compare(a: MemoryStore, b: MemoryStore, seen?: string[]) {
+  const out = new MemoryStore("out");
+  const res = await compareStores(a, b, { llm: () => reader(seen), model: "reader", match: "llm", parts, out: () => out });
+  return { res, out };
+}
+const rowOf = (r: CompareResult, x: string) => r.frictions.find((f) => (f.a ?? f.b)!.title === `課題 ${x}`)!;
+const times = (n: number, f: (i: number) => TrialSpec) => Array.from({ length: n }, (_, i) => f(i));
+
+test("評価役が片方で挙げ忘れただけの課題は、直ったことにしない。新しく起きた課題は分かる", async () => {
+  const a = run("a", times(6, (i) => ({ occurred: ["送信", ...(i < 3 ? ["忘れ"] : [])] })), ["送信", "忘れ"]);
+  // B の一覧には「忘れ」が無いが、記録では同じだけ起きている
+  const b = run("b", times(6, (i) => ({ occurred: ["新画面", ...(i < 3 ? ["忘れ"] : [])] })), ["新画面"]);
+  const seen: string[] = [];
+  const { res, out } = await compare(a, b, seen);
+  assert.equal(rowOf(res, "送信").status, "fixed");
+  assert.equal(rowOf(res, "忘れ").status, "unclear");
+  assert.deepEqual(rowOf(res, "忘れ").counts!.b, { trials: 6, k: 3, reached: 6, not_reached: 0, unknown: 0 });
+  assert.equal(rowOf(res, "新画面").status, "new");
+  assert.equal(res.decision.result, "no");
+  // 見直し役には、全部の試行で同じ課題の一覧を同じ順で渡し、A か B かは伝えない
+  const lists = seen.filter((p) => p.includes("## 確かめる課題")).map((p) => p.slice(p.indexOf("## 確かめる課題")));
+  assert.equal(lists.length, 12);
+  assert.equal(new Set(lists).size, 1);
+  // 文書の最初の 3 行で、入れ替えてよいかが分かる
+  const md = out.readText("compare.md")!.split("\n").slice(0, 3);
+  assert.match(md[0], /入れ替えないでください/);
+  assert.match(md[1], /直った: 「課題 送信」（6 回中 6 回 → 6 回中 0 回）/);
+  assert.match(md[2], /新しく起きた: 「課題 新画面」/);
+  assert.equal(readJson<any>(out, "recheck.json").b.length, 6);
+});
+
+test("少ない回数の差は、あと何回かを出す。場面まで進まなかった回は、起きなかったことにしない", async () => {
+  const a = run("a", times(3, (i) => ({ occurred: i < 2 ? ["時々"] : [] })).map((t, i) => ({ ...t, occurred: [...(t.occurred ?? []), ...(i < 3 ? ["奥の画面"] : [])] })), ["時々", "奥の画面"]);
+  const b = run("b", times(3, (i) => ({ occurred: i < 1 ? ["時々"] : [], unreached: ["奥の画面"] })), ["時々"]);
+  const { res } = await compare(a, b);
+  const some = rowOf(res, "時々");
+  assert.equal(some.status, "unclear");
+  assert.ok(some.more_runs! > 3, `あと ${some.more_runs} 回`);
+  const far = rowOf(res, "奥の画面");
+  assert.equal(far.status, "unclear");
+  assert.equal(far.counts!.b.not_reached, 3);
+  assert.equal(far.counts!.b.reached, 0);
+  assert.equal(far.more_runs, undefined);
+});
+
+test("「起きた」は、記録にある事実の id が無ければ採らない（聞き直して、駄目なら確かめられなかった）", async () => {
+  const store = run("a", [{ occurred: ["x"] }], []);
+  let calls = 0;
+  const llm: LlmProvider = {
+    name: "no-facts",
+    async complete() {
+      calls++;
+      return { text: JSON.stringify({ results: [{ id: "p1", reached: true, occurred: true, facts: ["f9999"] }] }), costUsd: 0.001, wallMs: 1, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+    },
+  };
+  const issues: RecheckIssue[] = [{ key: "k", title: "課題 x", description: "" }];
+  const trial = { readText: (n: string) => store.readText(`trial-01/${n}`), readBytes: () => undefined, write: () => {}, append: () => {}, list: () => [], label: "t" };
+  const r = await recheckTrial(trial, issues, llm, parts);
+  assert.equal(calls, 2);
+  assert.equal(r.results[0].result, "unknown");
+  assert.deepEqual(countChecks([r], "k"), { trials: 1, k: 0, reached: 0, not_reached: 0, unknown: 1 });
+});
+
+// ---- 合格の線 ----
+// 見直し役が 5% 見逃し、2% 取り違えるとして、片方 6 回を何度も振る。
+// 本当に直した課題が「直った」と出るのは 8 割以上。同じ版どうしで、どこかに差があると出るのは 1 割以下。
+
+const MISS = 0.05;
+const FALSE_HIT = 0.02;
+const RUNS = 6;
+const ROUNDS = 600;
+
+function rng(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** 課題ごとの起きる確率どおりに Run を振る。 */
+function sample(random: () => number, id: string, rates: Record<string, number>): MemoryStore {
+  const trials = times(RUNS, () => ({
+    occurred: Object.entries(rates).flatMap(([x, p]) => {
+      const truth = random() < p;
+      return (truth ? random() >= MISS : random() < FALSE_HIT) ? [x] : [];
+    }),
+    completed: random() < 0.8,
+    goal: random() < 0.8,
+    retries: Math.floor(random() * 4),
+    minutes: 8 + Math.floor(random() * 10),
+  }));
+  return run(id, trials, Object.keys(rates));
+}
+
+const anyDifference = (r: CompareResult) =>
+  r.frictions.some((f) => f.status !== "unclear") || r.goals.some((g) => g.verdict !== "unclear") || r.metrics.some((m) => m.verdict !== "unclear");
+
+test("合格の線: 直したものは 8 割以上「直った」、同じもの同士で差が出るのは 1 割以下", async () => {
+  const same = { 直す: 1, よく: 0.9, 半分: 0.5, ときどき: 0.3, まれ: 0.1 };
+  const random = rng(20261225);
+  let fixed = 0;
+  let noisy = 0;
+  for (let i = 0; i < ROUNDS; i++) {
+    const changed = await compare(sample(random, "a", same), sample(random, "b", { ...same, 直す: 0 }));
+    if (rowOf(changed.res, "直す").status === "fixed") fixed++;
+    const control = await compare(sample(random, "a", same), sample(random, "b", same));
+    if (anyDifference(control.res)) noisy++;
+  }
+  assert.ok(fixed / ROUNDS >= 0.8, `直った: ${fixed}/${ROUNDS}`);
+  assert.ok(noisy / ROUNDS <= 0.1, `同じ版どうしで差: ${noisy}/${ROUNDS}`);
+});

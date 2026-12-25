@@ -127,7 +127,11 @@ function writeTrial(runId: string, dir: string, n: number, opts: { clusters: Clu
     llm_calls: actions.length,
     cost_usd: 0,
   });
-  wj(path.join(dir, "metrics.json"), { outcome: { completed: opts.completed, completion_min: opts.completed ? 1 : null } });
+  wj(path.join(dir, "metrics.json"), {
+    outcome: { completed: opts.completed, completion_min: opts.completed ? 1 : null },
+    rates: { app_error_rate: 0.1, outside_target_rate: 0, retries: 0 },
+    goals: [],
+  });
   wj(path.join(dir, "scenario.json"), { name: "fx_scenario", start: "09:00", events: [{ id: "deploy-notice", type: "deploy", at: "09:00", action: { kind: "mail" } }] });
   wj(path.join(dir, "resolved_world.json"), {
     world: { name: "fx_world", actors: [{ id: "tanaka", name: "田中" }, { id: "sato", name: "佐藤" }] },
