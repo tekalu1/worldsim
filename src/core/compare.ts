@@ -389,8 +389,9 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
         ]),
       }));
       const all = await pool([...trialsA, ...trialsB], o.concurrency ?? 3, (t) => recheckTrial(t, questions, llm, o.parts ?? createParts()));
-      const incomplete = all.filter(t => t.results.some(r => r.result === "unknown"));
-      if (incomplete.length) throw new CompareError(`見直しで判定できなかった試行が ${incomplete.length} 件あります。比較をやり直してください（${incomplete[0].llm.error ?? "答えが揃わなかった"}）`);
+      // AI の呼び出しが失敗した見直しでは結論を出さない。答えが揃わなかっただけの課題は unknown として「確かめる」に回す
+      const failed = all.filter((t) => t.llm.error);
+      if (failed.length) throw new CompareError(`見直しに失敗した試行が ${failed.length} 件あります。比較をやり直してください（${failed[0].llm.error}）`);
       checksA = all.slice(0, trialsA.length);
       checksB = all.slice(trialsA.length);
       recheck = {

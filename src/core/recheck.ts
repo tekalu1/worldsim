@@ -91,7 +91,7 @@ ${buildTimeline(facts, steps)}`;
   const ordered = blindOrder(issues);
   for (let from = 0; from < ordered.length; from += PER_CALL) {
     let open = ordered.slice(from, from + PER_CALL).map((issue, i) => ({ id: `p${from + i + 1}`, issue }));
-    let note = "";
+    let note = "", broken = "";
     for (let attempt = 0; attempt < 2 && open.length; attempt++) {
       const list = open.map((o) => `### ${o.id}: ${o.issue.title}\n${o.issue.description}`).join("\n\n");
       const r = await llm.complete({ actorId: "recheck", system: SYSTEM, prompt: `${head}\n\n## 確かめる課題\n${list}\n\nきまりどおりの JSON で答えてください。${note}` });
@@ -102,8 +102,9 @@ ${buildTimeline(facts, steps)}`;
       try {
         if (r.error) throw new Error(r.error);
         raw = extractJson(r.text);
+        broken = "";
       } catch (e) {
-        usage.error = (e as Error).message;
+        broken = (e as Error).message;
         note = "\n（前の答えは JSON として読めませんでした。JSON だけで答えてください）";
         continue;
       }
@@ -124,8 +125,8 @@ ${buildTimeline(facts, steps)}`;
       open = open.filter((o) => !done.has(o.issue.key));
       if (open.length) note = `\n（前の答えは、${open.map((o) => o.id).join("・")} が欠けていたか、起きたとしながら記録にある事実の id がありませんでした）`;
     }
+    if (broken) usage.error = broken;
   }
-  if (done.size === issues.length) delete usage.error;
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   return { results: issues.map((i) => done.get(i.key) ?? { key: i.key, result: "unknown", facts: [], reason: usage.error ?? "答えが揃わなかった" }), llm: usage };
 }

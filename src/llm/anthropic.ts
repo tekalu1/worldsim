@@ -242,9 +242,9 @@ export class AnthropicProvider implements LlmProvider {
       }
       const wait = this.#retryWait(res, json, backoff);
       if (wait !== null && congested(res)) {
-        // 別プロセスの再送ともずらす。待ち時間の合計は最大 4 分。
+        // 別プロセスの再送ともずらす。待ち時間の合計は最大 4 分（同じプロセスの中の順番待ちは数えない）。
         const delay = Math.max(wait, backoff) + Math.random() * backoff;
-        if (delayed + delay <= 240_000 && Date.now() - t0 + delay <= 240_000) {
+        if (delayed + delay <= 240_000) {
           delayed += delay;
           await sleep(delay);
           continue;

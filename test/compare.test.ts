@@ -61,6 +61,12 @@ test("見直しが失敗したら、直ったと判定せず比較を止める",
     ({ ...await good.complete(req), error: "429" }) };
   const compare = () => compareStores(a, b, { model: "fake", llm: () => broken, out: () => new MemoryStore("out") });
   await assert.rejects(compare, /見直し.*429/);
+  // 答えが揃わないだけなら比較は続け、「直った」とは言わない
+  const silent = { ...good, complete: async (req: Parameters<LlmProvider["complete"]>[0]) =>
+    ({ ...await good.complete(req), ...(req.actorId === "recheck" ? { text: '{"results":[]}' } : {}) }) };
+  const vague = await compareStores(a, b, { model: "fake", llm: () => silent, out: () => new MemoryStore("out") });
+  assert.ok(vague.recheck!.unknown > 0);
+  assert.notEqual(vague.decision.result, "yes");
   writeJson(b, "judge.json", { trials: [{ trial: 1, llm: { error: "429" } }] });
   await assert.rejects(compare, /判定できなかった試行/);
 });
