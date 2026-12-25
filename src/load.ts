@@ -118,7 +118,7 @@ export function resolveWorld(world: World, baseDir: string, resolveRef: (repo: s
   const errs: string[] = [];
   for (const [id, s] of Object.entries(world.infrastructure.services)) {
     if (s.kind === "app") apps[id] = resolveApp(id, s as unknown as AppService, baseDir, resolveRef, errs);
-    else if (s.kind === "pleiad") apps[id] = pleiadApp(id, s as unknown as PleiadService, repo, commit, resolveRef, errs);
+    else if (s.kind === "pleiad") apps[id] = pleiadApp(id, s as unknown as PleiadService, repo, commit, resolveRef, errs, baseDir);
   }
   // 画面のコンテナはサービス id の名前、ほかは「id-名前」で立つ。重なる名前は立てられない
   const used = new Set([...Object.keys(world.infrastructure.services), ...Object.keys(world.infrastructure.workstations), "shared-init"]);

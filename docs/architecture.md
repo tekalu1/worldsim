@@ -69,8 +69,9 @@ cli.ts  worldsim run --world W --scenario S --out runs/<id>
       └ core/run.ts
           1. env.start      コンテナの環境: infra.ts がアプリのイメージを用意（公開イメージは pull、build は手元か
                             git archive → .cache/、Workstation は内容ハッシュのタグ）→ compose.ts が docker-compose.yaml を
-                            生成 → docker compose up -d --wait → アプリの準備（setup）→ ready.ts がアプリの URL を端末で
-                            実際に開き、画面が出なければ（200 でない・部品が読めない・中身が空）人物を動かす前に止める
+                            生成 → アプリの始めの中身（seed）をボリュームへ置く → docker compose up -d --wait →
+                            ready.ts が端末から web.ready の条件を確かめる → アプリの準備（setup）→ 画面が未確認か
+                            準備で変わった場合はブラウザーで開き、出なければ人物を動かす前に止める
           2. engine.ts      離散イベントループ（1 本の優先度つきキュー）
           3. actor.ts       Actor の 1 手 = observe → LLM → execute → facts/actors を書く → 仮想時間を進める
                             出来事の後は、目標（goals）と終わりの条件を判定する
@@ -90,7 +91,7 @@ cli.ts  worldsim analyze runs/<id>
 
 ### 2.1 AI の代役と中継
 
-World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは `.cache/` の写しに差し替えを当てて作る（タグ `…-si<hash>`）。当てるのは fake バックエンドの名前・説明・アカウント名の表示と、利用者の発言への返事の出どころだけ（当て所の数が違えば止める）。
+World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは `.cache/` の写しに差し替えを当てて作る（タグ `…-si<hash>`）。当てるのは fake バックエンドの名前・説明・アカウント名の表示と、利用者の発言への返事の出どころだけ。書き方が版で違う所は候補を順に試し、どれにも当たらなければイメージを作る前に止める。
 返事は Pleiad の中の小さな中継（127.0.0.1 だけで待つ。Workstation からは届かない）が受け、`docker exec` の標準入出力でホストの `AiRelay` へ渡し、ホストが LLM（既定 haiku、isolated）で作って返す。Engine は中継の返事が落ち着くまで仮想時計を進めない。
 代役は文を返すだけで、ファイルを作る・コマンドを実行するといった本物の AI の道具は持たない。記録と digest には「AI は代役」と書く。
 
@@ -341,8 +342,11 @@ infrastructure:
         container: redmine                # 画面を出すコンテナ（1 つしかなければ省ける）
         port: 3000                        # コンテナの中で待っているポート
         path: /                           # 人が最初に開くパス。端末で開くと画面が出ること（出なければ人物を動かす前に止まる）
-        ready: /login                     # 400 未満が返れば立ち上がった（省くと path）
-        ready_timeout: 300
+        ready:                            # 立ち上がって使える状態か（省くと path が 200 で開けるまで）
+          path: /login                    # 開くパス（省くと web.path）
+          status: [200]                   # 期待する HTTP ステータス。数値 1 つでもよい
+          text: Redmine                   # 本文にこの文字が出るまで待つ
+          timeout: 300                    # 待つ上限（秒）
     mailpit: {kind: mailpit}
     shared: {kind: shared_folder, files: []}
 ```
@@ -373,6 +377,11 @@ compose が無いときは、同じ書き方を `containers` に書く（`dir` �
 ### 2. 始めの状態・版・権限
 
 ```yaml
+      seed:                               # 起こす前に、名前付きボリュームへ置くファイル（分岐では置かない）
+        - from: files/redmine-past        # World のフォルダーの中のファイルかフォルダー
+          to: /usr/src/redmine/files/inbox # containers に書いたボリュームの中。フォルダーは中身を置く
+          mtime: 2026-10-01T09:00:00+09:00 # 省くと元のファイルの日時
+          owner: "999:999"                # 省くと置き場の持ち主
       setup:                              # 立ち上がった後に 1 回だけ流す（分岐では流さない。中身は控えに入る）
         - {exec: [bin/rails, runner, /worldsim/seed.rb], user: redmine}
         - {http: {method: POST, path: /api/setup, json: {admin: admin}, expect: [200, 201]}}
@@ -386,9 +395,13 @@ compose が無いときは、同じ書き方を `containers` に書く（`dir` �
           setup: []                       # 入れ替えた後に流す（データの移行など）
 ```
 
-`setup` には、利用者のアカウント・最初のデータ・「自分の URL」など、管理者が前もって済ませておくことを書く。`exec` は画面のコンテナで動く（`in` で別のコンテナ）。`http` は世界の中の Workstation からアプリへ呼ぶ。権限の手では `{{actor.id}}`・`{{actor.name}}`・`{{actor.mail}}` が使える。
+`web.ready` のパスが案内先と同じときは、ブラウザーで移動した先の状態コードと画面の文字を確かめる。別のパスなら、転送を追わずに HTTP の状態コードと応答本文を確かめる（例 `{path: /health, status: 204}`）。この場合も、人物を動かす前に案内先の画面が開くことを確かめる。待つ上限は判定ごとに既定で 180 秒。
 
-`kind: pleiad` は、`repo` / `ref` の版からビルドする。`versions` は `{名前: {ref?, env?}}`。
+`seed` は、アプリを起こす前にボリュームへ置く始めの中身（過去の記録・添付ファイルなど）。`from` は World のフォルダーの中だけで、シンボリックリンクは使えない。`to` は `containers` に書いた名前付きボリュームの中にする（イメージが `VOLUME` を宣言しているだけでは足りない）。ファイルは `to` の名前で置き、`to` の末尾が `/` ならその中に元の名前で置く。`in` で画面以外のコンテナのボリュームにも置ける。
+
+`setup` には、利用者のアカウント・最初のデータ・「自分の URL」など、管理者が前もって済ませておくことを書く。`exec` は画面のコンテナで動く（`in` で別のコンテナ）。`http` は世界の中の Workstation からアプリへ呼ぶ。権限の手では `{{actor.id}}`・`{{actor.name}}`・`{{actor.mail}}` が使える。起動のたびに変わるトークンを持つアプリ（Pleiad）の準備では `{{token}}` が使える。
+
+`kind: pleiad` は、`repo` / `ref` の版からビルドする。`seed`・`setup`・`ready` は `kind: app` と同じ書き方で、`ready` を省くとトークン付きの画面が 200 で開けるまで待つ。`versions` は `{名前: {ref?, env?}}`。
 
 ### 3. 人と出来事
 

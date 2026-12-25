@@ -41,40 +41,59 @@ interface Patch {
   file: string;
   find: string;
   replace: string;
-  /** 当たる数（違えば止める。Pleiad の版が変わって当て所が消えたら気づくため）。 */
+  /** 当たる数（違えば、この形ではない）。 */
   count: number;
 }
 
-const js = (s: string) => JSON.stringify(s);
+/**
+ * 差し替える所 1 つ。Pleiad は版で書き方が違うので、形の候補を新しい順に持ち、全部の当たる最初の候補を当てる。
+ * どれにも当たらなければ止める（当て所が消えたことに気づくため）。
+ */
+export interface PatchSlot {
+  name: string;
+  variants: { patches: Patch[]; /** この文字があるファイルには使わない（新しい版が古い形に当たってしまわないように） */ unless?: { file: string; text: string } }[];
+  /** このファイルが無い版には、当てる物が無い。 */
+  skipWithout?: string;
+}
 
-export function standInPatches(si: AiStandIn): Patch[] {
+const js = (s: string) => JSON.stringify(s);
+const FAKE = "core/backends/fake.mjs";
+const AGENTS = "core/backends/agents.mjs";
+
+export function standInSlots(si: AiStandIn): PatchSlot[] {
+  const one = (name: string, find: string, replace: string): PatchSlot => ({ name, variants: [{ patches: [{ file: FAKE, find, replace, count: 1 }] }] });
+  const detail = (count: number) => ({ patches: [{ file: FAKE, find: `detail: "テスト用のダミー"`, replace: `detail: ${js(si.description)}`, count }] });
+  const shortLabel = (head: string) => ({
+    patches: [{ file: AGENTS, find: `  fake: {\n    module: './fake.mjs',\n${head}    shortLabel: null,`, replace: `  fake: {\n    module: './fake.mjs',\n${head}    shortLabel: ${js(si.short_label ?? si.label)},`, count: 1 }],
+  });
+  const reply = (history: string) => `await __worldsimReply({ text, sessionId: id, cwd, model, history: ${history} })`;
   return [
-    { file: "core/backends/fake.mjs", find: `label: "Fake (test)",`, replace: `label: ${js(si.label)},`, count: 1 },
-    { file: "core/backends/fake.mjs", find: `description: "テスト用のダミー。LLM は呼ばない",`, replace: `description: ${js(si.description)},`, count: 1 },
-    { file: "core/backends/fake.mjs", find: `detail: "テスト用のダミー"`, replace: `detail: ${js(si.description)}`, count: 2 },
-    { file: "core/backends/fake.mjs", find: `auth.account = "tester";`, replace: `auth.account = ${js(si.account)};`, count: 1 },
-    { file: "core/backends/fake.mjs", find: `note: "テスト用の既定"`, replace: `note: ${js(si.default_model_note)}`, count: 1 },
-    // 利用者の発言は、台本（echo:・fail・slow・limit などの接頭辞で試験用の動きをする）として読まない。
-    // Pleiad の審査モードと同じ「plain」の道（言葉をそのまま受けて返す）に入れ、返事だけを中継から取る。
-    // Pleiad 自身の内部の会話（心拍・記憶の学習）は元の決まった返事のまま。
+    one("一覧の名前", `label: "Fake (test)",`, `label: ${js(si.label)},`),
+    one("説明", `description: "テスト用のダミー。LLM は呼ばない",`, `description: ${js(si.description)},`),
+    { name: "ログインの状態の注記", variants: [detail(2), detail(1)] },
+    one("アカウント名", `auth.account = "tester";`, `auth.account = ${js(si.account)};`),
+    one("既定のモデルの注記", `note: "テスト用の既定"`, `note: ${js(si.default_model_note)}`),
     {
-      file: "core/backends/fake.mjs",
-      find: `const plain = isReviewMode() && !fakeScriptAllowed(scriptOf(prompt));`,
-      replace: `const plain = !/^<pleiad-(pulse|memory-learn)>/.test(scriptOf(prompt));`,
-      count: 1,
+      name: "返事の出どころ",
+      variants: [
+        // 利用者の発言は、台本（echo:・fail・slow・limit などの接頭辞で試験用の動きをする）として読まない。
+        // Pleiad の審査モードと同じ「plain」の道（言葉をそのまま受けて返す）に入れ、返事だけを中継から取る。
+        // Pleiad 自身の内部の会話（心拍・記憶の学習）は元の決まった返事のまま。
+        {
+          patches: [
+            { file: FAKE, find: `const plain = isReviewMode() && !fakeScriptAllowed(scriptOf(prompt));`, replace: `const plain = !/^<pleiad-(pulse|memory-learn)>/.test(scriptOf(prompt));`, count: 1 },
+            { file: FAKE, find: `      if (plain) {\n        out.text = text;\n        await say(emit, out.text, out.uuid);`, replace: `      if (plain) {\n        out.text = ${reply("s.messages")};\n        await say(emit, out.text, out.uuid);`, count: 1 },
+          ],
+        },
+        // plain の道が無い版: 台本のどれにも当たらない発言（オウム返し）の所で返事を取る
+        {
+          unless: { file: FAKE, text: "isReviewMode" },
+          patches: [{ file: FAKE, find: `out.text = text.startsWith("echo:") ? text.slice(5).trim() : text;`, replace: `out.text = ${reply("s.messages")};`, count: 1 }],
+        },
+      ],
     },
-    {
-      file: "core/backends/fake.mjs",
-      find: `      if (plain) {\n        out.text = text;\n        await say(emit, out.text, out.uuid);`,
-      replace: `      if (plain) {\n        out.text = await __worldsimReply({ text, sessionId: id, cwd, model, history: s.messages });\n        await say(emit, out.text, out.uuid);`,
-      count: 1,
-    },
-    {
-      file: "core/backends/agents.mjs",
-      find: `  fake: {\n    module: './fake.mjs',\n    bundledPackage: null,\n    shortLabel: null,`,
-      replace: `  fake: {\n    module: './fake.mjs',\n    bundledPackage: null,\n    shortLabel: ${js(si.short_label ?? si.label)},`,
-      count: 1,
-    },
+    // 短い名前。エージェントの一覧のファイルが無い版は、一覧の名前がそのまま出る
+    { name: "短い名前", skipWithout: AGENTS, variants: [shortLabel("    bundledPackage: null,\n"), shortLabel("")] },
   ];
 }
 
@@ -175,7 +194,7 @@ process.exit(0);
 
 export function standInHash(si: AiStandIn): string {
   const h = createHash("sha256");
-  h.update(JSON.stringify(standInPatches(si)));
+  h.update(JSON.stringify(standInSlots(si)));
   h.update(REPLY_FN);
   h.update(RELAY_SRC);
   h.update(SETUP_SRC);
@@ -187,18 +206,27 @@ export function applyStandIn(dir: string, si: AiStandIn): { file: string; find: 
   const applied: { file: string; find: string; count: number }[] = [];
   const files = new Map<string, string>();
   const read = (f: string) => files.get(f) ?? fs.readFileSync(path.join(dir, f), "utf8");
-  for (const p of standInPatches(si)) {
+  // git archive の写しは CRLF のことがある。当て所も差し替えも、そのファイルの改行に合わせる
+  const fit = (src: string, s: string) => (src.includes("\r\n") ? s.replace(/\n/g, "\r\n") : s);
+  const hits = (p: Patch) => {
+    if (!fs.existsSync(path.join(dir, p.file))) return 0;
     const src = read(p.file);
-    // git archive の写しは CRLF のことがある。当て所も差し替えも、そのファイルの改行に合わせる
-    const eol = src.includes("\r\n") ? "\r\n" : "\n";
-    const find = p.find.replace(/\n/g, eol);
-    const replace = p.replace.replace(/\n/g, eol);
-    const got = src.split(find).length - 1;
-    if (got !== p.count) throw new Error(`AI の代役の差し替えが当たらない: ${p.file} の「${p.find.slice(0, 60)}」が ${got} 箇所（期待 ${p.count}）`);
-    files.set(p.file, src.split(find).join(replace));
-    applied.push({ file: p.file, find: p.find.slice(0, 80), count: got });
+    return src.split(fit(src, p.find)).length - 1;
+  };
+  for (const slot of standInSlots(si)) {
+    if (slot.skipWithout && !fs.existsSync(path.join(dir, slot.skipWithout))) continue;
+    const found = slot.variants.find((v) => !(v.unless && read(v.unless.file).includes(v.unless.text)) && v.patches.every((p) => hits(p) === p.count));
+    if (!found) {
+      const tried = slot.variants.flatMap((v) => v.patches.map((p) => `${p.file} の「${p.find.slice(0, 60)}」が ${hits(p)} 箇所（期待 ${p.count}）`));
+      throw new Error(`AI の代役の差し替えが当たらない（${slot.name}）: この版の Pleiad の形を src/standin.ts の候補に足す。${tried.join(" / ")}`);
+    }
+    for (const p of found.patches) {
+      const src = read(p.file);
+      files.set(p.file, src.split(fit(src, p.find)).join(fit(src, p.replace)));
+      applied.push({ file: p.file, find: p.find.slice(0, 80), count: p.count });
+    }
   }
-  files.set("core/backends/fake.mjs", read("core/backends/fake.mjs") + REPLY_FN);
+  files.set(FAKE, read(FAKE) + REPLY_FN);
   for (const [f, s] of files) fs.writeFileSync(path.join(dir, f), s);
   fs.writeFileSync(path.join(dir, RELAY_FILE), RELAY_SRC);
   fs.writeFileSync(path.join(dir, SETUP_FILE), SETUP_SRC);

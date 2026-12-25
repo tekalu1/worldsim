@@ -12,9 +12,10 @@ infrastructure:
       web:
         container: redmine
         port: 3000
-        ready: /login
-        # 初回はデータベースの移行に時間がかかる
-        ready_timeout: 300
+        ready:
+          path: /login
+          # 初回はデータベースの移行に時間がかかる
+          timeout: 300
       containers:
         redmine:
           # 通知のメールの送り先（世界の中のメールのサーバー）を置いてから、公式のイメージの起動の手順に入る
