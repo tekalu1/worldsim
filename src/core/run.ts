@@ -11,7 +11,7 @@ import { SHARED_DIR, type Environment, type OutgoingMail, type ResumeState, type
 import type { LlmProvider } from "./llm.ts";
 import { mailWatch } from "./mail-watch.ts";
 import { RunLog, type ActorStepRecord, type FactBase } from "./records.ts";
-import { DEFAULT_DATE, parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
+import { DEFAULT_DATE, formatClock, parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
 import { writeJson, type RecordStore } from "./store.ts";
 
 export interface RunWorldOptions {
@@ -98,7 +98,8 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
   // ---- 条件 ----
   // 環境のメールと共有フォルダー、この試行の facts から、条件を当てる控え（伝達・ファイル）を作る。条件の評価そのものは conditions.ts（再評価と共通）
   // 伝達の順番は facts の並び順で揃える（メールは mail_sent の mail_id で結ぶ。facts に無いメール＝分岐の親で送られたものは、この試行の facts より前に置く）
-  const allConds = [scenario.stop.when, ...scenario.events.map((e) => e.when), ...scenario.goals.map((g) => g.when)].filter((c): c is Condition => Boolean(c));
+  const work = world.work_time ?? [];
+  const allConds = [scenario.stop.when, ...scenario.events.map((e) => e.when), ...scenario.goals.map((g) => g.when), ...work.map((r) => r.when)].filter((c): c is Condition => Boolean(c));
   const condDirs = new Set<string>();
   for (const c of allConds) conditionDirs(c, condDirs);
   const wantBodies = allConds.some(needsMailBodies);
@@ -149,7 +150,10 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     }
   }
 
+  let before: CondEnv | undefined;
+  let completing = false;
   const engine = new Engine(startMs, stopAt, {
+    beforeTurn: work.length ? async () => { before = await liveEnv(); } : undefined,
     shouldStop: () => {
       if (o.signal?.aborted) return "aborted";
       if (ctx.limitHit) return `limit:${ctx.limitHit}`;
@@ -167,14 +171,34 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       }
       return null;
     },
-    afterTurn: async (now) => {
+    afterTurn: async (now, actor) => {
       if (await mail.check(now)) dirty = true;
+      let workEnd = now;
+      if (before) {
+        const current = await liveEnv();
+        for (const rule of work) {
+          if (!evalCondition(rule.when, current, before)) continue;
+          const ids = [...new Set([actor, ...(rule.people ?? [])])];
+          const { people, start, end } = engine.reserveWork(ids, rule.minutes * 60_000);
+          workEnd = end;
+          for (const rt of runtimes) if (people.includes(rt.id)) rt.recordWork(rule.name, rule.minutes);
+          log.fact(now, "work_time", {
+            actor, name: rule.name, people, start: formatClock(start), end: formatClock(end), minutes: rule.minutes,
+          });
+          dirty = true;
+        }
+      }
       await holdMails(absenceIo, now);
       if (!dirty) return;
       dirty = false;
       const fire = await firePending(now);
       await checkGoals(now);
-      if (scenario.stop.when && (await evalCond(scenario.stop.when))) {
+      if (!completing && scenario.stop.when && (await evalCond(scenario.stop.when))) {
+        if (workEnd > now) {
+          completing = true;
+          engine.completeAt(workEnd);
+          return { fire };
+        }
         log.fact(now, "stop_condition_met", {});
         return { fire, stop: "stop_condition" as const };
       }
@@ -397,6 +421,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
 
     const res = await engine.run();
     stopReason = res.reason;
+    if (completing && res.reason === "stop_condition") log.fact(res.now, "stop_condition_met", {});
     engineEnd = res.now;
     if (res.reason.startsWith("limit:")) log.fact(res.now, "limit_exceeded", { limit: res.reason.slice(6), llm_calls: counters.llmCalls, cost_usd: counters.costUsd });
     await holdMails(absenceIo, res.now);

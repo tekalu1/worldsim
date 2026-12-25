@@ -80,6 +80,7 @@ export interface EngineEvent {
 export type StopReason = "stop_time" | "stop_condition" | "quiescent" | "checkpoint_done" | `limit:${string}` | "aborted";
 
 export interface EngineHooks {
+  beforeTurn?(): Promise<void>;
   /** Actor の 1 手のあと（仮想時刻 now）。条件で起きるイベントの発火と停止判定に使う。 */
   afterTurn?(now: number, actorId: string): Promise<{ fire?: EngineEvent[]; stop?: StopReason | null } | void>;
   /** 出来事を 1 つ起こしたあと。条件で起きるイベントは、誰の手も無くても（全員が欠勤していても）ここで発火できる。 */
@@ -132,6 +133,7 @@ export class Engine {
   private state = new Map<string, { interruptible: boolean; idle: boolean; busy: boolean }>();
   private scheduled = new Map<string, number>();
   private suspended = new Set<string>();
+  private completionAt = Infinity;
 
   constructor(
     start: number,
@@ -226,6 +228,27 @@ export class Engine {
     return false;
   }
 
+  /** 全員の直前の手が終わってから一緒に働く。待機中の人は今から参加できる。 */
+  reserveWork(ids: string[], duration: number) {
+    const people = ids.filter((id) => !this.suspended.has(id));
+    let start = this.now;
+    for (const id of people) {
+      const st = this.state.get(id)!;
+      if (!st.idle && !st.interruptible) start = Math.max(start, this.scheduled.get(id) ?? this.now);
+    }
+    const end = start + duration;
+    for (const id of people) {
+      this.state.get(id)!.interruptible = false;
+      this.enqueueActor(id, end);
+    }
+    return { people, start, end };
+  }
+
+  /** 停止条件を満たした手に仕事が続くとき、その終了まで時計を進める。 */
+  completeAt(at: number): void {
+    this.completionAt = Math.min(this.completionAt, at);
+  }
+
   /** 待ち（interruptible）の Actor か。 */
   isWaiting(actorId: string): boolean {
     return Boolean(this.state.get(actorId)?.interruptible);
@@ -258,6 +281,10 @@ export class Engine {
         if (stop === "again") continue;
         if (stop) return { reason: stop, now: this.now };
       }
+      if (this.completionAt < this.stopAt && this.completionAt <= (top?.at ?? Infinity)) {
+        this.now = this.completionAt;
+        return { reason: "stop_condition", now: this.now };
+      }
       if (!top) return { reason: "quiescent", now: this.now };
       if (top.at >= this.stopAt) {
         this.now = Math.max(this.now, this.stopAt);
@@ -274,6 +301,7 @@ export class Engine {
         continue;
       }
 
+      if (this.hooks.beforeTurn) await this.hooks.beforeTurn();
       const actor = this.actors.get(top.id)!;
       const st = this.state.get(top.id)!;
       st.busy = true;

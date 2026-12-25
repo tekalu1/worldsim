@@ -236,6 +236,10 @@ export class ActorRuntime implements EngineActor {
     return buildSystem(this.actor, this.world, { actions: this.custom, browser: this.ctx.browser, date: this.ctx.date, now });
   }
 
+  recordWork(name: string, minutes: number): void {
+    this.lastResult = [this.lastResult, `「${name}」に ${minutes} 分かかりました。`].filter(Boolean).join("\n");
+  }
+
   async takeTurn(now: number): Promise<TurnResult> {
     const { ctx } = this;
     const L = ctx.limits;

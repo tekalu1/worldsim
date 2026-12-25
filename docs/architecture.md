@@ -8,7 +8,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 
 | 仕様の概念 | 置き場所 | 中身 |
 |---|---|---|
-| World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） |
+| World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） + 仕事にかかる時間（任意の `work_time`） |
 | Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ 目標（`goals`。名前つきの条件）+ StopCondition + `limits` |
 | Run(World, Scenario) | `src/core/run.ts`（1 試行の繰り返し）/ `src/run.ts`（コンテナとディスクの組み立て）/ `src/trials.ts`（×N） | 実行環境を立てる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
 | Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
@@ -497,6 +497,21 @@ compose が無いときは、同じ書き方を `containers` に書く（`dir` �
 
 1. `workstations`（`mail`）と `actors` と `topology` を書く。Actor の `role` `goal` `constraints` `initial_knowledge` は、その人が普通に知っていること・守ることだけにする（ログインの ID とパスワードは `initial_knowledge` か、Scenario のメールで渡す）。**起きてほしい摩擦・逃げ道は書かない**。
 2. `scenarios/<name>.yaml` に Events・`goals`（目的を果たしたかを見る名前つきの条件）・StopCondition・`limits` を書く。時刻 `at` か条件 `when`（`message_exists` / `mail_exists` / `new_files`、`all` / `any`。人どうしの確認・報告は、手段を問わない `message_exists` で書く）。メール本文では `{{service.<id>.url}}` でアプリの URL を渡せる。途中の変化は `app_version`（`service`・`ref`）と `permission_change`（`actor`・`grant`・`revoke`）。
+
+3. 仕事そのものに時間がかかる場合は World の直下に `work_time` を書く。例えば、備品申請の送信後に担当者が 25 分かけて書類を仕上げると、その後の報告も 25 分遅くなる。
+
+```yaml
+work_time:
+  - name: 備品申請書を仕上げる
+    when: { new_files: { dir: /mnt/shared/.control-app } }
+    minutes: 25
+  - name: 打ち合わせ
+    when: { message_exists: { from: endo@example.test, to: mori@example.test, body_contains: ["打ち合わせ"] } }
+    people: [endo, mori]
+    minutes: 40
+```
+
+`when` は目標と同じ条件。本人の操作で新しく一致したときに各項目を 1 手につき 1 回、書いた順に適用する。同じファイルの上書きは数えない。本人と `people` に指定した人（欠勤中を除く）は、全員の操作が終わってから指定の分数だけ一緒に働く。届いた連絡は仕事の後に確認する。停止条件と同時に始まった仕事も完了時間に含み、先に `stop.at` に達したら未完了で終わる。
 
 ### 4. 確かめる
 

@@ -36,6 +36,11 @@ export function parseWorld(raw: unknown, parts: WorldParts, file = "world"): Wor
     if (wsUsed.has(a.workstation)) errs.push(`actor ${a.id}: workstation ${a.workstation} を別の Actor も使っている`);
     wsUsed.add(a.workstation);
   }
+  for (const rule of w.work_time ?? []) {
+    for (const person of rule.people ?? []) {
+      if (!actorIds.has(person)) errs.push(`work_time ${rule.name}: 未定義の actor ${person}`);
+    }
+  }
   for (const acc of w.topology.access) {
     if (!locs.has(acc.from) || !locs.has(acc.to)) errs.push(`access ${acc.from}->${acc.to}: 未定義の location`);
   }
@@ -98,6 +103,7 @@ export function parseScenario(raw: unknown, world: World, parts: WorldParts, fil
     }
   };
   if (s.stop.when) checkCond(s.stop.when, "stop.when");
+  for (const rule of world.work_time ?? []) checkCond(rule.when, `work_time ${rule.name} の when`);
   for (const e of s.events) if (e.when) checkCond(e.when, `event ${e.id} の when`);
   const goalNames = new Set<string>();
   for (const g of s.goals) {

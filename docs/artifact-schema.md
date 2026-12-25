@@ -83,6 +83,7 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | `repeated_action` / `no_visible_change` / `same_screen_dwell` / `screen_changed_while_waiting` | 同じ手の繰り返し・押しても画面が変わらない・同じ画面に居続けた・待つ間に画面が変わった |
 | `say` / `note_written` | 人どうしの発言（`to` = 話しかけた相手、`heard_by` = 声が届いた人、`absent[]` = 欠勤で聞けなかった人。居なければ無い）/ 自分のメモ（作業の記憶） |
 | `goal_reached` | 目標（`goals`）に初めて達した |
+| `work_time` | 仕事を始めるきっかけになった操作の記録。`actor`（操作した人）、`name`（仕事）、`people`（本人を含む参加者）、`start`・`end`（予定の開始・終了時刻）、`minutes`（所要分数） |
 | `actor_woke` | `behavior: reactive` の Actor が、メール・声かけで起きた（`actor, unread, heard`）。起きていない間は手を打たない（LLM を呼ばない） |
 | `actor_gave_up` / `actor_finished` / `actor_step_cap` | Actor が諦めた・終えた・手数の上限 |
 | `limit_exceeded` | 試行の上限（LLM の回数・実時間・費用）に当たった |

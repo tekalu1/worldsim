@@ -32,6 +32,7 @@ export interface WorldDefinition {
     workstations: Record<string, { kind?: "browser" | "desktop"; location: string; mail: string }>;
   };
   actors: PersonDefinition[];
+  work_time?: { name: string; when: Condition; minutes: number; people?: string[] }[];
   topology: {
     locations: { id: string; name: string; description?: string }[];
     access?: { from: string; to: string }[];

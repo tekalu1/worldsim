@@ -111,18 +111,28 @@ export function mailExists(env: CondEnv, c: MailPattern & { after?: MailPattern 
   return messageExists(env, mailCondAsMessage(c));
 }
 
-export function evalCondition(c: Condition, env: CondEnv): boolean {
-  if ("all" in c) return c.all.every((x) => evalCondition(x, env));
-  if ("any" in c) return c.any.some((x) => evalCondition(x, env));
-  if ("message_exists" in c) return messageExists(env, c.message_exists);
-  if ("mail_exists" in c) return mailExists(env, c.mail_exists);
+/** before があれば、条件を満たし、かつこの手で新しい一致が増えたときだけ真。 */
+export function evalCondition(c: Condition, env: CondEnv, before?: CondEnv): boolean {
+  if ("all" in c) return c.all.every((x) => evalCondition(x, env)) && (!before || c.all.some((x) => evalCondition(x, env, before)));
+  if ("any" in c) return c.any.some((x) => evalCondition(x, env, before));
+  if ("message_exists" in c || "mail_exists" in c) {
+    const pattern = "message_exists" in c ? c.message_exists : mailCondAsMessage(c.mail_exists);
+    const hits = chainHits(env, pattern);
+    if (!before) return hits.length > 0;
+    const old = new Set(before.messages.map((m) => m.id));
+    return hits.some((m) => !old.has(m.id));
+  }
   if ("app_event" in c) {
     const { name, actor, data, min = 1 } = c.app_event;
-    const hits = (env.events ?? []).filter((e) => e.name === name && (actor === undefined || e.actor === actor) && Object.entries(data ?? {}).every(([k, v]) => e.data?.[k] === v));
-    return hits.length >= min;
+    const matches = (e: AppEventRec) => e.name === name && (actor === undefined || e.actor === actor) && Object.entries(data ?? {}).every(([k, v]) => e.data?.[k] === v);
+    const events = env.events ?? [];
+    return events.filter(matches).length >= min && (!before || events.slice(before.events?.length ?? 0).some(matches));
   }
-  const n = env.files.filter((f) => f.fresh && inDir(f.path, c.new_files.dir)).length;
-  return n >= c.new_files.min;
+  const files = env.files.filter((f) => f.fresh && inDir(f.path, c.new_files.dir));
+  if (files.length < c.new_files.min) return false;
+  if (!before) return true;
+  const old = new Set(before.files.map((f) => f.path));
+  return files.some((f) => !old.has(f.path));
 }
 
 /** 条件の中の伝達のパターン（after の連なりも開いて）。 */

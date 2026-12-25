@@ -55,6 +55,12 @@ export const WorldSchema = z.object({
     workstations: z.record(id, WorkstationSchema),
   }),
   actors: z.array(ActorSchema).min(1),
+  work_time: z.array(z.strictObject({
+    name: z.string().min(1),
+    when: z.lazy(() => ConditionSchema),
+    people: z.array(id).optional(),
+    minutes: z.number().int().positive(),
+  })).optional(),
   topology: z.object({
     locations: z.array(LocationSchema).min(1),
     /** 声が届く Location の組（同じ Location の中は常に届く）。 */

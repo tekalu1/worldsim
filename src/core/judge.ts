@@ -494,7 +494,7 @@ export function buildWorkTimeline(rows: TimelineRow[], steps: ActorStepRecord[],
   const render = (withThought: boolean) =>
     rows
       .flatMap((r) => {
-        if (r.kind === "fact") return r.important || / (event_fired|goal_reached|run_finished|actor_absent|actor_returned|mail_held) /.test(r.text) ? [r.brief] : [];
+        if (r.kind === "fact") return r.important || / (event_fired|goal_reached|run_finished|actor_absent|actor_returned|mail_held|work_time) /.test(r.text) ? [r.brief] : [];
         const s = byStep.get(r.step!)!;
         if (!r.important && ["wait", "inbox", "look", "finish"].includes(actionTypeOf(s) ?? "")) return [];
         return [withThought && s.thought ? `${r.brief} ／考え: ${short(s.thought, 80)}` : r.brief];
