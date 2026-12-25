@@ -12,11 +12,24 @@
   "engines": {
     "node": ">=22.16"
   },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/src",
+    "!dist/src/studio*",
+    "examples"
+  ],
   "bin": {
     "worldsim": "dist/src/cli.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepack": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && npm run build",
     "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
     "worldsim": "node dist/src/cli.js",
     "studio": "node dist/src/cli.js studio",
