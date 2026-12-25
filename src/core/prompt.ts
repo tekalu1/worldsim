@@ -2,7 +2,7 @@
 // Actor はただ自分の仕事をしている人。操作の一覧は、画面を操作する道具の説明としてだけ書く。
 import type { CustomAction, ParamSpec } from "./actions.ts";
 import type { ReadMemoryEntry } from "./memory.ts";
-import { formatDateClock, formatLongDate, formatClock, workstationApps, type Actor, type World } from "./schema.ts";
+import { calendar, formatDateClock, formatLongDate, formatClock, workstationApps, type Actor, type World } from "./schema.ts";
 
 const level = { low: "あまり慣れていない", mid: "ふつうに使える", high: "よく使いこなしている" } as const;
 
@@ -17,6 +17,8 @@ function customLine(a: CustomAction): string {
 }
 
 export interface SystemOptions {
+  date?: string;
+  now?: number;
   /** 呼ぶ側が足した手（この人が使えるもの）。 */
   actions?: readonly CustomAction[];
   /** false なら、ブラウザーが無い。 */
@@ -78,12 +80,45 @@ export function buildSystem(actor: Actor, world: World, o: SystemOptions = {}): 
 
 返事は、次の形の JSON オブジェクト 1 つだけにしてください（前後に説明を付けない）:
 {"thought":"今どう考えているか。あなた自身の言葉で、短く","action":{...上の操作のどれか 1 つ...}}`);
+  lines.push(calendar(o.date, o.now));
   return lines.join("\n\n");
 }
 
 export interface HistoryEntry {
   t: number;
   line: string;
+  /** 直近の履歴から外れても見返せる、自分の操作の控え。 */
+  memo?: string;
+  recipients?: string[];
+}
+
+function renderHistory(o: ObservationInput): string {
+  const recent = o.history.slice(-12);
+  if (!recent.length) return "";
+  const lines = recent.map((h, i) => {
+    const sameDay = i > 0 && Math.floor(h.t / 86_400_000) === Math.floor(recent[i - 1].t / 86_400_000);
+    return `[${sameDay ? formatClock(h.t).slice(0, 5) : formatDateClock(o.date, h.t)}] ${h.line}`;
+  });
+  // 新着・直前に読んだメールの相手への送信は、古くても先に枠を取る。
+  const read = o.readMemory?.at(-1);
+  const addresses = (o.newMail ?? []).map(m => m.from.match(/<([^>]+)>$/)?.[1] ?? m.from);
+  if (read?.from) addresses.push(read.from);
+  const old = o.history.slice(0, -12).filter(h => h.memo).reverse();
+  const priority = (h: HistoryEntry) => Number(h.recipients?.some(a => addresses.includes(a)) ?? false);
+  old.sort((a, b) => priority(b) - priority(a));
+  const selected: HistoryEntry[] = [];
+  let remaining = 240;
+  for (const h of old) {
+    const memo = h.memo!;
+    const limit = selected.length < 2 ? 80 : 48;
+    const line = memo.length > limit ? memo.slice(0, limit) + "…" : memo;
+    if (line.length > remaining) break;
+    selected.push({ t: h.t, line });
+    remaining -= line.length + 1;
+  }
+  const earlier = selected.sort((a, b) => a.t - b.t).map(h => h.line);
+  const prefix = earlier.length ? `## 直近12手より前の自分の操作（抜粋）\n${earlier.join("\n")}\n\n` : "";
+  return `${prefix}## これまでの操作（古い順）\n${lines.join("\n")}\n\n`;
 }
 
 export interface ObservationInput {
@@ -139,9 +174,7 @@ export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: 
     );
   }
   const observation = obs.join("\n\n");
-  const hist = o.history.length
-    ? `## これまでの操作（古い順）\n${o.history.map((h) => `[${formatDateClock(o.date, h.t)}] ${h.line}`).join("\n")}\n\n`
-    : "";
+  const hist = renderHistory(o);
   const tail = retryNote ? `\n\n（前の返事は使えませんでした: ${retryNote}。JSON オブジェクト 1 つだけで答えてください）` : "";
   return { prompt: `${hist}${observation}\n\n次の 1 手を JSON で答えてください。${tail}`, observation };
 }
