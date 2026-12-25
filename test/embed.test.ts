@@ -246,7 +246,7 @@ test("Claude API の口: 渡した鍵だけを使い（環境変数は読まな�
   const original = process.env;
   const readFromEnv: string[] = [];
   const other = "from-the-environment";
-  const decoys = { WORLDSIM_ANTHROPIC_API_KEY: other, ANTHROPIC_API_KEY: other, WORLDSIM_ANTHROPIC_BASE_URL: "http://127.0.0.1:1", WORLDSIM_JUDGE_MODE: "full", WORLDSIM_JUDGE_MODEL: "opus" };
+  const decoys = { WORLDSIM_ANTHROPIC_API_KEY: other, ANTHROPIC_API_KEY: other, WORLDSIM_ANTHROPIC_BASE_URL: "http://127.0.0.1:1", WORLDSIM_JUDGE_MODEL: "opus" };
   process.env = new Proxy({ ...original, ...decoys } as NodeJS.ProcessEnv, {
     get(env, name) {
       if (typeof name === "string" && /^(WORLDSIM_|ANTHROPIC_|CLAUDE)/.test(name)) readFromEnv.push(name);

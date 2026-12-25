@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { analyzeRunStore, type RunAnalysis } from "./core/run-analysis.ts";
 import { CostBudget, withBudget } from "./core/budget.ts";
-import { trialStores, type JudgeMode } from "./core/judge.ts";
+import { trialStores } from "./core/judge.ts";
 import type { LlmProvider } from "./core/llm.ts";
 import { judgeProvider } from "./judge.ts";
 import { defaultParts } from "./parts/index.ts";
@@ -20,7 +20,6 @@ export interface AnalyzeRunOptions {
   specs?: "run" | "write" | "none";
   judgeLlm?: LlmProvider;
   specLlm?: LlmProvider;
-  mode?: JudgeMode;
   minK?: number;
   /** まとまりの費用の上限（試行の分も含む）。省くと run のときの指定（summary.json の budget）。 */
   maxRunCostUsd?: number;
@@ -46,7 +45,6 @@ export async function analyzeRun(runDir: string, o: AnalyzeRunOptions = {}): Pro
   return analyzeRunStore(fsStore(runDir), {
     parts: defaultParts(),
     rejudge: o.rejudge,
-    mode: o.mode,
     log: say,
     judge: () => {
       judged = true;

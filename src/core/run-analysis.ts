@@ -182,7 +182,9 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
       L.push("");
       L.push(`- **trial ${m.trial}**（${f.actor || "-"}・${f.evidence.time ?? ""}・手 ${f.steps.join(", ") || "-"}）: ${f.observed.replace(/\n/g, " ")}`);
       if (f.actor_view) L.push(`  - 本人の受け取り方（主観）: ${f.actor_view.replace(/\n/g, " ")}`);
-      if (f.impact) L.push(`  - 失ったもの: ${f.impact.replace(/\n/g, " ")}`);
+      if (f.effect === "screen_only") L.push("  - 画面の食い違い（この回では誰も止まらなかった）");
+      else if (f.impact) L.push(`  - 失ったもの: ${f.impact.replace(/\n/g, " ")}`);
+      if (f.evidence.quotes?.length) L.push(`  - 画面の引用: ${f.evidence.quotes.map(q => `「${q}」`).join("、")}`);
       L.push(`  - 根拠: ${f.evidence.facts.map((id) => `${rel}/facts.jsonl#${id}`).join(", ")}${f.evidence.screenshots.length ? ` / 画面: ${f.evidence.screenshots.map((s) => `[${s}](${rel}/${s})`).join(", ")}` : ""}`);
     }
     const s = a.specs?.specs.find((x) => x.cluster === c.id);

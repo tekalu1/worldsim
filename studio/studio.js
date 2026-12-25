@@ -835,7 +835,10 @@ function factLines(facts) {
 function judgeBlocks(items) {
   return items.map(({ f, cluster }) =>
     '<div class="blk"><div class="lab">Judge</div><div class="jrow">' + sevIcon(findingSev(f)) + causeChip(f.cause) + '<span class="nm">' + esc(f.title) + '</span>' + (cluster ? '<span class="rr">' + rateTxt(cluster) + '</span>' : '') + '</div>' +
-    '<div class="jtxt"><b>事実</b>' + esc(f.observed) + '</div><div class="jtxt"><b>Actor の見立て</b>' + esc(f.actor_view) + '</div><div class="jtxt"><b>影響</b>' + esc(f.impact) + '</div></div>').join('');
+    '<div class="jtxt"><b>事実</b>' + esc(f.observed) + '</div>' +
+    (f.evidence?.quotes?.length ? '<div class="jtxt"><b>画面の引用</b>' + f.evidence.quotes.map(q => '「' + esc(q) + '」').join('、') + '</div>' : '') +
+    (f.effect === 'screen_only' ? '<div class="jtxt"><b>画面の食い違い</b>この回では誰も止まらなかった</div>' :
+      '<div class="jtxt"><b>Actor の見立て</b>' + esc(f.actor_view) + '</div><div class="jtxt"><b>影響</b>' + esc(f.impact) + '</div>') + '</div>').join('');
 }
 
 /* --- 分岐と Checkpoint（docs/artifact-schema.md §8）。Checkpoint の中身（state・secret・volumes）は読まず、目録（run_meta・restore_check）だけを出す --- */

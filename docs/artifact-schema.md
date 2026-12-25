@@ -109,7 +109,7 @@ RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters:
 TrialJudgement {
   trial, dir, model, findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
   dropped?: {finding, reason}[],                                                                          // 確かめる段で落としたもの（理由つき）
-  input?  { mode: "full" | "window", radius?, rows_total, rows_shown, candidates?, windows?, chars },   // Judge に渡した記録の大きさ（Phase 2c）
+  input? { rows_total, compressed, chars },
   fixes?  { severity_changed, cause_changed, visual_changed?, merged?, split? },                          // 後処理で直した件数（visual_changed は画面確認で app_ux から変えた件数。merged / split は確かめる段でまとめた・分けた件数）
   visual? { candidates, checked, changed, images, image_bytes, snapshot_fallback, llm_calls, cost_usd, wall_ms }   // app_ux の画面確認（Phase 3b）
 }
@@ -118,9 +118,9 @@ Finding {
   cause: "app_ux" | "system_error" | "work_process" | "simulation_artifact",   // simulation_artifact は模擬の都合。課題の数に入れない
   work_process_kind?: "miscommunication" | "waiting_for_confirmation" | "person_dependency" | "workaround" | "duplicate_or_rework",
   severity: "high" | "medium" | "low",    // Phase 2c: Judge は書かない。effect と、記録から数えた手数・時間で、こちらが決める
-  effect?: "goal_not_reached" | "needed_help" | "detour" | "minor",   // Judge が選ぶ。摩擦が仕事に与えたこと（Phase 2c）
+  effect?: "goal_not_reached" | "needed_help" | "detour" | "minor" | "screen_only",
   actor, steps: number[],
-  evidence { facts: string[] /* facts.jsonl の id。1 つ以上 */, screenshots: string[], time },
+  evidence { facts: string[] /* facts.jsonl の id。1 つ以上 */, screenshots: string[], time, quotes?: string[] },
   observed /* 事実から言えること */, actor_view /* Actor の考え（主観） */, impact,
   root_cause, fix,                        // 何がそうさせたか（1 件に 1 つ）と、防ぐために変える 1 つのこと。まとめるかはこの 2 つで決める
   detour?: { steps, minutes },            // steps に挙げた手の数と、その手に使った仮想の分（同じ Actor の次の手までの時間の合計）
@@ -140,7 +140,8 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 - **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。
 - **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を画像として渡し（CLI は `--input-format stream-json`、API は base64 の image）、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
 - **cause_key**: Compare のために、cause・画面/対象・要素・仕組みから作る鍵。オンボーディングのモーダル・送信ボタンの被り・ログイン方法・実在しないメール id・足りない世界の情報・AI の代役の文面などは規則で同じ鍵にし、当てはまらないものは signature/title を正規化した fallback にする。`work_process` は言葉の規則に当てず、いつも fallback にする。
-- **記録の渡し方（`input.mode`）**: `window`（既定）は、摩擦の候補の前後だけ全文で渡し、その外側は 1 行、さらに外は仕事の流れの目印の事実（届いた・送った・できた・終わり）と「省略 n 行」の印だけにする。候補 = 摩擦の事実（HTTP/JS エラー・対象外への移動・押しても変わらない・同じ手の繰り返し・`simulation_artifact`・上限・諦め）・`blocked` の手・失敗した操作・考え（主観）に詰まりの言葉が出た手・同じメール/ファイルの 3 回目以降の読み・待ちや受信箱が 6 手以上続いたときの最初と最後。`full` は全部を渡す。環境変数 `WORLDSIM_JUDGE_MODE=full|window` で切り替える。
+- 時系列は全件を渡す。4 万文字を超えると同じ人の連続入力をまとめ、短くなった場合に compressed を true にする。時系列と画面はそれぞれ約 8 万文字ずつに分ける。
+- 画面を見る `judge-screen` は、操作した部品と操作後の表示から引用した原文を `evidence.quotes` に残す。人物が止まらなかった `screen_only` は重さを low、遠回りを 0 とし、写真の再確認を省く。
 - 既存の Run を、元の `judge.json` を触らずに別の場所へ判定し直すのは `scripts/rejudge.mjs`（`--out`）。
 
 ## 5. `analysis.json`（Run）

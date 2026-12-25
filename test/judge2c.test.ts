@@ -1,4 +1,4 @@
-// Phase 2c の Judge: 窓の取り出し・重さの数字・確かめる段・仕事の流れを見る目・同じまとまりの cause をそろえる。
+// Phase 2c の Judge: 記録の取り出し・重さの数字・確かめる段・仕事の流れを見る目・同じまとまりの cause をそろえる。
 // LLM は使わない（決まった答えを返す偽物）。
 import { defaultParts } from "../src/parts/index.ts";
 import { fsStore } from "../src/store-fs.ts";
@@ -17,7 +17,7 @@ import {
   describeTarget,
   judgeTrial,
   measureDetour,
-  planWindows,
+  renderTimeline,
   verifyFindings,
   type Cluster,
   type Finding,
@@ -55,7 +55,7 @@ const usage = () => ({ calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0,
 const baseFinding = (over: Partial<Finding> = {}): Finding =>
   ({ title: "t", signature: "s", cause: "app_ux", severity: "low", effect: "detour", actor: "tanaka", steps: [], evidence: { facts: ["f0002"], screenshots: [] }, observed: "", actor_view: "", impact: "", ...over }) as Finding;
 
-// ---------- 窓 ----------
+// ---------- 記録 ----------
 
 /** 40 手の記録。手 20 で操作が失敗し、そこに事実のエラーがある。メールの届いた・送ったは里程標。 */
 function longRecord() {
@@ -73,52 +73,13 @@ function longRecord() {
   return { steps, facts };
 }
 
-test("buildRows: 摩擦の候補の理由を付ける（事実の型・失敗した操作・agent_blocked・考えの言葉・繰り返し読み・長い待ち）", () => {
-  const steps = [
-    st(1, "tanaka", "read_mail", { id: "m1" }),
-    st(2, "tanaka", "read_mail", { id: "m1" }),
-    st(3, "tanaka", "read_mail", { id: "m1" }),
-    st(4, "tanaka", "click", {}, { thought: "どうすればいいか分からない" }),
-    st(5, "tanaka", "click", {}, { blocked: "存在しない ref" }),
-    ...[6, 7, 8, 9, 10, 11].map((n) => st(n, "sato", "wait")),
-  ];
-  const rows = buildRows([fact("f0001", 0, "run_started"), fact("f0002", 4 * MIN, "same_screen_dwell")], steps);
-  const reasons = (n: number) => rows.find((r) => r.step === n)!.reasons;
-  assert.deepEqual(reasons(1), [], "1 回目の読みは候補ではない");
-  assert.deepEqual(reasons(2), [], "2 回目は見直し");
-  assert.deepEqual(reasons(3), ["reread"], "3 回目から繰り返し");
-  assert.ok(reasons(4).includes("thought"));
-  assert.ok(reasons(5).includes("blocked"));
-  assert.ok(reasons(6).includes("wait_chain") && reasons(11).includes("wait_chain"), "6 手続く待ちは最初と最後");
-  assert.deepEqual(reasons(8), []);
-  assert.deepEqual(rows.find((r) => r.id === "f0002")!.reasons, ["fact:same_screen_dwell"]);
-  assert.equal(rows.find((r) => r.id === "f0001"), undefined, "run_started は載せない");
-});
-
-test("planWindows: 候補の前後だけ全文、少し外は 1 行、外は里程標だけ。省略の印が付く", () => {
-  const { steps, facts } = longRecord();
-  const rows = buildRows(facts, steps);
-  const plan = planWindows(rows, { strong: 1, weak: 0, context: 2 });
-  assert.ok(plan.candidates >= 2, "失敗した操作とエラーの事実");
-  assert.ok(plan.text.length < rows.map((r) => r.text).join("\n").length / 2, "全部を渡すより大きく減る");
-  assert.ok(plan.detailed_steps.has(20), "失敗した手は全文");
-  assert.ok(!plan.detailed_steps.has(3) && !plan.shown_steps.has(3), "遠い手は出さない");
-  assert.match(plan.text, /… ここは省略（/);
-  assert.match(plan.text, /事実 f0004 mail_received/, "里程標の事実は窓の外でも 1 行で残る");
-  assert.match(plan.text, /事実 f0005 mail_sent/);
-  // 全文の行は「操作:」「考え（主観）」を持ち、1 行の手は持たない
-  const brief = plan.text.split("\n").find((l) => l.includes("手 #22 ") || l.includes("手 #18 "));
-  assert.ok(brief && !brief.includes("考え（主観）"), "少し外の手は 1 行だけ");
-  assert.match(plan.text, /手 #20 sato（事実 f0003 失敗 TIMEOUT）\n {2}操作:/);
-});
-
-test("planWindows: 候補が無ければ、里程標と省略の印だけ（全部は渡さない）", () => {
-  const steps = [1, 2, 3, 4, 5].map((n) => st(n, "tanaka", "click"));
-  const plan = planWindows(buildRows([fact("f0009", 3 * MIN, "mail_sent")], steps));
-  assert.equal(plan.candidates, 0);
-  assert.equal(plan.rows_shown, 0);
-  assert.match(plan.text, /事実 f0009 mail_sent/);
-  assert.match(plan.text, /省略/);
+test("長い記録でも考え・入力値・失敗した操作をすべて残す", () => {
+  const steps = [1, 2, 3].map(n => ({ ...st(n, "a", "fill", { ref: "e1", text: "値" + n }), thought: "理由" + n }));
+  const rows = buildRows(steps.map(s => fact("f000" + s.step, s.t, "action_result", { actor: "a", step: s.step, ok: s.step !== 3 })), steps);
+  const { text } = renderTimeline(rows, 1);
+  assert.match(text, /連続入力.*値1.*理由1.*値2.*理由2/);
+  assert.match(text, /f0003 失敗/);
+  assert.match(text, /理由3/);
 });
 
 // ---------- 重さ ----------
@@ -306,7 +267,7 @@ test("judgeTrial: 確かめる段を先に行い、画面確認を最後にす�
     order.push(req.actorId);
     return orig(req);
   };
-  const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: tmp() });
+  const j = await judgeTrial(d, llm, "m", { outDir: tmp() });
   assert.deepEqual(order.filter((x) => x !== "judge"), ["judge-verify", "judge-visual"]);
   assert.equal(j.findings[0].visual_check?.result, "worldsim_artifact");
   assert.equal(j.findings[0].cause, "simulation_artifact", "最後の判定は画面確認");
@@ -331,6 +292,46 @@ function trialOnDisk(): string {
   return d;
 }
 
+test("画面の引用は操作した部品と操作後の画面で照合し、同じ表示と対象外のサイトを除く", async () => {
+  const d = trialOnDisk();
+  fs.mkdirSync(path.join(d, "snapshots"));
+  const pages = [
+    'http://pleiad/\n\n- button "公開" [ref=e1]',
+    'http://pleiad/item/12\n\n- text: 公開完了\n- text: 現在非公開 [ref=f2e3]',
+    'http://pleiad/item/15?q=a\n\n- text: 公開完了\n- text: 現在非公開 [ref=e4]',
+    'http://other/\n\n- text: 外部の表示',
+  ];
+  const steps = pages.map((page, i) => {
+    const snapshot = "snapshots/" + i + ".txt";
+    fs.writeFileSync(path.join(d, snapshot), "管理\n" + page);
+    return st(i + 1, "tanaka", i === 1 ? "click" : "look", i === 1 ? { ref: "e1" } : {}, { snapshot });
+  });
+  const facts = steps.map(s => fact("f000" + s.step, s.t, "action_result", { actor: s.actor, step: s.step, ok: true }));
+  fs.writeFileSync(path.join(d, "actors.jsonl"), steps.map(s => JSON.stringify(s)).join("\n"));
+  fs.writeFileSync(path.join(d, "facts.jsonl"), facts.map(f => JSON.stringify(f)).join("\n"));
+  const item = { step: 2, title: "公開状態が合わない", observed: "公開した直後も非公開", quotes: ['button "公開"', "現在非公開"] };
+  const answers = { findings: [item, { ...item, quotes: ["公開完了", "未記録"] }, { ...item, quotes: ["現在非公開", "非公開"] }] };
+  const llm = new ScriptedProvider({ "judge-screen": [answers] });
+  const j = await judgeTrial(d, llm, "m");
+  const prompt = llm.calls.find(c => c.actorId === "judge-screen")!.prompt;
+  assert.equal(prompt.split("現在非公開").length, 2);
+  assert.doesNotMatch(prompt, /外部の表示/);
+  assert.equal(j.rejected.length, 2);
+  assert.equal(j.findings.length, 1);
+  assert.equal(j.findings[0].effect, "screen_only");
+  assert.deepEqual(j.findings[0].evidence.quotes, item.quotes);
+  assert.deepEqual(j.findings[0].detour, { steps: 0, minutes: 0 });
+  const merge = new ScriptedProvider({
+    judge: [{ findings: [baseFinding({ steps: [2] })] }],
+    "judge-screen": [answers],
+    "judge-verify": [{ reviews: [{ i: 1, verdict: "merge", into: 0 }] }],
+  });
+  const merged = await judgeTrial(d, merge, "m", { visualCheck: false });
+  assert.equal(merged.findings.length, 1);
+  assert.equal(merged.findings[0].effect, "detour");
+  assert.deepEqual(merged.findings[0].evidence.quotes, item.quotes);
+});
+
 const judged = (over: Record<string, unknown> = {}) => ({
   title: "操作が失敗した",
   signature: "送信→タイムアウト",
@@ -346,14 +347,14 @@ const judged = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）、cause は確かめる段で直し、窓の渡し方と大きさを記録する", async () => {
+test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）、cause は確かめる段で直し、記録の渡し方と大きさを記録する", async () => {
   const d = trialOnDisk();
   const llm = new ScriptedProvider({
     judge: [{ findings: [judged()] }],
     "judge-verify": [{ reviews: [{ i: 0, verdict: "keep", cause: "simulation_artifact", reason: "本文が人の側と書いている" }] }],
   });
   const out = tmp();
-  const j = await judgeTrial(d, llm, "m", { mode: "window", outDir: out, visualCheck: false });
+  const j = await judgeTrial(d, llm, "m", { outDir: out, visualCheck: false });
   assert.equal(j.findings.length, 1);
   const f = j.findings[0];
   assert.equal(f.severity, "low", "2 手・数分の遠回りは low");
@@ -363,15 +364,13 @@ test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）�
   assert.equal(f.cause, "simulation_artifact");
   assert.equal(f.cause_check?.result, "changed");
   assert.deepEqual(j.fixes, { severity_changed: 1, cause_changed: 1 });
-  assert.equal(j.input?.mode, "window");
-  assert.ok(j.input!.chars > 0 && j.input!.candidates! >= 2);
+  assert.equal(j.input?.compressed, false);
   assert.equal(j.llm.calls, 2, "拾う段 1 回 + 確かめる段 1 回");
-  // 渡した記録: 対象のソフト・窓の説明・省略の印
   const p = llm.calls[0].prompt;
   assert.match(p, /対象のソフト（摩擦の原因が「ソフトの作り」になりうるのは、これだけ）: pleiad/);
   assert.match(p, /職場の人が使う道具（対象ではない/);
-  assert.match(p, /記録は、摩擦の候補/);
-  assert.match(p, /… ここは省略/);
+  assert.match(p, /手 #1 /);
+  assert.match(p, /手 #40 /);
   assert.match(llm.calls[0].system, /effect は、その摩擦が仕事に与えたこと/);
   // 出力先を指定したときは、試行のフォルダーの judge.json を触らない
   assert.ok(!fs.existsSync(path.join(d, "judge.json")));
@@ -404,19 +403,6 @@ test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別�
   assert.equal(j.findings[0].cause, "work_process", "仕事の流れの目の答えは、cause が無ければ work_process");
   assert.equal(j.findings[0].root_cause, "確認が要る");
   assert.equal(j.findings[0].cause_key?.basis, "fallback", "仕事の課題は言葉の規則で束ねない");
-});
-
-test("judgeTrial: mode=full は全部の行を渡す。窓より長い", async () => {
-  const d = trialOnDisk();
-  const mk = () => new ScriptedProvider({ judge: [{ findings: [] }] });
-  const a = mk();
-  const b = mk();
-  const full = await judgeTrial(d, a, "m", { mode: "full", outDir: tmp() });
-  const win = await judgeTrial(d, b, "m", { mode: "window", outDir: tmp() });
-  assert.equal(full.input?.mode, "full");
-  assert.ok(full.input!.chars > win.input!.chars);
-  assert.doesNotMatch(a.calls[0].prompt, /… ここは省略/);
-  assert.equal(a.calls.length, 1, "判定が無ければ確かめる段は呼ばない");
 });
 
 test("describeTarget: 旧形式の記録でも対象を落とさず、新しい世界では旧形式を受け付けない", () => {

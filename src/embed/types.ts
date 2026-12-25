@@ -141,6 +141,8 @@ export interface Issue {
     impact: string;
     /** 評価役がこの事例で挙げた原因と改善案。 */
     rootCause?: string;
+    screenOnly?: boolean;
+    quotes?: string[];
     fix?: string;
   }[];
 }

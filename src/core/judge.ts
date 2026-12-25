@@ -1,10 +1,11 @@
 // 後付けの Judge（Phase 1 §2）。試行が終わってから、facts（客観）と actors（主観）を突き合わせて摩擦を判定する。
-// - 拾う段と確かめる段を分ける。拾う段は、対象のソフトを見る目と、人をまたいだ仕事の流れ（work-flow.ts）を見る目を別々の呼び出しにする。
+// - 拾う段は、操作の時系列・人をまたいだ仕事の流れ・画面の食い違いを別々に読む。
 //   確かめる段は、候補を根拠の行と照らして、落とす・まとめる（同じ原因）・分ける（原因が違う）を決める。
 // - 根拠は facts の id（と画面の写真・時刻）で示させる。facts に無い id・主観だけの根拠の判定は採らない（rejected に残す）。
 // - 同じ摩擦を試行をまたいでまとめ（cluster）、再現率 k/N を出す。
 // Judge に「起きてほしい摩擦の答え」は渡さない。渡すのは記録だけ。
 import { z } from "zod";
+import { collectScreens, screenFinding, SCREEN_SYSTEM } from "./screen-review.ts";
 import { extractJson } from "./actions.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
@@ -21,7 +22,7 @@ export const CAUSES = ["app_ux", "system_error", "work_process", "simulation_art
 export const WORK_PROCESS_KINDS = ["miscommunication", "waiting_for_confirmation", "person_dependency", "workaround", "duplicate_or_rework"] as const;
 export const SEVERITIES = ["high", "medium", "low"] as const;
 /** 摩擦が仕事に与えたこと（Judge が選ぶ。重さはこれと手数・時間から、こちらで決める）。 */
-export const EFFECTS = ["goal_not_reached", "needed_help", "detour", "minor"] as const;
+export const EFFECTS = ["goal_not_reached", "needed_help", "detour", "minor", "screen_only"] as const;
 /** 重さの基準（数字）。high = goal_not_reached・needed_help・遠回りの時間が high_minutes 以上 / medium = 遠回りの手数が medium_steps 以上 / low = それ未満。 */
 export const SEVERITY_RULES = { high_minutes: 10, medium_steps: 3 } as const;
 
@@ -59,6 +60,7 @@ const FindingSchema = z.object({
   steps: z.array(z.number().int()).default([]),
   evidence: z.object({
     facts: z.array(z.string()).default([]),
+    quotes: z.array(z.string()).optional(),
     screenshots: z.array(z.string()).default([]),
     time: z.string().optional(),
   }),
@@ -102,8 +104,7 @@ export interface TrialJudgement {
   /** 確かめる段で落としたもの（理由つき）。 */
   dropped?: { finding: Finding; reason: string }[];
   llm: { calls: number; cost_usd: number; input_tokens: number; output_tokens: number; wall_ms: number; error?: string };
-  /** 記録の渡し方（full = 全部 / window = 摩擦の候補の前後だけ）と、その大きさ。 */
-  input?: { mode: "full" | "window"; radius?: number; rows_total: number; rows_shown: number; candidates?: number; windows?: number; chars: number };
+  input?: { rows_total: number; compressed: boolean; chars: number };
   /** 後処理で直したもの（重さを基準で決め直した件数・cause を変えた件数・まとめて減った件数・分けて増えた件数）。 */
   fixes?: { severity_changed: number; cause_changed: number; visual_changed?: number; merged?: number; split?: number };
   visual?: { candidates: number; checked: number; changed: number; images: number; image_bytes: number; snapshot_fallback: number; llm_calls: number; cost_usd: number; wall_ms: number };
@@ -140,9 +141,7 @@ const short = (s: unknown, n: number) => {
   return t.length > n ? t.slice(0, n) + "…" : t;
 };
 
-// ---- 記録を行にする（全部渡すときも、窓だけ渡すときも、同じ行を使う）----
-
-/** 時系列の 1 行（事実か手）。reasons は「摩擦の候補」になった理由（空なら候補ではない）。 */
+/** 時系列の 1 行（事実か手）。 */
 export interface TimelineRow {
   t: number;
   order: number;
@@ -153,11 +152,9 @@ export interface TimelineRow {
   step?: number;
   actor?: string;
   text: string;
-  /** 候補の少し外側で渡す短い 1 行（手の番号・事実の id・操作と結果の頭だけ）。 */
   brief: string;
-  /** 窓の外でも流れが分かるように残す短い 1 行（里程標の事実だけ）。 */
-  compact?: string;
-  reasons: string[];
+  important: boolean;
+  entry?: string;
 }
 
 const SKIP_FACTS = new Set(["action_result", "screenshot", "run_started", "infra_ready", "ai_stand_in_ready"]);
@@ -166,17 +163,6 @@ export const FRICTION_FACTS = new Set([
   "http_error", "request_failed", "nav_failed", "js_console_error", "js_page_error", "js_dialog", "outside_target", "no_visible_change",
   "same_screen_dwell", "repeated_action", "actor_blocked", "ref_gone", "limit_exceeded", "actor_step_cap", "actor_gave_up",
 ]);
-/** 窓の外でも 1 行で残す事実（仕事の流れの目印: 届いた・送った・できた・AI の往復・終わり）。 */
-export const MILESTONE_FACTS = new Set(["mail_received", "mail_sent", "file_created", "file_modified", "event_fired", "ai_request", "ai_reply", "stop_condition_met", "actor_finished", "run_finished", "say", "note_written", "app_event"]);
-/** 考え（主観）に出た、詰まり・戸惑いの言葉。候補を拾うためだけに使う（摩擦かどうかは Judge が決める）。 */
-const THOUGHT_CONFUSION = /わから|分から|見つから|できな|出来な|うまくいかな|なぜ|どうして|どうすれば|困|戸惑|迷|エラー|失敗|反応しな|押せな|無効|送信できな|未送信|表示されな/;
-
-/** 同じ人が同じメール・ファイルを n 回目に読んだ手から候補にする（2 回目は見直しで、3 回目から繰り返し）。 */
-export const REREAD_MIN = 3;
-/** 待ち・受信箱・見るだけの手がこの数だけ続いたら、その最初と最後を候補にする。 */
-export const WAIT_CHAIN_MIN = 6;
-
-/** 行を作り、摩擦の候補の理由を付ける。 */
 export function buildRows(facts: FactBase[], steps: ActorStepRecord[]): TimelineRow[] {
   const resultFact = new Map<string, FactBase>();
   for (const f of facts) if (f.type === "action_result" && f.step !== undefined) resultFact.set(`${f.actor}|${f.step}`, f);
@@ -192,55 +178,27 @@ export function buildRows(facts: FactBase[], steps: ActorStepRecord[]): Timeline
       order: 0,
       kind: "fact",
       id,
-      text: `[${tc}] 事実 ${id} ${type} ${short(rest, 420)}`,
+      text: `[${tc}] 事実 ${id} ${type} ${JSON.stringify(rest)}`,
       brief: `[${tc}] 事実 ${id} ${type} ${short(rest, 170)}`,
-      compact: MILESTONE_FACTS.has(type) ? `[${tc}] 事実 ${id} ${type} ${short(rest, 170)}` : undefined,
-      reasons: FRICTION_FACTS.has(type) ? [`fact:${type}`] : [],
+      important: FRICTION_FACTS.has(type),
     });
   }
-  const sorted = [...steps].sort((a, b) => a.t - b.t || a.step - b.step);
-  const seenRead = new Map<string, number>();
-  const waitRun = new Map<string, ActorStepRecord[]>();
-  const reasonsOf = new Map<number, string[]>();
-  const add = (n: number, r: string) => reasonsOf.set(n, [...(reasonsOf.get(n) ?? []), r]);
-  const actionType = (s: ActorStepRecord) => (s.action && typeof s.action === "object" ? ((s.action as any).type as string | undefined) : undefined);
-  const closeRun = (actor: string) => {
-    const run = waitRun.get(actor) ?? [];
-    if (run.length >= WAIT_CHAIN_MIN) {
-      add(run[0].step, "wait_chain");
-      add(run[run.length - 1].step, "wait_chain");
-    }
-    waitRun.set(actor, []);
-  };
-  for (const s of sorted) {
-    const rf = resultFact.get(`${s.actor}|${s.step}`);
-    if (s.blocked) add(s.step, "blocked");
-    if (rf?.ok === false) add(s.step, "result_failed");
-    if (THOUGHT_CONFUSION.test(s.thought ?? "")) add(s.step, "thought");
-    const type = actionType(s);
-    if (type === "read_mail" || type === "read_file") {
-      const a = s.action as any;
-      const key = `${s.actor}|${type}|${a.id ?? a.path ?? ""}`;
-      const n = (seenRead.get(key) ?? 0) + 1;
-      seenRead.set(key, n);
-      if (n >= REREAD_MIN) add(s.step, "reread");
-    }
-    if (type === "wait" || type === "inbox" || type === "look") waitRun.set(s.actor, [...(waitRun.get(s.actor) ?? []), s]);
-    else closeRun(s.actor);
-  }
-  for (const actor of [...waitRun.keys()]) closeRun(actor);
   for (const s of steps) {
     const rf = resultFact.get(`${s.actor}|${s.step}`);
     const parts = [
       `[${(s as any).tc}] 手 #${s.step} ${s.actor}${rf ? `（事実 ${rf.id}${rf.ok === false ? ` 失敗 ${rf.error_code ?? ""}` : ""}）` : ""}`,
-      `  操作: ${short(s.action, 260)}`,
-      `  結果: ${short(s.result, 360)}`,
-      `  考え（主観）: ${short(s.thought, 300)}`,
+      `  操作: ${JSON.stringify(s.action)}`,
+      `  結果: ${s.result}`,
+      `  考え（主観）: ${s.thought}`,
     ];
     if (s.blocked) parts.push(`  actor_blocked: ${s.blocked}`);
     if (s.screenshot) parts.push(`  画面: ${s.screenshot}`);
     const brief = `[${(s as any).tc}] 手 #${s.step} ${s.actor}${rf ? `（事実 ${rf.id}${rf.ok === false ? ` 失敗 ${rf.error_code ?? ""}` : ""}）` : ""} 操作: ${short(s.action, 90)} → ${short(s.result, 90)}`;
-    rows.push({ t: s.t, order: 1, kind: "step", step: s.step, actor: s.actor, text: parts.join("\n"), brief, reasons: reasonsOf.get(s.step) ?? [] });
+    const a = s.action as { type?: string; ref?: string; text?: string; option?: unknown };
+    const entry = rf?.ok === true && !s.blocked && ["fill", "select"].includes(a?.type ?? "")
+      ? `[${(s as any).tc}] #${s.step} ${rf.id} ${a.type} ${a.ref} = ${JSON.stringify(a.text ?? a.option)} → ${s.result}（考え: ${s.thought}）${s.screenshot ?? ""}`
+      : undefined;
+    rows.push({ t: s.t, order: 1, kind: "step", step: s.step, actor: s.actor, text: parts.join("\n"), brief, important: rf?.ok === false || !!s.blocked, entry });
   }
   rows.sort((a, b) => a.t - b.t || a.order - b.order);
   return rows;
@@ -253,106 +211,25 @@ export function buildTimeline(facts: FactBase[], steps: ActorStepRecord[]): stri
     .join("\n");
 }
 
-export interface WindowPlan {
-  /** 詳しく渡した行の範囲（先頭からの位置）。 */
-  windows: [number, number][];
-  /** 摩擦の候補の行の数。 */
-  candidates: number;
-  /** 理由ごとの候補の数。 */
-  by_reason: Record<string, number>;
-  rows_total: number;
-  /** 詳しく（全文で）渡した行の数。 */
-  rows_shown: number;
-  /** 短い 1 行で渡した行の数（候補の少し外側）。 */
-  rows_brief: number;
-  text: string;
-  /** 本文（全文・1 行）に出した手の番号・事実の id。 */
-  shown_steps: Set<number>;
-  shown_facts: Set<string>;
-  /** 全文で出した手の番号。 */
-  detailed_steps: Set<number>;
-}
-
-/** 窓の広さ（行数）。core = 全文で見せる範囲（強い候補は strong、弱い候補は weak）/ context = 短い 1 行で見せる範囲。 */
-export type WindowSize = { strong: number; weak: number; context: number };
-export const DEFAULT_WINDOW: WindowSize = { strong: 2, weak: 0, context: 2 };
-/** 候補の理由のうち、それだけで摩擦の目印になる強いもの（事実・失敗した操作・記録の仕組みの詰まり）。 */
-const isStrong = (r: string) => r.startsWith("fact:") || r === "result_failed" || r === "blocked";
-
-/**
- * 摩擦の候補の前後だけを渡す記録を作る。3 段にする:
- * - 候補の前後（強い候補は strong 行、弱い候補は weak 行）: 全文（操作・結果・考え・画面）
- * - その外側 context 行まで: 短い 1 行（手の番号と事実の id が分かる程度）
- * - それより外: 仕事の流れの目印（届いた・送った・できた・AI の往復・終わり）の事実を 1 行ずつと、「省略 n 行」の印だけ
- */
-export function planWindows(rows: TimelineRow[], size: WindowSize = DEFAULT_WINDOW): WindowPlan {
-  const byReason: Record<string, number> = {};
-  const core = new Set<number>();
-  const near = new Set<number>();
-  let candidates = 0;
-  const span = (set: Set<number>, i: number, radius: number) => {
-    for (let k = Math.max(0, i - radius); k <= Math.min(rows.length - 1, i + radius); k++) set.add(k);
-  };
-  rows.forEach((r, i) => {
-    if (!r.reasons.length) return;
-    candidates++;
-    for (const x of new Set(r.reasons.map((q) => q.split(":")[0]))) byReason[x] = (byReason[x] ?? 0) + 1;
-    span(core, i, r.reasons.some(isStrong) ? size.strong : size.weak);
-    span(near, i, size.context);
-  });
-  const windows: [number, number][] = [];
-  [...core].sort((a, b) => a - b).forEach((i) => {
-    const last = windows[windows.length - 1];
-    if (last && i === last[1] + 1) last[1] = i;
-    else windows.push([i, i]);
-  });
-  const shownSteps = new Set<number>();
-  const detailed = new Set<number>();
-  const shownFacts = new Set<string>();
+// 通常の記録では詳しい行を保つ。長い記録は同じ人の連続入力だけまとめる。
+export function renderTimeline(rows: TimelineRow[], threshold = 40_000) {
+  const full = rows.map((r) => r.text).join("\n");
+  if (full.length <= threshold) return { text: full, compressed: false };
   const lines: string[] = [];
-  let gap: TimelineRow[] = [];
-  let briefCount = 0;
-  const flushGap = () => {
-    if (!gap.length) return;
-    const stepNos = gap.filter((r) => r.kind === "step").map((r) => r.step!);
-    lines.push(`… ここは省略（${gap.length} 行${stepNos.length ? `・手 #${Math.min(...stepNos)}〜#${Math.max(...stepNos)} の ${stepNos.length} 手` : ""}）…`);
-    gap = [];
-  };
-  rows.forEach((r, i) => {
-    const mark = () => {
-      if (r.kind === "step") shownSteps.add(r.step!);
-      else if (r.id) shownFacts.add(r.id);
-    };
-    if (core.has(i)) {
-      flushGap();
-      lines.push(r.text);
-      mark();
-      if (r.kind === "step") detailed.add(r.step!);
-    } else if (near.has(i)) {
-      flushGap();
-      lines.push(r.brief);
-      briefCount++;
-      mark();
-    } else if (r.compact) {
-      flushGap();
-      lines.push(r.compact);
-      mark();
-    } else gap.push(r);
-  });
-  flushGap();
-  return {
-    windows,
-    candidates,
-    by_reason: byReason,
-    rows_total: rows.length,
-    rows_shown: core.size,
-    rows_brief: briefCount,
-    text: lines.join("\n"),
-    shown_steps: shownSteps,
-    shown_facts: shownFacts,
-    detailed_steps: detailed,
-  };
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row.entry || !rows[i + 1]?.entry || rows[i + 1].actor !== row.actor) {
+      lines.push(row.text);
+      continue;
+    }
+    const entries = [row.entry];
+    while (rows[i + 1]?.entry && rows[i + 1].actor === row.actor) entries.push(rows[++i].entry!);
+    lines.push(`${row.actor} 連続入力: ${entries.join(" ／ ")}`);
+  }
+  const text = lines.join("\n");
+  return text.length < full.length ? { text, compressed: true } : { text: full, compressed: false };
 }
+
 
 const CAUSE_DEFS = `- app_ux: 対象のソフトの作り（表示・言葉・操作の流れ・既定の状態）のせいで、迷った・遠回りした・止まった。
 - system_error: 対象のソフトや環境のエラー（HTTP の失敗・JS のエラー・応答が無い・落ちた）。
@@ -439,6 +316,7 @@ ${FINDING_RULES}`;
 
 const VERIFY_SYSTEM = `あなたは評価の確かめ係です。別の評価者が記録から挙げた「課題の候補」を、根拠の記録と照らして確かめます。
 候補は多めに挙がっています。本物だけを、原因ごとに 1 件ずつ残してください。
+screen_only は例外で、人物への損がなくても2つの引用が同じ対象について両立しなければ残す。引用だけで矛盾が言えない場合や代役の返答、模擬の都合は落とす。同じ原因で人も困った場合は必ず人物側に merge する。
 
 候補ごとに verdict を 1 つ決めます。
 - keep: 根拠の記録が、起きたことと原因の両方を支えている。
@@ -455,11 +333,6 @@ ${CAUSE_DEFS}
 work_process の種類（work_process_kind）が違うときは、work_process_kind に正しい値を書きます。
 
 答えは JSON だけ: {"reviews":[{"i":0,"verdict":"keep"},{"i":1,"verdict":"drop","reason":"..."},{"i":2,"verdict":"merge","into":0,"reason":"..."},{"i":3,"verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]}},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
-
-const WINDOW_NOTE = `記録は、摩擦の候補（エラー・失敗した操作・同じことの繰り返し・詰まりを書いた考え・長い待ち）の前後だけを詳しく渡しています。
-- 詳しい手には、操作・結果・考え・画面があります。1 行だけの手は、操作と結果の頭だけです。
-- 「… ここは省略（n 行）…」の部分は渡していません。省略した部分に起きたことは推測しません。
-- 事実の id は、記録に書いてあるもの（手の見出しの「（事実 f…）」も含む）から選びます。`;
 
 /** 対象のソフトと、World の道具を、Judge に伝える文。サービスの種類ごとの言い方は、登録された部品が持つ。 */
 export function describeTarget(world: any, parts: WorldParts): string {
@@ -509,6 +382,7 @@ export function measureDetour(stepNos: number[], steps: ActorStepRecord[]): { st
  * effect の主張が記録で確かめられないときは、遠回りの数字だけで決める。
  */
 export function decideSeverity(f: Pick<Finding, "effect" | "steps" | "actor">, steps: ActorStepRecord[]): { severity: Finding["severity"]; detour: { steps: number; minutes: number }; basis: string } {
+  if (f.effect === "screen_only") return { severity: "low", detour: { steps: 0, minutes: 0 }, basis: "画面の矛盾のみ。遠回りなし" };
   const detour = measureDetour(f.steps, steps);
   const listed = steps.filter((s) => f.steps.includes(s.step));
   const actor = f.actor && steps.some((s) => s.actor === f.actor) ? f.actor : listed[listed.length - 1]?.actor;
@@ -551,9 +425,9 @@ export function buildWorkTimeline(rows: TimelineRow[], steps: ActorStepRecord[],
   const render = (withThought: boolean) =>
     rows
       .flatMap((r) => {
-        if (r.kind === "fact") return r.reasons.length || / (event_fired|goal_reached|run_finished|actor_absent|actor_returned|mail_held) /.test(r.text) ? [r.brief] : [];
+        if (r.kind === "fact") return r.important || / (event_fired|goal_reached|run_finished|actor_absent|actor_returned|mail_held) /.test(r.text) ? [r.brief] : [];
         const s = byStep.get(r.step!)!;
-        if (!r.reasons.includes("result_failed") && ["wait", "inbox", "look", "finish"].includes(actionTypeOf(s) ?? "")) return [];
+        if (!r.important && ["wait", "inbox", "look", "finish"].includes(actionTypeOf(s) ?? "")) return [];
         return [withThought && s.thought ? `${r.brief} ／考え: ${short(s.thought, 80)}` : r.brief];
       })
       .join("\n");
@@ -589,7 +463,7 @@ export async function verifyFindings(
     const ids = new Set(f.evidence.facts);
     const steps = new Set(f.steps);
     const hit = context.rows.filter((r) => (r.kind === "fact" ? ids.has(r.id!) : steps.has(r.step!) || (r.text.match(FACT_ID) ?? []).some((id) => ids.has(id))));
-    return hit.slice(0, 14).map((r) => r.text).join("\n") || "（根拠の行が無い）";
+    return [f.effect, ...hit.slice(0, 14).map((r) => r.text), ...(f.evidence.quotes ?? []).map(q => "画面の引用: " + q)].join("\n");
   };
   const list = findings
     .map(
@@ -616,6 +490,10 @@ export async function verifyFindings(
     const v = reviewOf(i);
     const into = v?.verdict === "merge" ? findings[v.into] : undefined;
     if (!into || v.into === i || !stays(v.into)) return;
+    if (into.effect === "screen_only" && f.effect !== "screen_only") {
+      Object.assign(into, { ...f, evidence: into.evidence, steps: into.steps });
+    }
+    if (f.evidence.quotes) into.evidence.quotes = union(into.evidence.quotes ?? [], f.evidence.quotes);
     into.evidence.facts = union(into.evidence.facts, f.evidence.facts);
     into.evidence.screenshots = union(into.evidence.screenshots, f.evidence.screenshots);
     into.steps = union(into.steps, f.steps).sort((a, b) => a - b);
@@ -629,9 +507,10 @@ export async function verifyFindings(
       out.dropped.push({ finding: f, reason: String(v.reason ?? "") });
       return;
     }
-    if (v?.verdict === "split" && Array.isArray(v.parts)) {
+    if (f.effect !== "screen_only" && v?.verdict === "split" && Array.isArray(v.parts)) {
       const parts = v.parts.flatMap((part: any) => {
         const facts = (part?.evidence?.facts ?? []).filter((id: string) => context.factIds.has(id));
+        if (part?.effect === "screen_only") return [];
         const p = FindingSchema.safeParse({ ...f, ...part, severity: undefined, evidence: { ...f.evidence, facts: facts.length ? facts : f.evidence.facts } });
         return p.success && typeof part?.title === "string" ? [{ ...p.data, signature: String(part.signature ?? part.title) }] : [];
       });
@@ -850,11 +729,7 @@ function attachClusterKeys(trials: TrialJudgement[], clusters: Cluster[]): void 
   }
 }
 
-export type JudgeMode = "full" | "window";
 export interface JudgeOptions {
-  /** 記録の渡し方。既定は window（環境変数 WORLDSIM_JUDGE_MODE で変えられる）。 */
-  mode?: JudgeMode;
-  window?: WindowSize;
   /** 世界の部品（対象のアプリの言い方と、原因の鍵の規則）。 */
   parts: WorldParts;
   /** 結果の出力先（既定は記録の置き場。指定すると、元の judge.json は触らない）。 */
@@ -864,8 +739,6 @@ export interface JudgeOptions {
   visualCheck?: boolean;
   visualShots?: number;
 }
-
-const defaultMode = (): JudgeMode => (process.env.WORLDSIM_JUDGE_MODE === "full" ? "full" : "window");
 
 const worldOf = (store: RecordStore): any => readJson(store, "resolved_world.json")?.world ?? null;
 const lastSegment = (label: string) => label.split(/[\\/]/).filter(Boolean).pop() ?? label;
@@ -878,19 +751,9 @@ export async function judgeTrial(store: RecordStore, llm: LlmProvider, modelName
   if (meta.run_id !== undefined && meta.record_version !== RECORD_VERSION) throw new Error(`${store.label}: この記録は古い形（版 ${meta.record_version ?? 1}）で、この版の WorldSim（版 ${RECORD_VERSION}）では読めない。もう一度 Run してください`);
   const world = worldOf(store);
   const people = (world?.actors ?? []).map((a: any) => `- ${a.id}: ${a.name}（${a.role}）目的: ${a.goal}`).join("\n");
-  const mode = opts.mode ?? defaultMode();
   const rows = buildRows(facts, steps);
-  const fullText = rows.map((r) => r.text).join("\n");
-  let timeline = fullText;
-  const input: NonNullable<TrialJudgement["input"]> = { mode, rows_total: rows.length, rows_shown: rows.length, chars: fullText.length };
-  if (mode === "window") {
-    const plan = planWindows(rows, opts.window ?? DEFAULT_WINDOW);
-    timeline = plan.text;
-    input.rows_shown = plan.rows_shown + plan.rows_brief;
-    input.candidates = plan.candidates;
-    input.windows = plan.windows.length;
-    input.chars = plan.text.length;
-  }
+  const { text: timeline, compressed } = renderTimeline(rows);
+  const input = { rows_total: rows.length, compressed, chars: timeline.length };
   const target = describeTarget(world, opts.parts);
   const flow = workFlowOf(store, world, facts, steps);
   const ledger = flow ? renderWorkFlow(flow) : undefined;
@@ -902,9 +765,9 @@ ${people}
 
 ${meta.date ? `## 世界の日付\n${formatLongDate(meta.date)}。記録の時刻は、この日の時刻です。\n\n` : ""}## 終わり方
 ${meta.stop_reason ?? "?"}（${(facts.find((f) => f.type === "run_finished") as any)?.tc ?? ""}）`;
-  const appPrompt = `${header}
+  const appPrompt = (timeline: string) => `${header}
 
-## 記録（時刻順）${mode === "window" ? `\n${WINDOW_NOTE}\n` : ""}
+## 記録（時刻順）
 ${timeline}
 ${flow ? `\n${APP_ONLY_NOTE}\n` : ""}
 上の記録から摩擦を見つけて、きまりどおりの JSON で答えてください。`;
@@ -921,17 +784,36 @@ ${flow ? `\n${APP_ONLY_NOTE}\n` : ""}
         continue;
       }
       try {
-        return ((extractJson(r.text) as any)?.findings ?? []) as unknown[];
+        const findings = (extractJson(r.text) as any)?.findings ?? [];
+        if (!Array.isArray(findings)) throw new Error("findings が配列ではありません");
+        return findings;
       } catch (e) {
         out.llm.error = broken = (e as Error).message;
       }
     }
     return [];
   };
-  // 対象のソフトが世界に無ければ、ソフトを見る目は使わない（仕事の流れだけを見る）
+  // 大きな記録は改行または画面の境目で分ける。各部分の候補は一緒に確かめる。
+  const readAll = async (actor: string, system: string, sections: string[], prompt: (s: string) => string) => {
+    const items: unknown[] = [];
+    let batch = "";
+    for (const section of sections) {
+      if (batch && batch.length + section.length > 80_000) {
+        items.push(...await ask(actor, system, prompt(batch)));
+        batch = "";
+      }
+      batch += section + "\n";
+    }
+    if (batch) items.push(...await ask(actor, system, prompt(batch)));
+    return items;
+  };
   const hasTarget = !flow || Object.keys(world?.infrastructure?.services ?? {}).length > 0;
-  const [fromApp, fromWork] = await Promise.all([
-    hasTarget ? ask("judge", JUDGE_SYSTEM, appPrompt) : [],
+  const hosts = new Set(Object.entries<any>(world?.infrastructure?.services ?? {})
+    .filter(([, s]) => opts.parts.services.get(s.kind)?.describe || opts.parts.recordedDescriptions.has(s.kind))
+    .map(([name]) => name.toLowerCase()));
+  const screens = collectScreens(store, steps, facts, hosts);
+  const [fromApp, fromWork, fromScreen] = await Promise.all([
+    hasTarget ? readAll("judge", JUDGE_SYSTEM, timeline.split("\n"), appPrompt) : [],
     flow
       ? ask(
           "judge-work",
@@ -946,6 +828,7 @@ ${buildWorkTimeline(rows, steps)}
 上の記録から人と仕事の流れの課題を挙げて、きまりどおりの JSON で答えてください。`,
         )
       : [],
+    readAll("judge-screen", SCREEN_SYSTEM, screens.map(s => s.prompt), text => target + "\n" + text),
   ]);
   const factIds = new Set(facts.map((f) => f.id));
   const stepNos = new Set(steps.map((s) => s.step));
@@ -962,6 +845,8 @@ ${buildWorkTimeline(rows, steps)}
       continue;
     }
     const f = p.data;
+    delete f.evidence.quotes;
+    if (f.effect === "screen_only") continue;
     const good = f.evidence.facts.filter((id) => factIds.has(id));
     if (!good.length) {
       out.rejected.push({ finding: f, reason: `根拠の事実の id が記録に無い（${f.evidence.facts.join(", ") || "なし"}）` });
@@ -971,6 +856,12 @@ ${buildWorkTimeline(rows, steps)}
     f.steps = f.steps.filter((n) => stepNos.has(n));
     if (judged) judgedSeverity.set(f, judged);
     candidates.push(f);
+  }
+
+  for (const item of fromScreen) {
+    const p = FindingSchema.safeParse(screenFinding(item, screens));
+    if (p.success) candidates.push(p.data);
+    else out.rejected.push({ finding: item, reason: "画面と操作から異なる引用を2か所確認できない" });
   }
 
   // ---- 確かめる段 ----
@@ -1016,7 +907,7 @@ ${buildWorkTimeline(rows, steps)}
   const visual = { candidates: 0, checked: 0, changed: 0, images: 0, image_bytes: 0, snapshot_fallback: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0 };
   if (opts.visualCheck !== false) {
     for (const f of out.findings) {
-      if (f.cause !== "app_ux") continue;
+      if (f.cause !== "app_ux" || f.effect === "screen_only") continue;
       visual.candidates++;
       const before = { calls: out.llm.calls, cost: out.llm.cost_usd, wall: out.llm.wall_ms };
       const v = await checkAppUxVisually(f, store, steps, target, llm, out.llm, opts.visualShots ?? 3);
@@ -1199,7 +1090,7 @@ export async function recheckRunVisually(j: RunJudgement, llm: LlmProvider, opts
     const usage = { calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 };
     const v = { candidates: 0, checked: 0, changed: 0, images: 0, image_bytes: 0, snapshot_fallback: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0 };
     for (const f of t.findings) {
-      if (f.cause !== "app_ux") continue;
+      if (f.cause !== "app_ux" || f.effect === "screen_only") continue;
       v.candidates++;
       const r = await checkAppUxVisually(f, store, steps, target, llm, usage, opts.visualShots ?? 3);
       v.images += r.images;

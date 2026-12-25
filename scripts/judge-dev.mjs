@@ -1,5 +1,5 @@
 // 評価役の確かめを 1 つのコマンドで流す: 小さな職場を本物の AI の人物で流し（記録があれば使い回す）、判定し、答え合わせをする。
-// 使い方: npm run judge:dev -- [--split dev|held|all] [--case 名前,…] [--repeat 3] [--record] [--out runs/judge-dev]
+// 使い方: npm run judge:dev -- [--split dev|held|screens|all] [--case 名前,…] [--repeat 3] [--record] [--out runs/judge-dev]
 //   [--max-cost-usd 3]（このコマンド全体の上限） [--judge-model sonnet] [--actor-model haiku] [--judge-dist dist]
 // --judge-dist には、比べたい版を build した dist の置き場を渡せる（同じ記録を、直す前の評価役で判定する）。
 import fs from "node:fs";
@@ -23,8 +23,13 @@ for (let i = 0; i < args.length; i++) {
 const budget = new CostBudget(Number(o["max-cost-usd"]));
 const llm = (model, timeoutMs) => withBudget(createProvider({ model, profile: "isolated", timeoutMs }), budget);
 const judge = await import(pathToFileURL(path.resolve(o["judge-dist"], "src/judge.js")).href);
-const names = o.case ? o.case.split(",") : caseNames();
+const names = o.case ? o.case.split(",") : o.split === "screens" ? [] : caseNames();
 const cases = names.map((n) => loadCase(n)).filter((c) => o.case || o.split === "all" || c.split === o.split);
+if (!o.case && ["screens", "dev", "all"].includes(o.split)) {
+  for (const c of JSON.parse(fs.readFileSync("fixtures/judge-dev/screens.json", "utf8"))) {
+    cases.push({ ...c, problems: c.problem ? [{ id: "p1", what: c.problem }] : [], notProblems: [] });
+  }
+}
 
 const GRADER_SYSTEM = `あなたは答え合わせの係です。職場の記録から評価役が挙げた「課題」の一覧と、その職場で実際に起きた「仕込んだ問題」の一覧を受け取ります。
 課題ごとに、それがどの仕込んだ問題を言い当てているかを答えます。
@@ -35,6 +40,17 @@ const GRADER_SYSTEM = `あなたは答え合わせの係です。職場の記録
 
 async function recordCase(c) {
   const dir = caseDir(o.out, c.name);
+  if (c.screen) {
+    const store = fsStore(path.join(dir, "trial-01"));
+    const url = "http://portal/";
+    const step = { actor: "staff", t: 0, tc: "09:00:00", step: 1 };
+    store.write("resolved_world.json", JSON.stringify({ world: { infrastructure: { services: { portal: { kind: "app", description: c.title } } } } }));
+    store.write("run_meta.json", JSON.stringify({ trial: 1, stop_reason: "quiescent" }));
+    store.write("actors.jsonl", JSON.stringify({ ...step, action: { type: "goto", url }, result: "開きました", thought: "一覧を確認する", snapshot: "snapshots/001-staff.txt" }));
+    store.write("facts.jsonl", JSON.stringify({ ...step, type: "action_result", id: "f0001", ok: true }));
+    store.write("snapshots/001-staff.txt", [c.title, url, "", c.screen].join("\n"));
+    return dir;
+  }
   if (!record && fs.existsSync(path.join(dir, "trial-01", "facts.jsonl"))) return dir;
   fs.rmSync(dir, { recursive: true, force: true });
   for (let t = 1; t <= c.trials; t++) {

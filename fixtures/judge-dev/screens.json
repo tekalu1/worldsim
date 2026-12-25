@@ -1,0 +1,38 @@
+[
+  {
+    "name": "screen-library",
+    "title": "図書館",
+    "screen": "- heading \"返却済みの図書\"\n- text: 書名 星の地図　状態 貸出中（未返却）",
+    "problem": "返却済み一覧に未返却の本が載る"
+  },
+  {
+    "name": "screen-training",
+    "title": "研修集計",
+    "screen": "- heading \"クラス別の受講者数（重複なし）\"\n- text: 初級 12名　上級 8名　全2クラス合計 24名",
+    "problem": "クラス別の人数の和と合計が違う"
+  },
+  {
+    "name": "screen-publish",
+    "title": "記事管理",
+    "screen": "- heading \"記事「朝の山」\"\n- text: 公開が完了しました。この記事の現在の状態：未公開の下書き",
+    "problem": "記事の公開完了と現在の公開状態が矛盾する"
+  },
+  {
+    "name": "screen-shipping",
+    "title": "配送管理",
+    "screen": "- heading \"出荷先の保存結果\"\n- text: 保存した郵便番号：1234567　保存済みの同じ郵便番号：123456",
+    "problem": "保存結果で郵便番号の末尾が欠ける"
+  },
+  {
+    "name": "screen-vote",
+    "title": "投票集計",
+    "screen": "- heading \"回答者数 20名（複数選択可）\"\n- text: 青 14票　緑 9票",
+    "problem": null
+  },
+  {
+    "name": "screen-archive",
+    "title": "文書管理",
+    "screen": "- heading \"文書の削除確認\"\n- text: 削除してよろしいですか？　現在の状態：保存済み",
+    "problem": null
+  }
+]
