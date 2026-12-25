@@ -129,8 +129,8 @@ function render(data) {
   const work = Object.keys(data.names).map((id) => [data.names[id], `${count(sides[0].r, id)} 手`, `${count(sides[1].r, id)} 手`]);
   box.append(el("section", {}, el("h2", { textContent: "それぞれの仕事の量（経費アプリを操作した回数）" }), table(["人", "今の決まり", "新しい決まり"], work)));
 
-  const refused = sides.flatMap(({ label, r }) => r.trials.flatMap((t) => t.timeline.filter((e) => !e.ok).map((e) => [label, e.time, data.names[e.actor] ?? e.actor, actionText(e.action), e.result])));
-  box.append(el("section", {}, el("h2", { textContent: "うまくいかなかった操作" }),
+  const refused = sides.flatMap(({ label, r }) => r.trials.flatMap((t) => t.timeline.filter((e) => !e.ok && data.appActions.includes(e.action.split(" ")[0])).map((e) => [label, e.time, data.names[e.actor] ?? e.actor, actionText(e.action), e.result])));
+  box.append(el("section", {}, el("h2", { textContent: "経費アプリに断られた操作" }),
     refused.length ? table(["決まり", "時刻", "人", "操作", "返ってきたこと"], refused) : el("p", { textContent: "ありません。" })));
 
   const issues = el("section", {}, el("h2", { textContent: "見つかった困りごと" }));
