@@ -1,5 +1,5 @@
-// worldsim mcp: stdio の MCP サーバー。道具は run / analyze / compare / list。
-// run と analyze は長い（数分〜）ので、子のプロセスで裏に走らせてすぐ返す。進み具合は list で見る。
+// worldsim mcp: stdio の MCP サーバー。道具は run / analyze / handoff / verify / compare / list。
+// run・analyze・verify は長い（数分〜）ので、子のプロセスで裏に走らせてすぐ返す。進み具合は list で見る。
 // compare は数十秒で終わるので、その場で結果を返す。
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -9,12 +9,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { compareRuns } from "./compare.ts";
+import { writeHandoffs } from "./handoff.ts";
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "cli.js");
 
 interface Job {
   id: string;
-  kind: "run" | "analyze";
+  kind: "run" | "analyze" | "verify";
   target: string;
   args: string[];
   pid: number | undefined;
@@ -114,11 +115,11 @@ export function createServer(opts: { root?: string } = {}): McpServer {
   server.registerTool(
     "analyze",
     {
-      title: "Run を分析する（Judge・k/N・spec）",
-      description: "Run（runs/<run_id>）の試行を Judge で判定し、摩擦を試行をまたいでまとめて再現率 k/N を出し、再現率の高い摩擦から Playwright の spec を作ってまっさらな世界で走らせる。裏で走らせてすぐ返る。結果は runs/<run_id>/analysis.json・digest.md・specs/。",
+      title: "Run を分析する（Judge・k/N・自動テスト）",
+      description: "Run（runs/<run_id>）の試行を Judge で判定し、摩擦を試行をまたいでまとめて再現率 k/N を出し、再現した摩擦の自動テスト（直ったら成功）を作り、直す前の版で失敗することを確かめる。裏で走らせてすぐ返る。結果は runs/<run_id>/analysis.json・digest.md・specs/。",
       inputSchema: {
         run_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
-        specs: z.enum(["run", "write", "none"]).default("run").describe("run=作って走らせる / write=作るだけ / none=作らない"),
+        specs: z.enum(["run", "write", "none"]).default("run").describe("run=作って直す前の版で確かめる / write=作るだけ / none=作らない"),
         rejudge: z.boolean().default(false),
       },
     },
@@ -128,6 +129,64 @@ export function createServer(opts: { root?: string } = {}): McpServer {
       const args = ["analyze", out, "--specs", a.specs, ...(a.rejudge ? ["--rejudge"] : [])];
       const job = startJob("analyze", out, args);
       return text({ job: job.id, out_dir: out, log: path.relative(root, job.log), status: job.status });
+    },
+  );
+
+  server.registerTool(
+    "handoff",
+    {
+      title: "課題を直す側に渡す包みを作る・読む",
+      description: "分析済みの Run の課題ごとに、直すための包み（起きたこと・手順・根拠・期待する姿・直ったと言える条件・次に打つコマンド）を作る。cluster を指定すると、その包みの本文と、あれば直近の確かめ直しの結果を返す。",
+      inputSchema: {
+        run_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+        cluster: z.string().regex(/^[A-Za-z0-9_-]+$/).optional().describe("課題の id（c1 など）。省くと一覧"),
+      },
+    },
+    async (a) => {
+      const run = inRoot(path.join("runs", a.run_id));
+      const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : undefined);
+      // 包みがあれば作り直さない（確かめ直しの結果が残っている）
+      if (!fs.existsSync(path.join(run, "handoff", "index.md"))) writeHandoffs(run);
+      if (!a.cluster) return text({ index: read(path.join(run, "handoff", "index.md")) });
+      const dir = path.join(run, "handoff", a.cluster);
+      const md = read(path.join(dir, "handoff.md"));
+      if (!md) throw new Error(`包みが無い: ${a.cluster}`);
+      const verified = read(path.join(dir, "verify.json"));
+      return text({ dir: path.relative(root, dir), handoff: md, ...(verified ? { last_verify: JSON.parse(verified) } : {}) });
+    },
+  );
+
+  server.registerTool(
+    "verify",
+    {
+      title: "この課題が直ったかを確かめる",
+      description: "直した版を指して、自動テスト → 同じシナリオの流し直し → 直す前との比較を行い、この課題の判定を出す。裏で走らせてすぐ返る。進み具合は list、結果は handoff（cluster 指定）の last_verify。",
+      inputSchema: {
+        run_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+        cluster: z.string().regex(/^[A-Za-z0-9_-]+$/),
+        apps: z.record(z.string(), z.string()).default({}).describe("サービスの id → 直した版（ソースのフォルダー・git の版・World の versions の名前）"),
+        test_only: z.boolean().default(false).describe("自動テストだけ（AI の費用がかからない）"),
+        world: z.string().optional().describe("直した World の YAML（決まりや手順書の直し）"),
+        scenario: z.string().optional(),
+        runs: z.number().int().min(1).max(10).optional(),
+        max_cost_usd: z.number().positive().optional().describe("流し直しの 1 試行の上限"),
+        max_run_cost_usd: z.number().positive().default(3).describe("流し直しと評価を合わせた上限"),
+      },
+    },
+    async (a) => {
+      const dir = path.join("runs", a.run_id, "handoff", a.cluster);
+      if (!fs.existsSync(inRoot(path.join(dir, "handoff.json")))) throw new Error(`包みが無い: ${dir}（先に handoff）`);
+      const args = ["verify", dir];
+      // 直すのは作業フォルダーの外の写しでもよい（読むだけ）。フォルダーでなければ git の ref としてそのまま渡る
+      for (const [id, v] of Object.entries(a.apps)) args.push("--app", `${id}=${v}`);
+      if (a.test_only) args.push("--test-only");
+      if (a.world) args.push("--world", inRoot(a.world));
+      if (a.scenario) args.push("--scenario", inRoot(a.scenario));
+      if (a.runs) args.push("--runs", String(a.runs));
+      if (a.max_cost_usd) args.push("--max-cost-usd", String(a.max_cost_usd));
+      args.push("--max-run-cost-usd", String(a.max_run_cost_usd));
+      const job = startJob("verify", dir, args);
+      return text({ job: job.id, log: path.relative(root, job.log), status: job.status, result: path.join(dir, "verify.json") });
     },
   );
 
@@ -148,7 +207,7 @@ export function createServer(opts: { root?: string } = {}): McpServer {
     "list",
     {
       title: "Run と裏の仕事の一覧",
-      description: "runs/ の下の Run・比較と、この MCP サーバーが裏で走らせている仕事（run / analyze）の状態。",
+      description: "runs/ の下の Run・比較と、この MCP サーバーが裏で走らせている仕事（run / analyze / verify）の状態。",
       inputSchema: {},
     },
     async () => text({ runs: listRuns(runsDir).map((r) => ({ ...r, dir: path.relative(root, r.dir) })), jobs: [...jobs.values()].map((j) => ({ ...j, log: path.relative(root, j.log), log_tail: fs.existsSync(j.log) ? fs.readFileSync(j.log, "utf8").split("\n").slice(-6).join("\n") : "" })) }),

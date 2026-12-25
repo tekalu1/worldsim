@@ -16,6 +16,8 @@ export interface ServiceKind<S extends { kind: string } = any> {
   tool?: string;
   /** このアプリに固有の、摩擦の原因の鍵を付ける規則。 */
   causeHints?: CauseHints;
+  /** このアプリの自動テストを書くときの注意（テストを書く側に渡す）。 */
+  testNotes?: string[];
 }
 
 export interface EventCheckContext {
@@ -33,6 +35,8 @@ export interface EventKind<A extends { kind: string } = any> {
   templates?(action: A): string[];
   /** この出来事の差出人になる、World の外のアドレス（条件に書けるようになる）。 */
   senders?(action: A): string[];
+  /** この出来事を起こした後のアプリの状態の説明（自動テストの前提として書く）。 */
+  stateText?(action: A): string[];
 }
 
 export class WorldParts {

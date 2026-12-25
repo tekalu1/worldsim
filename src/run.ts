@@ -54,6 +54,8 @@ export interface RunOptions {
   checkpointStop?: boolean;
   /** 分岐元の Checkpoint のフォルダー（<run>/<trial>/checkpoints/<id>）。World は Checkpoint の中の World を使い、仮想時計は Checkpoint の時刻から始まる。 */
   from?: string;
+  /** 解決済みの World（直した版を指して流し直すとき。省くと World から解決する）。 */
+  resolved?: ResolvedWorld;
 }
 
 export function makeProvider(o: Pick<RunOptions, "llm" | "model" | "profile" | "provider">): LlmProvider {
@@ -85,7 +87,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
 
   // 分岐: 控えの世界（World の解決結果ごと）を初期状態にする。World を読み直さない（対象アプリの commit も元のまま）
   const cp: LoadedCheckpoint | null = o.from ? loadCheckpoint(o.from) : null;
-  const rw: ResolvedWorld = cp ? (JSON.parse(cp.resolvedWorldJson) as ResolvedWorld) : resolveWorld(o.world, o.baseDir, gitResolveRef);
+  const rw: ResolvedWorld = cp ? (JSON.parse(cp.resolvedWorldJson) as ResolvedWorld) : (o.resolved ?? resolveWorld(o.world, o.baseDir, gitResolveRef));
   if (cp && cp.manifest.virtual_t_ms >= parseClock(scenario.stop.at)) throw new Error(`分岐の時刻 ${cp.manifest.virtual_t} が Scenario の終わり ${scenario.stop.at} 以降です`);
   const state = cp ? parseCheckpointState(cp) : null;
   const branchPlan = cp ? planBranchEvents(scenario, cp.manifest) : null;

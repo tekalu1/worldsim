@@ -28,12 +28,17 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
       Checkpoint の世界を初期状態にして、その時刻から Scenario の残りのイベントで続ける（分岐）。--world は要らない（Checkpoint の World）。
       --scenario を省くと分岐元と同じ Scenario。別の Scenario なら、その時刻以降のイベントが流れる
   worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k] [--max-run-cost-usd x]
-      Judge → 摩擦のまとまりと再現率 k/N → 再現率の高い摩擦の Playwright spec を作ってまっさらな世界で実行 → analysis.json・digest.md
+      Judge → 摩擦のまとまりと再現率 k/N → 再現した摩擦の自動テストを作り、直す前の版で失敗することを確かめる → analysis.json・digest.md
       1 試行のフォルダーを渡すと、規則の集計（metrics.json・digest.md）だけ作り直す
+  worldsim handoff <runs/run_id>
+      課題ごとに、開発する AI・人に渡す包み（<run>/handoff/<課題>/handoff.md・handoff.json・画面の写真・自動テスト）を作る
+  worldsim verify <runs/run_id>/handoff/<課題> [--app <id>=<直したソースのフォルダー|git の版|版の名前>] [--env <id>:K=V] [--test-only]
+               [--world <world.yaml>] [--scenario <scenario.yaml>] [--runs N] [--max-cost-usd x] [--max-run-cost-usd x]
+      「この課題が直ったか」を確かめる（自動テスト → 同じシナリオの流し直し → 直す前との比較）。直っていれば終了コード 0
   worldsim compare <runs/A> <runs/B> [--out <dir>] [--match cause|llm|title]
       2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続）
   worldsim list                                       runs/ の下の Run・比較の一覧
-  worldsim mcp                                        stdio の MCP サーバー（道具: run / analyze / compare / list）
+  worldsim mcp                                        stdio の MCP サーバー（道具: run / analyze / handoff / verify / compare / list）
   worldsim studio [--port p] [--runs-dir <dir>]       Run Artifact を読んで描く Web UI（127.0.0.1 だけ。URL のトークンは起動ごとに変わる）
   worldsim validate --world <world.yaml> [--scenario <scenario.yaml>] [--out <dir>]
   worldsim infra --world <world.yaml> --out <dir>     起動・初期化の時間を測る（Actor は走らせない）
@@ -88,6 +93,9 @@ async function main(): Promise<number> {
       "checkpoint-on": { type: "string", multiple: true },
       "checkpoint-stop": { type: "boolean", default: false },
       from: { type: "string" },
+      app: { type: "string", multiple: true },
+      env: { type: "string", multiple: true },
+      "test-only": { type: "boolean", default: false },
     },
   });
   if (cmd === "analyze") {
@@ -118,6 +126,47 @@ async function main(): Promise<number> {
     );
     console.log(`OK: ${dir}/analysis.json, digest.md, judge.json${a.specs ? ", specs/" : ""}`);
     return 0;
+  }
+  if (cmd === "handoff") {
+    const dir = positionals[0];
+    if (!dir) return (console.error("Run のフォルダーが要る\n" + USAGE), 2);
+    const { writeHandoffs } = await import("./handoff.ts");
+    const r = writeHandoffs(dir, { log: (m) => console.error(m) });
+    console.log(r.index);
+    console.log(`OK: ${r.out_dir}/index.md`);
+    return 0;
+  }
+  if (cmd === "verify") {
+    const dir = positionals[0];
+    if (!dir) return (console.error("包みのフォルダー <run>/handoff/<課題> が要る\n" + USAGE), 2);
+    const apps: Record<string, string> = {};
+    const env: Record<string, Record<string, string>> = {};
+    for (const a of values.app ?? []) {
+      const m = /^([^=]+)=(.+)$/.exec(a);
+      if (!m) return (console.error(`--app は <id>=<フォルダーか ref>: ${a}`), 2);
+      apps[m[1]] = m[2];
+    }
+    for (const e of values.env ?? []) {
+      const m = /^([^:]+):([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(e);
+      if (!m) return (console.error(`--env は <id>:名前=値: ${e}`), 2);
+      env[m[1]] = { ...env[m[1]], [m[2]]: m[3] };
+    }
+    const { verify, renderVerify } = await import("./verify.ts");
+    const r = await verify({
+      packageDir: dir,
+      apps,
+      env,
+      world: values.world,
+      scenario: values.scenario,
+      testOnly: values["test-only"],
+      runs: values.runs ? Number(values.runs) : undefined,
+      concurrency: values.concurrency ? Number(values.concurrency) : undefined,
+      llm: values.llm as RunOptions["llm"],
+      maxCostUsd: values["max-cost-usd"] ? Number(values["max-cost-usd"]) : undefined,
+      maxRunCostUsd: values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined,
+    });
+    console.log(renderVerify(r, path.resolve(dir)));
+    return r.verdict === "直った" || r.verdict === "テストは通った" ? 0 : 1;
   }
   if (cmd === "compare") {
     const [a, b] = positionals;

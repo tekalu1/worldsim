@@ -19,12 +19,15 @@ runs/<run_id>/                    worldsim run --runs N
   summary.json                    Run の要約（試行ごとの終わり方・費用・並列・メモリ）
   trial-01/ .. trial-NN/          1 試行 = 1 つの Compose の世界（project: worldsim-<run_id>-tNN）
   judge.json                      worldsim analyze: 試行ごとの判定 + 試行をまたいだまとまり（k/N）
-  analysis.json                   worldsim analyze: 集計（aggregate）・まとまり・spec の結果
+  analysis.json                   worldsim analyze: 集計（aggregate）・まとまり・自動テストの結果
   digest.md                       worldsim analyze: 人が読む要約（AI は代役であることを明記）
   specs/
-    cNN.spec.ts                   再現率の高い摩擦の Playwright テスト
-    results.json                  spec を実行した結果（passed = 摩擦が再現した）
-    world-cNN/out/                spec の実行の記録（stdout.txt・results.json・失敗時の画面）
+    cNN.spec.ts                   直ったら成功する自動テスト（直す前の版で失敗することを確かめたもの）
+    rejected/cNN.spec.ts          条件に合わず採らなかったもの
+    results.json                  作って確かめた結果（§6）
+    world-cNN/                    確かめに立てた世界の記録（out/ に stdout.txt・results.json・失敗時の画面）
+  handoff/                        worldsim handoff: 直す側に渡す包み（§13）
+runs/<run_id>-verify-cNN-<時刻>/  worldsim verify: 直した版で流し直した Run
 runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられる。題名での突き合わせ（--match title）は末尾に -title）
   compare.json / compare.md
 ```
@@ -165,12 +168,16 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 
 ```ts
 SpecsReport { run_dir, image, model, provider?, min_k, convention, specs: SpecResult[], skipped_clusters: {cluster, title, reason}[], llm {...} }
-SpecResult { cluster, title, rate, k, n, file, attempts: {status, duration_ms, error?}[], status, reproduced, duration_ms, error? }
+SpecResult { cluster, title, rate, k, n, file, app, status, reason?, expected: string[], setup: string[], events: string[],
+             attempts: {status, duration_ms, reason?, error?}[], duration_ms, error? }
 ```
 
-- 選ぶまとまり: `app_ux` か `system_error`・`k ≥ min_k`（既定は N≥2 なら max(2, ⌈N/2⌉)）・多くて 3 件。Phase 3b から、`app_ux` はさらに `visual_check.result: "human_reproducible"` の試行があるものだけ。画面を見る人に起きると確かめられなかった app_ux は `skipped_clusters` に理由を残す。
-- 実行: まとまりの最初の試行の `resolved_world.json`・`scenario.json` から**まっさらな世界**を立て、Scenario の事前設定（`pleiad_config`）だけを当てて、`worldsim/specrunner` のコンテナ（同じ内部ネットワーク）で `npx playwright test` を走らせる。
-- `status`: `passed` = 摩擦がまっさらな世界でも再現した / `failed` = 再現しなかった（か spec の誤り）/ `error` = 走らなかった。失敗したら、誤りを渡して 1 回だけ書き直させる（`attempts` に両方残す）。
+- テストの向き: 直ったら成功し、直る前は失敗する。開く先は環境変数 `APP_URL` だけで、WorldSim には依存しない（`APP_URL=<入口の URL> npx playwright test cNN.spec.ts` で、アプリのリポジトリに置いて流せる）。直ったら成り立つことの確かめは、`expect` の説明を「期待: 」で始める。
+- 選ぶまとまり: `app_ux` か `system_error`・`k ≥ min_k`（既定は N≥2 なら max(2, ⌈N/2⌉)）・多くて 3 件。`app_ux` は、さらに `visual_check.result: "human_reproducible"` の試行があるものだけ。
+- 開くアプリ（`app`）: 課題の手の画面の URL が指すサービス。
+- 確かめ: まとまりの最初の試行の `resolved_world.json`・`scenario.json` から**まっさらな世界**を立て、課題の手までに起きた事前設定の出来事（`events`）だけを起こして、`worldsim/specrunner` のコンテナ（同じ内部ネットワーク）で直す前の版に向けて走らせる。
+- `status`: `adopted` = 「期待: 」の確かめで失敗した（採用）/ `rejected` = 通った・期待の確かめより前で失敗した・確かめの対象の要素が見つからない・時間切れ・書き方がきまりに合わない（理由は `reason`）/ `written` = `--specs write`（走らせていない）/ `error` = 走らせられなかった。採用できなければ、理由と失敗した時点の画面を渡して 2 回まで書き直させる（`attempts` に残す）。
+- テストを書くときの注意と、事前設定の状態の説明は、アプリの部品（`src/parts/` の `testNotes`・`stateText`）が持つ。
 
 ## 7. `compare.json`
 
@@ -392,3 +399,21 @@ stop:
 | `permission_change` | `actor`, `service?`, `grant[]`, `revoke[]`（どちらかは 1 つ以上） | World のアプリに書いた手を流して、権限を与える・外す（§10） |
 
 - 自動返信は、条件（`mail_exists` / `message_exists`）の伝達に数えない。件名の条件に「自動返信」と書いたときだけ数える。
+
+## 13. 直しへの受け渡し（`handoff/` と確かめ直し）
+
+`worldsim handoff <run>` は、課題（`simulation_artifact` を除くまとまり）ごとに `<run>/handoff/<id>/` を作り、一覧を `handoff/index.md` に書く。
+
+```
+handoff/<id>/
+  handoff.md          人も AI も読む本文（次にすること・直ったと言える条件・事実・AI の読み取り・確かでないこと）
+  handoff.json        同じ中身の Handoff（src/core/handoff.ts）
+  screenshots/        根拠の画面の写真
+  <id>.spec.ts        採用した自動テストの写し（あれば）
+  verify.json         直近の確かめ直しの結果（VerifyResult）
+```
+
+- 記録の事実（`records`・`blocked`）と、評価役の読み取り（`readings`、推測を含む）を分ける。`kind` は `work_process` の課題なら `work`（決まり・手順書・役割の見直しの材料として、人どうしのやり取りを持つ）、ほかは `app`。
+- 入れないもの: メールの本文・受信箱の中身・人物の考えとメモ・AI の代役の返事。全体にトークンの伏せ（`maskSecrets`）をかける。事実は種類ごとに決めた項目だけを写し、知らない種類は種類の名前だけにする。
+- `worldsim verify <run>/handoff/<id> --app <id>=<直した版>`: (1) 採用した自動テストを直した版のまっさらな世界で走らせる（失敗したら、ここで「直っていない」）。(2) `--test-only` でなければ、同じ世界・シナリオを直した版で N 回流し直して評価し、直す前の run と比べる。`--app` の値は、直したソースのフォルダー（画面のコンテナをそこから作り直す）・git の版（その版の置き場から作る。`pleiad` はこれか版の名前）・World の `services.<id>.versions` の名前のどれか。`--env <id>:K=V` は画面のコンテナに環境変数を足す。決まりや手順書の直しは `--world`・`--scenario` で指す。
+- 判定（`verdict`）: `直った`（比較で起きなくなり、テストがあれば通った）/ `直っていない`（テストが失敗）/ `減った`・`増えた`・`残っている` / `言えない` / `テストは通った`（流し直していない）。比較の判定に新しい言葉が増えたら、そのまま出す。終了コードは `直った`・`テストは通った` が 0。

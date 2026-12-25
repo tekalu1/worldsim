@@ -34,11 +34,11 @@ export interface RunAggregate {
   llm_calls: { actor: number; ai_stand_in: number; judge: number; spec: number };
 }
 
-/** 再現の手順（spec）を作る段の結果。作り方は中核の外が持つ（対象のアプリと道具による）。 */
+/** 自動テストを作る段の結果。作り方は中核の外が持つ（対象のアプリと道具による）。status は adopted / rejected / written / error。 */
 export interface SpecsSummary {
   convention: string;
   min_k: number;
-  specs: { cluster: string; title: string; file: string; status: string; reproduced?: boolean; attempts: unknown[]; error?: string }[];
+  specs: { cluster: string; title: string; file: string; status: string; reason?: string; attempts: unknown[]; error?: string }[];
   skipped_clusters: { cluster: string; title: string; reason: string }[];
   llm?: { calls: number; cost_usd: number };
 }
@@ -147,6 +147,8 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
 
 const pct = (x: number | null) => (x === null ? "-" : `${round(x * 100, 1)}%`);
 
+const testLabel = (status: string) => ({ adopted: "採用（直す前の版で失敗した）", rejected: "不採用", written: "書いただけ（走らせていない）", error: "作れなかった" })[status] ?? status;
+
 export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgement): string {
   const g = a.aggregate;
   const L: string[] = [];
@@ -184,7 +186,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
       L.push(`  - 根拠: ${f.evidence.facts.map((id) => `${rel}/facts.jsonl#${id}`).join(", ")}${f.evidence.screenshots.length ? ` / 画面: ${f.evidence.screenshots.map((s) => `[${s}](${rel}/${s})`).join(", ")}` : ""}`);
     }
     const s = a.specs?.specs.find((x) => x.cluster === c.id);
-    if (s) L.push(`\n- spec: [${s.file}](${s.file}) → **${s.status}**（${s.reproduced ? "摩擦が再現した" : "再現しなかった／spec の誤り"}、${s.attempts.length} 回書いた）`);
+    if (s) L.push(`\n- 自動テスト: [${s.file}](${s.file}) → **${testLabel(s.status)}**（${s.attempts.length} 回書いた）`);
   }
   const artifacts = a.clusters.filter((c) => c.cause === "simulation_artifact");
   if (artifacts.length) {
@@ -195,12 +197,15 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   }
   if (a.specs) {
     L.push("");
-    L.push("## spec");
+    L.push("## 自動テスト");
     L.push("");
-    L.push(`> ${a.specs.convention}（spec にした基準: simulation_artifact 以外で k ≥ ${a.specs.min_k}）`);
+    L.push(`> ${a.specs.convention}（テストにする基準: ソフトの側の課題で k ≥ ${a.specs.min_k}）`);
     L.push("");
     if (!a.specs.specs.length) L.push("基準に合う摩擦がありませんでした。");
-    for (const s of a.specs.specs) L.push(`- ${s.cluster} ${s.title}: **${s.status}** ${s.error ? `— ${s.error.split("\n")[0].slice(0, 200)}` : ""}`);
+    for (const s of a.specs.specs) {
+      const why = s.reason ?? (s.status === "adopted" ? undefined : s.error);
+      L.push(`- ${s.cluster} ${s.title}: **${testLabel(s.status)}**${why ? ` — ${why.split("\n")[0].slice(0, 200)}` : ""}`);
+    }
     for (const s of a.specs.skipped_clusters) L.push(`- （作らなかった）${s.cluster} ${s.title}: ${s.reason}`);
   }
   L.push("");
