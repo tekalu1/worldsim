@@ -173,7 +173,7 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
     return save();
   }
   await analyzeRun(newRun, { specs: "none", log: say });
-  const cmp = await compareRuns(runDir, newRun);
+  const cmp = await compareRuns(runDir, newRun, { target: cid });
   result.cost_usd += readJson<RunJudgement>(path.join(newRun, "judge.json")).llm.cost_usd + cmp.match.cost_usd + (cmp.recheck?.cost_usd ?? 0);
   const d = cmp.frictions.find((f) => f.a && (f.a.id === cid || f.a_members?.includes(cid))) ?? null;
   const counts = d?.counts;

@@ -36,7 +36,7 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
   worldsim verify <runs/run_id>/handoff/<課題> [--app <id>=<直したソースのフォルダー|git の版|版の名前>] [--env <id>:K=V] [--test-only]
                [--world <world.yaml>] [--scenario <scenario.yaml>] [--runs N] [--max-cost-usd x] [--max-run-cost-usd x]
       「この課題が直ったか」を確かめる（自動テスト → 同じシナリオの流し直し → 直す前との比較）。直っていれば終了コード 0
-  worldsim compare <runs/A> <runs/B> [--out <dir>] [--match cause|llm|title] [--max-run-cost-usd x]
+  worldsim compare <runs/A> <runs/B> [--out <dir>] [--target <課題>] [--match cause|llm|title] [--max-run-cost-usd x]
       2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、目標達成率、課題を見直した判定と回数）
   worldsim list                                       runs/ の下の Run・比較の一覧
   worldsim mcp                                        stdio の MCP サーバー（道具: run / analyze / handoff / verify / compare / list）
@@ -76,6 +76,7 @@ async function main(): Promise<number> {
       specs: { type: "string" },
       rejudge: { type: "boolean", default: false },
       "min-k": { type: "string" },
+      target: { type: "string" },
       match: { type: "string" },
       world: { type: "string" },
       scenario: { type: "string" },
@@ -167,7 +168,7 @@ async function main(): Promise<number> {
       maxRunCostUsd: values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined,
     });
     console.log(renderVerify(r, path.resolve(dir)));
-    return r.verdict === "直った" || r.verdict === "テストは通った" ? 0 : 1;
+    return r.verdict === "直った" || (values["test-only"] && r.verdict === "テストは通った") ? 0 : 1;
   }
   if (cmd === "compare") {
     const [a, b] = positionals;
@@ -177,8 +178,8 @@ async function main(): Promise<number> {
       const match = values.match === "title" || values.match === "cause" || values.match === "llm" ? values.match : undefined;
       if (values.match && !match) return (console.error("--match は cause / llm / title"), 2);
       // LLM は compareRuns が match（既定 llm）を見て作る。ここで null を渡すと、既定のときに LLM が呼ばれない
-      const r = await compareRuns(a, b, { match, outDir: values.out, maxCostUsd: values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined });
-      console.log(JSON.stringify({ decision: r.decision, goals: r.goals, metrics: r.metrics, frictions: r.frictions, match: r.match, recheck: r.recheck }, null, 2));
+      const r = await compareRuns(a, b, { match, target: values.target, outDir: values.out, maxCostUsd: values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined });
+      console.log(JSON.stringify({ target: r.target, decision: r.decision, goals: r.goals, metrics: r.metrics, frictions: r.frictions, match: r.match, recheck: r.recheck }, null, 2));
       console.log(`OK: ${r.out_dir}/compare.json, compare.md`);
       return 0;
     } catch (e) {

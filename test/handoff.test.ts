@@ -199,18 +199,21 @@ test("確かめ直しの判定: テストと比較の両方を見る。知らな
   assert.equal(v("passed"), "テストは通った");
   assert.equal(v("passed", resolved(6)), "直った");
   assert.equal(v(null, resolved(6)), "直った");
-  assert.equal(v("passed", { status: "continuing", rate_change: -0.3 }), "言えない");
-  assert.equal(v(null, { status: "continuing", rate_change: -0.3 }), "減った");
-  assert.equal(v(null, { status: "continuing", rate_change: 0 }), "残っている");
-  assert.equal(v(null, { status: "continuing", rate_change: 0.3 }), "増えた");
+  const once = { ...resolved(1), status: "unclear" };
+  const fixed = verifyVerdict({ test: "passed", diff: once });
+  assert.equal(fixed.verdict, "直った");
+  assert.match(fixed.reason, /テスト.*通った.*場面まで進んだ 1 回で起きなかった/);
+  assert.match(verifyVerdict({ test: "passed", diff: resolved(0) }).reason, /テストは通ったが、流し直しでは確かめられていない/);
+  once.counts.b.k = 1;
+  assert.equal(v("passed", once), "残っている");
   assert.equal(v(null, null), "言えない");
   assert.equal(v(null, { status: "future_status", rate_change: -0.3 }), "future_status");
   // 比較がほかの課題とまとめた行は、残っていてもこの課題のことだとは言えない
-  const grouped = verifyVerdict({ test: null, diff: { status: "continuing", rate_change: 0, a_members: ["c2", "c3"] } });
+  const grouped = verifyVerdict({ test: null, diff: { ...once, rate_change: 0, a_members: ["c2", "c3"] } });
   assert.equal(grouped.verdict, "言えない");
   assert.match(grouped.reason, /c2・c3/);
   // まだ起きたときは、比較が何と結び付けたかを読めるようにする
-  const matched = verifyVerdict({ test: "passed", diff: { status: "continuing", rate_change: 0, b: { title: "別の知らせ" }, match: { reason: "原因の鍵が一致" } } });
+  const matched = verifyVerdict({ test: "passed", diff: { ...once, rate_change: 0, b: { title: "別の知らせ" }, match: { reason: "原因の鍵が一致" } } });
   assert.match(matched.reason, /「別の知らせ」（根拠: 原因の鍵が一致）/);
 });
 

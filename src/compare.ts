@@ -9,7 +9,7 @@ import { fsStore } from "./store-fs.ts";
 
 export * from "./core/compare.ts";
 
-export function compareRuns(aDir: string, bDir: string, o: { llm?: LlmProvider | null; model?: string; outDir?: string; match?: "cause" | "title" | "llm"; maxCostUsd?: number } = {}): Promise<CompareResult & { out_dir: string }> {
+export function compareRuns(aDir: string, bDir: string, o: { llm?: LlmProvider | null; model?: string; outDir?: string; target?: string; match?: "cause" | "title" | "llm"; maxCostUsd?: number } = {}): Promise<CompareResult & { out_dir: string }> {
   const model = o.model ?? process.env.WORLDSIM_JUDGE_MODEL ?? "sonnet";
   // 上限に達したら、欠けた結果を書かずに失敗にする
   const budget = o.maxCostUsd === undefined ? undefined : new CostBudget(o.maxCostUsd);
@@ -20,6 +20,7 @@ export function compareRuns(aDir: string, bDir: string, o: { llm?: LlmProvider |
       return llm && withBudget(llm, budget, { throws: true });
     },
     model,
+    target: o.target,
     match: o.match,
     parts: defaultParts(),
     out: (a, b, suffix) => fsStore(o.outDir ?? path.join(path.dirname(path.resolve(bDir)), `compare-${a}-vs-${b}${suffix}`)),

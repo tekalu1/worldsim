@@ -6,7 +6,7 @@ import type { LlmProvider } from "../src/core/llm.ts";
 import { createParts } from "../src/core/parts.ts";
 import { countChecks, recheckTrial, type RecheckIssue } from "../src/core/recheck.ts";
 import { MemoryStore, readJson, writeJson } from "../src/core/store.ts";
-import { fisherP, rankTest, rateVerdict, requiredRuns, significant } from "../src/core/verdict.ts";
+import { fisherP, Q_RATES, rankTest, rateVerdict, requiredRuns, significant } from "../src/core/verdict.ts";
 
 const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
@@ -122,9 +122,9 @@ function reader(seen: string[] = []): LlmProvider {
 }
 
 const parts = createParts();
-async function compare(a: MemoryStore, b: MemoryStore, seen?: string[]) {
+async function compare(a: MemoryStore, b: MemoryStore, seen?: string[], target?: string) {
   const out = new MemoryStore("out");
-  const res = await compareStores(a, b, { llm: () => reader(seen), model: "reader", match: "llm", parts, out: () => out });
+  const res = await compareStores(a, b, { target, llm: () => reader(seen), model: "reader", match: "llm", parts, out: () => out });
   return { res, out };
 }
 const rowOf = (r: CompareResult, x: string) => r.frictions.find((f) => (f.a ?? f.b)!.title === `課題 ${x}`)!;
@@ -235,6 +235,39 @@ const MISS = 0.05;
 const FALSE_HIT = 0.02;
 const RUNS = 6;
 const ROUNDS = 2000;
+
+test("指定した課題だけは他の行の数にかかわらず判定し、追加回数も単独で計算する", async () => {
+  const issues = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛"];
+  const before = (n: number) => run("a", times(n, () => ({ occurred: issues })), issues);
+  const after = (n: number) => run("b", times(n, () => ({ occurred: [] })), []);
+  const { res, out } = await compare(before(5), after(3), [], "c2");
+  assert.equal(res.frictions[0].status, "resolved");
+  assert.equal(res.frictions[0].p, 0.0179);
+  assert.ok(res.frictions.slice(1).every((f) => f.status === "unclear"));
+  assert.match(out.readText("compare.md")!, /^\*\*指定課題「課題 乙」.*直った/);
+  const small = await compare(before(1), after(1), [], "c2");
+  assert.equal(small.res.frictions[0].more_runs, 3);
+  assert.equal(small.res.frictions[1].more_runs, 4);
+  await assert.rejects(compare(before(1), after(1), [], "c9"), /指定した課題/);
+});
+
+test("指定課題の模擬（各条件 2,000 組）", () => {
+  const random = rng(20261226);
+  for (const n of [3, 4, 5, 6]) {
+    const count = (p: number) => Array.from({ length: n }, () => random() < p).filter(Boolean).length;
+    const judge = (a: number, b: number) => rateVerdict(a, n, b, n, fisherP(a, n, b, n) <= Q_RATES);
+    let fixed = 0, falseAlarm = 0, half = 0;
+    for (let i = 0; i < ROUNDS; i++) {
+      if (judge(count(1 - MISS), count(FALSE_HIT)) === "resolved") fixed++;
+      if (judge(count(1 - MISS), count(1 - MISS)) !== "unclear") falseAlarm++;
+      const p = (1 - MISS + FALSE_HIT) / 2;
+      if (judge(count(p), count(p)) !== "unclear") half++;
+    }
+    console.log("指定課題", n, fixed, falseAlarm, half);
+    if (n >= 5) assert.ok(fixed >= ROUNDS * 0.8);
+    assert.ok(Math.max(falseAlarm, half) <= ROUNDS * 0.1);
+  }
+});
 
 function rng(seed: number) {
   return () => {

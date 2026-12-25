@@ -355,7 +355,7 @@ export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { st
   const group = o.diff?.a_members;
   if (!group || group.length < 2) return v;
   const note = `（比較は ${group.join("・")} を同じ原因としてまとめて数えている）`;
-  const unsure = o.diff!.status === "continuing" && o.test !== "failed";
+  const unsure = o.test !== "failed";
   return { verdict: unsure ? "言えない" : v.verdict, reason: v.reason + note };
 }
 
@@ -366,11 +366,16 @@ function verdictOf(o: Parameters<typeof verifyVerdict>[0]): { verdict: Verdict; 
       ? { verdict: "テストは通った", reason: "自動テストは通った。シナリオの流し直しはしていないので、「直った」とはまだ言えない" }
       : { verdict: "言えない", reason: "自動テストも流し直しもしていない" };
   }
+  if (o.test === "passed") {
+    const after = o.diff?.counts?.b;
+    if (!after?.reached) return { verdict: "言えない", reason: "テストは通ったが、流し直しでは確かめられていない" };
+    if (after.k) return { verdict: "残っている", reason: `自動テストは通ったが、場面まで進んだ ${after.reached} 回中 ${after.k} 回で再発した` };
+    return { verdict: "直った", reason: `自動テストが修正前に失敗し、修正後に通った。場面まで進んだ ${after.reached} 回で起きなかった` };
+  }
   if (!o.diff) return { verdict: "言えない", reason: "比較の結果に、この課題の行が無い" };
-  const also = o.test === "passed" ? "自動テストは通ったが、" : "";
   if (o.diff.status === "unclear" || o.diff.status === "unchecked") {
     const more = o.diff.more_runs;
-    return { verdict: "言えない", reason: `${also}差があるとは言えない${more == null ? "" : `（あと各 ${more} 回が目安）`}` };
+    return { verdict: "言えない", reason: `差があるとは言えない${more == null ? "" : `（あと各 ${more} 回が目安）`}` };
   }
   const counts = o.diff.counts;
   if (counts && (!counts.a.reached || !counts.b.reached))
@@ -381,12 +386,6 @@ function verdictOf(o: Parameters<typeof verifyVerdict>[0]): { verdict: Verdict; 
   }
   if (o.diff.status === "reduced") return { verdict: "減った", reason: "起きる割合は下がったが、まだ起きた" };
   if (o.diff.status === "increased" || o.diff.status === "new") return { verdict: "増えた", reason: "起きる割合が上がった" };
-  if (o.diff.status === "continuing") {
-    if (o.test === "passed") return { verdict: "言えない", reason: `${also}流し直しで同じ課題がまだ起きた（テストが確かめていない原因が残っているかもしれない）` };
-    if (o.diff.rate_change < 0) return { verdict: "減った", reason: "起きる回数は減ったが、まだ起きた" };
-    if (o.diff.rate_change > 0) return { verdict: "増えた", reason: "起きる回数が増えた" };
-    return { verdict: "残っている", reason: "同じ回数だけ起きた" };
-  }
   // 比較の判定の言葉が増えても、そのまま見せる
-  return { verdict: o.diff.status, reason: `${also}比較の判定は ${o.diff.status}` };
+  return { verdict: o.diff.status, reason: `比較の判定は ${o.diff.status}` };
 }

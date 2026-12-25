@@ -70,6 +70,8 @@ export interface MetricDiff {
 }
 
 export interface CompareResult {
+  /** 事前に指定した A の課題 id。 */
+  target?: string;
   a: string;
   b: string;
   trials: { a: number; b: number };
@@ -276,6 +278,8 @@ export function diffFrictions(a: Cluster[], b: Cluster[], pairs: [string, string
 }
 
 export interface CompareOptions {
+  /** 事前に指定した A の課題 id。 */
+  target?: string;
   /** 突き合わせと見直しの AI（match が llm のときだけ使う。null なら、見直しをせず、課題の判定を出さない）。使い終わったら閉じる。 */
   llm: () => LlmProvider | null;
   model: string;
@@ -342,8 +346,11 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   if (!trialsA.length || !trialsB.length) throw new CompareError(`${(trialsA.length ? bStore : aStore).label} に試行の記録（trial-NN/facts.jsonl）が無い`);
   // 模擬の都合で起きたものは、課題として数えない
   const issues = (r: RunAnalysis) => r.clusters.filter((c) => c.cause !== "simulation_artifact");
+  if (o.target !== undefined && !issues(A).some((c) => c.id === o.target))
+    throw new CompareError(`A に指定した課題 ${o.target} がありません`);
   const requested = o.match ?? "llm";
   const llm = requested === "llm" ? o.llm() : null;
+  if (o.target !== undefined && !llm) throw new CompareError("--target には AI による見直しが必要です");
   const hints = o.parts?.causeHints(null) ?? [];
   const evidence = new Map<Cluster, Finding[]>();
   const collect = (store: RecordStore, clusters: Cluster[]) => {
@@ -408,11 +415,13 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   // ---- 割合の行（課題・目標・完了）をまとめて判定する ----
   const rates: RateRow[] = [...issueRows.map((r) => ({ a: asRate(r.a), b: asRate(r.b) })), ...goals, completion];
   const rateTests = rates.map((r) => ({ p: fisherP(r.a.k, r.a.n, r.b.k, r.b.n), minP: minFisherP(r.a.n, r.b.n, r.a.k + r.b.k) }));
-  const rateSig = significant(rateTests, Q_RATES);
-  const alpha = Q_RATES / Math.max(rateSig.k, rates.filter((r) => differs(r.a.k, r.a.n, r.b.k, r.b.n)).length);
+  const target = o.target === undefined ? -1 : listed.findIndex((f) => f.a?.id === o.target);
+  // 指定した 1 件は別に検定する。残りの行の添字を保ち、補正の件数から外す。
+  const rateSig = significant(rateTests.map((t, i) => i === target ? { p: 1, minP: 1 } : t), Q_RATES);
+  const alpha = Q_RATES / Math.max(rateSig.k, rates.filter((r, i) => i !== target && differs(r.a.k, r.a.n, r.b.k, r.b.n)).length);
   const judged = rates.map((r, i) => {
-    const verdict = rateVerdict(r.a.k, r.a.n, r.b.k, r.b.n, rateSig.flags[i]);
-    const more = verdict === "unclear" ? moreRuns(r, alpha) : undefined;
+    const verdict = rateVerdict(r.a.k, r.a.n, r.b.k, r.b.n, i === target ? rateTests[i].p <= Q_RATES : rateSig.flags[i]);
+    const more = verdict === "unclear" ? moreRuns(r, i === target ? Q_RATES : alpha) : undefined;
     return { verdict, p: round(rateTests[i].p, 4), ...(more !== undefined ? { more_runs: more } : {}) };
   });
   /** 目標と完了は、多いほど良い。 */
@@ -450,7 +459,8 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     const [ra, rb] = [rate(counts.a), rate(counts.b)];
     return { ...row, status: j.verdict, counts, rate_change: ra === null || rb === null ? 0 : round(rb - ra), p: j.p, ...(j.more_runs !== undefined ? { more_runs: j.more_runs } : {}) };
   });
-  frictions.sort((x, y) => statusOrder(x) - statusOrder(y) || Math.abs(y.rate_change) - Math.abs(x.rate_change));
+  const selected = frictions[target];
+  frictions.sort((x, y) => Number(y === selected) - Number(x === selected) || statusOrder(x) - statusOrder(y) || Math.abs(y.rate_change) - Math.abs(x.rate_change));
   const goalRows: GoalRow[] = goals.map((g, i) => {
     const j = judged[issueRows.length + i];
     return { name: g.name, a: { k: g.a.k, n: g.a.n }, b: { k: g.b.k, n: g.b.n }, p: j.p, verdict: upIsGood(j.verdict), ...(j.more_runs !== undefined ? { more_runs: j.more_runs } : {}) };
@@ -460,7 +470,8 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     a: A.aggregate.run_id,
     b: B.aggregate.run_id,
     trials: { a: trialsA.length, b: trialsB.length },
-    decision: decide(frictions, goalRows, metrics, recheck?.unknown === 0 || !listed.length, { a: trialsA.length, b: trialsB.length }),
+    ...(o.target ? { target: o.target } : {}),
+    decision: decide(frictions, goalRows, metrics, recheck?.unknown === 0 || !listed.length, { a: trialsA.length, b: trialsB.length }, selected),
     metrics,
     goals: goalRows,
     frictions,
@@ -496,7 +507,7 @@ const moreText = (more: number | null | undefined) => (more === undefined ? "" :
 const list = (items: string[]) => (items.length > 3 ? `${items.slice(0, 3).join("、")} ほか ${items.length - 3} 件` : items.join("、"));
 
 /** 入れ替えてよいかを 3 行にする。 */
-function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult["metrics"], checked: boolean, trials: { a: number; b: number }): CompareResult["decision"] {
+function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult["metrics"], checked: boolean, trials: { a: number; b: number }, selected?: IssueRow): CompareResult["decision"] {
   const issue = (f: IssueRow) => `「${titleOf(f)}」（${occurred(f.counts!.a)} → ${occurred(f.counts!.b)}）`;
   const goal = (g: GoalRow) => `目標「${g.name}」の達成（${g.a.n} 回中 ${g.a.k} 回 → ${g.b.n} 回中 ${g.b.k} 回）`;
   const number = (m: CompareResult["metrics"][number]) => `${METRIC_LABEL[m.name] ?? m.name}（${m.a} → ${m.b}）`;
@@ -519,7 +530,7 @@ function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult[
   return {
     result,
     lines: [
-      `判定（A ${trials.a} 回・B ${trials.b} 回）: ${head}`,
+      `${selected ? `指定課題${issue(selected)}は「${STATUS_LABEL[selected.status]}」。${moreText(selected.more_runs) ? moreText(selected.more_runs) + "。" : ""}` : ""}判定（A ${trials.a} 回・B ${trials.b} 回）: ${head}`,
       `良くなったと言える所: ${good.length ? list(good) : "なし"}`,
       `悪くなったと言える所: ${bad.length ? list(bad) : "なし"}${suspects.length ? `。言い切れないが確かめたい所: ${list(suspects)}` : ""}`,
     ],
@@ -568,6 +579,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
       ? `- 課題は、A か B で挙がったものを 1 件ずつ、A と B の全部の試行で同じ聞き方で見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。起きうる場面まで進まなかった回は、分母に入れない。`
       : "- 課題は見直していない（AI を使わない指定）。評価役の一覧の突き合わせだけでは、挙げ忘れと解消を区別できないので、判定を出さない。",
   );
+  if (r.target) L.push(`- 指定課題 ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);
   L.push(`- 「差がある」は、割合は Fisher の正確な検定、数は順位の和の並べ替え検定で、まとめて比べる分を補正して決める（偶然の差を差と言う割合は、合わせて ${Math.round((Q_RATES + Q_NUMBERS) * 100)}% 以下）。`);
   L.push(`- 「言い切るには」は、今の割合のまま起き続けるとして、${Math.round(POWER * 100)}% の確からしさで差を言える回数。`);
   const merged = r.frictions.filter((f) => f.match);
