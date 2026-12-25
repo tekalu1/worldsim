@@ -283,7 +283,7 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 3. **判定する**（`verdict.ts`）: 割合は Fisher の正確な検定、数は順位の和の並べ替え検定。たくさんまとめて比べる分は、割合の行で 0.08、数の行で 0.02 を上限に補正する（Gilbert 2005 の離散の検定向けの方法。どう偏っても言えない行は数に入れない）。差があると言える行だけが、直った（B で 0 回）・減った・増えた・新しく起きた（A で 0 回）になる。
 4. **言えないとき**: 今の割合のまま起き続けるとして、80% の確からしさで言えるようになるまでの「あと何回」を出す。
 
-総務ポータルで試すには、`worlds/control_office.yaml` の `services.control.containers.web.environment` に、修正したい問題の番号を `CONTROL_APP_FIX: "2"` のように指定する。番号は `fixtures/control-app/answers.md` の 1 と 2 に対応し、両方なら `"1,2"`。省くと元の版になる。ホストの環境変数はコンテナに自動では渡らない。
+総務ポータルで試すには、`worlds/control_office.yaml` の `infrastructure.services.control.containers.web.environment` に、修正したい問題の番号を `CONTROL_APP_FIX: "2"` のように指定する。番号は `fixtures/control-app/answers.md` の 1〜4 に対応し、複数なら `"1,2"` のように並べる。省くと元の版になる。ホストの環境変数はコンテナに自動では渡らない。
 
 何回流せば言えるか（片方あたり。その場面まで進んだ回数。`test/compare.test.ts` がこの表を確かめる）:
 

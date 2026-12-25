@@ -348,9 +348,9 @@ export type Verdict = "直った" | "減った" | "増えた" | "残っている
  * 比較が、この課題をほかの課題と同じ原因として 1 行にまとめていたら（a_members）、残り・増減はこの課題だけのものとは言えない。
  * 「まだ起きた」のときは、比較が同じとみなした直した版の課題の題と根拠を添える（比較が別の困りごとを結び付けることがある）。
  */
-export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; rate_change: number; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
+export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; rate_change: number; more_runs?: number | null; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
   const v = verdictOf(o);
-  const b = o.test !== "failed" && o.diff?.status === "continuing" ? o.diff.b : undefined;
+  const b = o.test !== "failed" ? o.diff?.b : undefined;
   if (b) v.reason += `。比較が同じ課題とみなしたのは、直した版の「${b.title}」${o.diff!.match ? `（根拠: ${o.diff!.match.reason}）` : ""}。中身が別の困りごとなら、この課題のことではない`;
   const group = o.diff?.a_members;
   if (!group || group.length < 2) return v;
@@ -368,6 +368,13 @@ function verdictOf(o: Parameters<typeof verifyVerdict>[0]): { verdict: Verdict; 
   }
   if (!o.diff) return { verdict: "言えない", reason: "比較の結果に、この課題の行が無い" };
   const also = o.test === "passed" ? "自動テストは通ったが、" : "";
+  if (o.diff.status === "unclear" || o.diff.status === "unchecked") {
+    const more = o.diff.more_runs;
+    return { verdict: "言えない", reason: `${also}差があるとは言えない${more == null ? "" : `（あと各 ${more} 回が目安）`}` };
+  }
+  if (o.diff.status === "fixed") return { verdict: "直った", reason: "全試行の見直しで発生割合が下がり、直した版では一度も起きなかった" };
+  if (o.diff.status === "reduced") return { verdict: "減った", reason: "起きる割合は下がったが、まだ起きた" };
+  if (o.diff.status === "increased" || o.diff.status === "new") return { verdict: "増えた", reason: "起きる割合が上がった" };
   if (o.diff.status === "resolved")
     return { verdict: "直った", reason: o.test === "passed" ? "自動テストが通り、流し直しでこの課題が起きなかった" : "流し直しでこの課題が起きなかった（自動テストが無いので比較だけの判定。試行が少ないと、たまたま起きなかった・評価役が拾わなかったこともある）" };
   if (o.diff.status === "continuing") {

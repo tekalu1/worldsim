@@ -174,10 +174,17 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
   }
   await analyzeRun(newRun, { specs: "none", log: say });
   const cmp = await compareRuns(runDir, newRun);
-  result.cost_usd += readJson<RunJudgement>(path.join(newRun, "judge.json")).llm.cost_usd + cmp.match.cost_usd;
+  result.cost_usd += readJson<RunJudgement>(path.join(newRun, "judge.json")).llm.cost_usd + cmp.match.cost_usd + (cmp.recheck?.cost_usd ?? 0);
   const d = cmp.frictions.find((f) => f.a && (f.a.id === cid || f.a_members?.includes(cid))) ?? null;
-  result.rerun = { run: toSlash(newRun), compare: toSlash(cmp.out_dir), before: { k: cluster.k, n: cluster.n }, after: d?.b ? { k: d.b.k, n: d.b.n } : d ? { k: 0, n: summary.trials.length } : null, status: d?.status ?? "not_found" };
-  result.new_frictions = cmp.frictions.filter((f) => f.status === "new" && f.b).map((f) => `${f.b!.title}（${f.b!.n} 回中 ${f.b!.k} 回）`);
+  const counts = d?.counts;
+  result.rerun = {
+    run: toSlash(newRun), compare: toSlash(cmp.out_dir),
+    before: counts ? { k: counts.a.k, n: counts.a.reached } : { k: cluster.k, n: cluster.n },
+    after: counts ? { k: counts.b.k, n: counts.b.reached } : null,
+    status: d?.status ?? "not_found",
+  };
+  result.new_frictions = cmp.frictions.flatMap((f) => f.status === "new" && f.counts
+    ? [`${(f.b ?? f.a)!.title}（${f.counts.b.reached} 回中 ${f.counts.b.k} 回）`] : []);
   Object.assign(result, verifyVerdict({ test: testStatus, diff: d }));
   result.cost_usd = Math.round(result.cost_usd * 1e4) / 1e4;
   return save();

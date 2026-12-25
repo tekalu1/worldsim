@@ -188,6 +188,10 @@ test("包み: 事実と読み取りを分け、テストと次のコマンドを
 
 test("確かめ直しの判定: テストと比較の両方を見る。知らない判定の言葉はそのまま出す", () => {
   const v = (test: "passed" | "failed" | null, diff?: { status: string; rate_change: number } | null) => verifyVerdict({ test, diff }).verdict;
+  assert.equal(v("passed", { status: "unclear", rate_change: -1 }), "言えない");
+  assert.equal(v(null, { status: "fixed", rate_change: -1 }), "直った");
+  assert.equal(v(null, { status: "reduced", rate_change: -0.5 }), "減った");
+  assert.equal(v(null, { status: "increased", rate_change: 0.5 }), "増えた");
   assert.equal(v("failed", { status: "resolved", rate_change: -1 }), "直っていない");
   assert.equal(v("passed"), "テストは通った");
   assert.equal(v("passed", { status: "resolved", rate_change: -1 }), "直った");
@@ -197,7 +201,7 @@ test("確かめ直しの判定: テストと比較の両方を見る。知らな
   assert.equal(v(null, { status: "continuing", rate_change: 0 }), "残っている");
   assert.equal(v(null, { status: "continuing", rate_change: 0.3 }), "増えた");
   assert.equal(v(null, null), "言えない");
-  assert.equal(v(null, { status: "reduced", rate_change: -0.3 }), "reduced");
+  assert.equal(v(null, { status: "future_status", rate_change: -0.3 }), "future_status");
   // 比較がほかの課題とまとめた行は、残っていてもこの課題のことだとは言えない
   const grouped = verifyVerdict({ test: null, diff: { status: "continuing", rate_change: 0, a_members: ["c2", "c3"] } });
   assert.equal(grouped.verdict, "言えない");
