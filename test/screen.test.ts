@@ -451,6 +451,61 @@ describe("ブラウザーで（ホストの Chrome）", { skip: EXE ? false : "C
     assert.ok(!/textbox "件名".*（空/.test(after), after);
   });
 
+  test("入力欄の呼び方: 本当の名前を使い、薄い字は名前と区別する", async () => {
+    await open(`
+      <label for="receipt">領収書番号3</label><input id="receipt" placeholder="例: R-0000">
+      <input aria-label="経費の日付" placeholder="例: 2027-01-05">
+      <table>
+        <tr><th colspan="3">明細</th></tr>
+        <tr><th>品目</th><th>領収書番号4</th><th>操作</th></tr>
+        <tr><td>文房具</td><td><input></td><td><button>削除</button></td></tr>
+      </table>
+      <input placeholder="例: 自由記述">
+      <input>
+    `);
+    const raw = await page.ariaSnapshot({ mode: "ai" });
+    const refs = raw.split("\n").flatMap((l) => {
+      if (!/^\s*- '?(?:textbox|searchbox|combobox)\b/.test(l)) return [];
+      return [/\[ref=((?:f\d+)?e\d+)\]/.exec(l)?.[1] ?? ""];
+    }).filter(Boolean);
+    assert.equal(refs.length, 5, raw);
+    const targets = [] as { name?: string; placeholder?: string | null }[];
+    for (const ref of refs) targets.push(await S.preflight(loc(ref), "fill"));
+    assert.deepEqual(
+      targets.map((t) => [t.name ?? "", t.placeholder ?? null]),
+      [
+        ["領収書番号3", "例: R-0000"],
+        ["経費の日付", "例: 2027-01-05"],
+        ["領収書番号4", null],
+        ["", "例: 自由記述"],
+        ["", null],
+      ],
+    );
+    assert.equal(S.fieldTargetWords(targets[0]), "「領収書番号3」の欄");
+    assert.equal(S.fieldTargetWords(targets[3]), "薄い字で「例: 自由記述」と表示されている欄");
+    assert.equal(S.fieldTargetWords(targets[4]), "");
+
+    // 表の中のボタンは、列の見出しではなくボタンの字で呼ぶ
+    assert.equal((await S.preflight(loc(refOf(raw, /button "削除"/)), "click")).name, "削除");
+
+    const screen = await S.readScreen(page, raw);
+    const lineFor = (ref: string) => screen.text.split("\n").find((l: string) => l.includes(`[ref=${ref}]`)) ?? "";
+    assert.match(lineFor(refs[0]), /^\s*- textbox "領収書番号3" \[ref=.*\] （空。薄い字で「例: R-0000」と表示）$/);
+    assert.match(lineFor(refs[1]), /^\s*- textbox "経費の日付" \[ref=.*\] （空。薄い字で「例: 2027-01-05」と表示）$/);
+    // 表の見出しは操作の記録で使うだけで、画面の文には足さない（表の形はそのまま見えている）
+    assert.match(lineFor(refs[2]), /^\s*- textbox \[ref=.*\] （空）$/);
+    assert.match(lineFor(refs[3]), /^\s*- 'textbox "例: 自由記述" \[ref=.*\]' （空。薄い字で「例: 自由記述」と表示）$/);
+    assert.match(lineFor(refs[4]), /^\s*- textbox \[ref=.*\] （空）$/);
+  });
+
+  test("薄い字に「: 」がある欄（行が引用符で包まれる）: 中身を重ねて足さず、パスワードは伏せる", async () => {
+    await open(`<input placeholder="例: 番号" value="R-9"><input type="password" placeholder="例: 暗証" value="abc123">`);
+    const out: string = (await S.readScreen(page, await page.ariaSnapshot({ mode: "ai" }))).text;
+    assert.equal(out.split("R-9").length, 2, out);
+    assert.ok(!out.includes("abc123"), out);
+    assert.ok(out.includes("••••••"), out);
+  });
+
   test("aria-modal の窓と後ろの幕: 手前の窓として扱い、幕に覆われたボタンは CLICK_INTERCEPTED", async () => {
     await open(`
       <main><button id="m">メニュー</button><p>本文</p></main>

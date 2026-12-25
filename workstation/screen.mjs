@@ -35,7 +35,47 @@ export function screenProbe(a, b) {
     return st.visibility !== "hidden" && st.display !== "none" && Number(st.opacity) !== 0;
   }
 
-  /** 人が見てその部品をどう呼ぶか（見出し・ラベル・中の文字）。 */
+  /** 空の欄に薄く出る案内（名前ではない）。日付・時刻の欄は書式が薄い字で出る。 */
+  function placeholderText(el) {
+    const temporal = { date: "年/月/日", time: "--:--", month: "----年--月", "datetime-local": "年/月/日 --:--" };
+    return norm(el?.getAttribute?.("placeholder") || el?.getAttribute?.("aria-placeholder") || (el?.matches?.("input") ? temporal[el.type] : "") || "");
+  }
+
+  /** 表の中の欄を、人が見て分かる見出しで呼ぶ（上の列見出し、無ければ左の行見出し）。横にまたがる見出しは区切りの題なので使わない。 */
+  function tableLabel(el) {
+    const cell = el.closest?.("td,th");
+    const row = cell?.parentElement;
+    const table = el.closest?.("table");
+    if (!cell || !row || !table) return "";
+    const rows = [...table.rows];
+    const ri = rows.indexOf(row);
+    let ci = 0;
+    for (const c of row.cells) {
+      if (c === cell) break;
+      ci += Math.max(1, c.colSpan || 1);
+    }
+    for (let r = ri - 1; r >= 0; r--) {
+      let pos = 0;
+      for (const c of rows[r].cells) {
+        const span = Math.max(1, c.colSpan || 1);
+        if (c.tagName === "TH" && span === 1 && ci === pos && norm(c.textContent)) return cut(c.textContent);
+        pos += span;
+      }
+    }
+    for (const c of [...row.cells].slice(0, ci).reverse()) {
+      if (c.tagName === "TH" && norm(c.textContent)) return cut(c.textContent);
+    }
+    return "";
+  }
+
+  /** 文字を入れる欄か。欄の中身は値であって名前ではない。 */
+  function textField(el) {
+    const tag = el?.tagName?.toLowerCase?.() ?? "";
+    const role = el?.getAttribute?.("role") || "";
+    return Boolean(el?.isContentEditable || tag === "textarea" || (tag === "input" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(el.type)) || role === "textbox" || role === "combobox" || role === "searchbox");
+  }
+
+  /** 人が見てその部品をどう呼ぶか（見出し・ラベル・中の文字）。薄い字の案内は名前ではないのでここでは使わない。 */
   function label(el) {
     if (!el) return "";
     const by = el.getAttribute?.("aria-labelledby");
@@ -45,13 +85,17 @@ export function screenProbe(a, b) {
     }
     const al = el.getAttribute?.("aria-label");
     if (norm(al)) return cut(al);
-    const ph = el.getAttribute?.("placeholder");
-    if (norm(ph)) return cut(ph);
     if (el.labels?.length && norm(el.labels[0].textContent)) return cut(el.labels[0].textContent);
+    // 表の見出しで呼ぶのは入力の欄だけ（表の中のボタンは、ボタンの字で呼ぶ）
+    const input = textField(el) || el.matches?.("select");
+    const tableName = input ? tableLabel(el) : "";
+    if (tableName) return tableName;
     const h = el.querySelector?.("h1,h2,h3,h4,[role=heading]");
     if (h && norm(h.textContent)) return cut(h.textContent);
     const title = el.getAttribute?.("title");
     if (norm(title)) return cut(title);
+    // 書き込む欄と選択の一覧の中の字は値であって、名前ではない
+    if (el.matches?.("textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]")) return "";
     return cut(el.innerText ?? el.textContent);
   }
 
@@ -227,9 +271,7 @@ export function screenProbe(a, b) {
   if (kind === "value") return fieldValue(el0);
   if (kind === "field") {
     // 空の欄に薄い字で出ている案内（placeholder 属性・aria-placeholder）。snapshot に /placeholder の行が出ない欄もあるので、ここでも読む
-    // 日付・時刻の欄は、空のとき人には書式の薄い字が出ている（属性には無い）
-    const temporal = { date: "年/月/日", time: "--:--", month: "----年--月", "datetime-local": "年/月/日 --:--" };
-    const ph = norm(el0.getAttribute?.("placeholder") || el0.getAttribute?.("aria-placeholder") || (el0.matches?.("input") ? temporal[el0.type] : "") || "");
+    const ph = placeholderText(el0);
     return { value: fieldValue(el0), editable: el0.isContentEditable, secret: Boolean(el0.matches?.("input[type=password]")), placeholder: ph || null };
   }
   if (kind === "target") {
@@ -237,7 +279,8 @@ export function screenProbe(a, b) {
     const bl = blocked(el0, top);
     const disabled = Boolean(el0.disabled || el0.closest("[aria-disabled=true]") || el0.closest("fieldset[disabled]"));
     const readonly = Boolean(el0.readOnly || el0.getAttribute("aria-readonly") === "true");
-    return { blocked: bl, disabled, readonly, value: fieldValue(el0), name: label(el0) };
+    const ph = placeholderText(el0);
+    return { blocked: bl, disabled, readonly, value: fieldValue(el0), name: label(el0), placeholder: ph || null };
   }
   if (kind === "hit") {
     const r = el0.getBoundingClientRect();
@@ -255,9 +298,10 @@ export function screenProbe(a, b) {
     if (!act || act === document.body || act === document.documentElement) return null;
     const tag = act.tagName.toLowerCase();
     const role = act.getAttribute("role") || "";
-    const field = act.isContentEditable || tag === "textarea" || (tag === "input" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(act.type)) || role === "textbox" || role === "combobox" || role === "searchbox";
+    const field = textField(act);
     const what = field ? "field" : tag === "button" || role === "button" || /^(submit|button|reset)$/.test(act.type ?? "") ? "button" : tag === "a" || role === "link" ? "link" : tag === "iframe" ? "frame" : "other";
-    return { what, name: label(act) };
+    const ph = field ? placeholderText(act) : "";
+    return { what, name: label(act), placeholder: ph || null };
   }
   return null;
 }
@@ -354,17 +398,18 @@ const squashText = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 /**
  * 入力欄の行（textbox / searchbox / combobox）と、その中の /placeholder・薄い字の写し（::before の content が text として出たもの）。
  * text: その欄の行と子孫の行に出ている文字（中身が snapshot に出ているかを見るため）
+ * 名前に「: 」があると（薄い字「例: …」が名前になった欄など）、ariaSnapshot は行全体を単一引用符で包む。
  */
 export function fieldLines(lines) {
   const out = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!/^\s*- (textbox|searchbox|combobox)\b.*\[ref=/.test(lines[i])) continue;
+    if (!/^\s*- '?(textbox|searchbox|combobox)\b.*\[ref=/.test(lines[i])) continue;
     const end = subtreeEnd(lines, i);
     const k = indentOf(lines[i]);
     let ph = null;
     const echo = [];
     const texts = [];
-    const own = /\]:\s*(.+)$/.exec(lines[i]);
+    const own = /\]'?:\s*(.+)$/.exec(lines[i]);
     if (own) texts.push(unquote(own[1]));
     for (let j = i + 1; j < end; j++) {
       const m = /^\s*- \/placeholder: (.*)$/.exec(lines[j]);
@@ -404,18 +449,36 @@ export function emptyMark(ph) {
   return `（空。薄い字で「${t.length > 60 ? `${t.slice(0, 60)}…` : t}」と表示）`;
 }
 
+/** 操作の記録で入力欄を呼ぶ言葉。本当の名前が無いときは、薄い字の案内を名前と混ぜない。 */
+export function fieldTargetWords(target, { list = false } = {}) {
+  const kind = list ? "一覧" : "欄";
+  const cut = (s) => {
+    const t = squashText(s);
+    return t.length > 60 ? `${t.slice(0, 60)}…` : t;
+  };
+  const name = cut(target?.name);
+  if (name) return `「${name}」の${kind}`;
+  const ph = cut(target?.placeholder);
+  if (ph) return `薄い字で「${ph}」と表示されている${kind}`;
+  return "";
+}
+
 /** 欄の行に空の印を付ける。kids = 消さずに残る子の行があるか（無ければ行末の「:」を外す）。 */
 function markEmpty(line, ph, kids) {
   const mark = emptyMark(ph);
   const m = /^(.*?\[ref=(?:f\d+)?e\d+\](?: \[[^\]]*\])*)(.*)$/.exec(line);
   if (!m) return `${line} ${mark}`;
-  const [, head, tail] = m;
-  if (!tail) return `${head} ${mark}`;
-  if (tail === ":") return kids ? `${head} ${mark}:` : `${head} ${mark}`;
+  const [, head, rest] = m;
+  // 単一引用符で包まれた行は、閉じる引用符の後ろに印を置く
+  const open = /^\s*- '/.test(line) && rest.startsWith("'") ? "'" : "";
+  const done = `${head}${open}`;
+  const tail = rest.slice(open.length);
+  if (!tail) return `${done} ${mark}`;
+  if (tail === ":") return kids ? `${done} ${mark}:` : `${done} ${mark}`;
   // 「: 文字」— 欄の値は空なのに木が文字を出している。薄い字の案内の写しなら消し、ほかは残す
   const inline = /^:\s*(.*)$/.exec(tail);
-  if (inline && ph && squashText(unquote(inline[1])) === squashText(ph)) return kids ? `${head} ${mark}:` : `${head} ${mark}`;
-  return `${head} ${mark}${tail}`;
+  if (inline && ph && squashText(unquote(inline[1])) === squashText(ph)) return kids ? `${done} ${mark}:` : `${done} ${mark}`;
+  return `${done} ${mark}${tail}`;
 }
 
 /**
@@ -487,7 +550,7 @@ export function composeScreen(raw, layers = {}) {
       for (let x = j + 1; x < subtreeEnd(lines, j); x++) if (lines[x].trim() && !drop.has(x)) kids = true;
       s = markEmpty(s, emptyLine.get(j), kids);
     }
-    if (secretLine.has(j)) s = s.replace(/\]:\s.*$/, `]: ${secretLine.get(j)}`);
+    if (secretLine.has(j)) s = s.replace(/\]('?):\s.*$/, (_, q) => `]${q}: ${secretLine.get(j)}`);
     if (inertAll.has(j)) {
       s = stripRefs(s);
       if (inertRoots.has(j)) s = s.replace(/(:?)$/, " [反応しない]$1");
@@ -896,5 +959,9 @@ export async function focusWords(page) {
   if (f === undefined) return "";
   if (f === null) return "どの欄もボタンも選ばれていない状態で";
   const what = { field: "欄", button: "ボタン", link: "リンク", frame: "枠", other: "部分" }[f.what] ?? "部分";
+  if (f.what === "field") {
+    const words = fieldTargetWords(f);
+    return words ? `${words}で` : "名前の無い欄で";
+  }
   return f.name ? `「${quote(f.name, 40)}」の${what}で` : `名前の無い${what}で`;
 }

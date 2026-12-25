@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { buildRefTable, pickRecovered } from "./refs.mjs";
-import { fieldType, fillField, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, splitBoxes, trimSnapshot } from "./screen.mjs";
+import { fieldTargetWords, fieldType, fillField, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, splitBoxes, trimSnapshot } from "./screen.mjs";
 
 const HOME = process.env.HOME || os.homedir();
 const MAILPIT = process.env.WS_MAILPIT_URL || "http://mailpit:8025";
@@ -191,7 +191,8 @@ async function browserOp(op, a) {
       throw classify(e);
     }
     await settle();
-    return { ...(await observePage(shot)), action_note: target?.name ? `「${target.name}」を押しました。` : "押しました。" };
+    const pressed = target?.name ? `「${target.name}」` : fieldTargetWords(target);
+    return { ...(await observePage(shot)), action_note: pressed ? `${pressed}を押しました。` : "押しました。" };
   }
   if (op === "browser.fill" || op === "browser.select") {
     let note = null;
@@ -213,8 +214,8 @@ async function browserOp(op, a) {
     } catch (e) {
       throw classify(e);
     }
-    const name = target?.name ? `「${target.name}」` : "";
-    const head = chosen ? `${name ? `${name}の一覧で` : ""}「${chosen.join("」「")}」を選びました。` : name ? `${name}の欄に入れました。` : "欄に入れました。";
+    const words = fieldTargetWords(target, { list: Boolean(chosen) });
+    const head = chosen ? `${words ? `${words}で` : ""}「${chosen.join("」「")}」を選びました。` : words ? `${words}に入れました。` : "欄に入れました。";
     return { ...(await observePage(shot)), action_note: note ? `${head}${note}` : head };
   }
   if (op === "browser.press") {
