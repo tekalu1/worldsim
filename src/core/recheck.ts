@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { extractJson } from "./actions.ts";
-import { buildRows, describeTarget, planWindows } from "./judge.ts";
+import { buildTimeline, describeTarget } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import type { WorldParts } from "./parts.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
@@ -59,8 +59,6 @@ const AnswerSchema = z.object({
 
 /** 1 回の呼び出しで確かめる課題の数。 */
 const PER_CALL = 10;
-/** 記録がこれより長いときは、摩擦の候補の外を 1 手 1 行にして渡す。 */
-const FULL_TIMELINE_CHARS = 120_000;
 
 /** 並び順から、どちらの側で見つかった課題かが分からないように、中身で決まる順にする。 */
 const blindOrder = (issues: RecheckIssue[]) =>
@@ -68,13 +66,6 @@ const blindOrder = (issues: RecheckIssue[]) =>
     const h = (x: RecheckIssue) => createHash("sha1").update(`${x.title}\n${x.description}`).digest("hex");
     return h(a).localeCompare(h(b));
   });
-
-function timelineOf(facts: FactBase[], steps: ActorStepRecord[]): string {
-  const rows = buildRows(facts, steps);
-  const full = rows.map((r) => r.text).join("\n");
-  if (full.length <= FULL_TIMELINE_CHARS) return full;
-  return planWindows(rows, { strong: 2, weak: 0, context: rows.length }).text;
-}
 
 /** 1 試行の記録で、課題の一覧を確かめる。 */
 export async function recheckTrial(store: RecordStore, issues: RecheckIssue[], llm: LlmProvider, parts: WorldParts): Promise<TrialRecheck> {
@@ -94,7 +85,7 @@ ${people}
 ${meta.stop_reason ?? "?"}
 
 ## 記録（時刻順）
-${timelineOf(facts, steps)}`;
+${buildTimeline(facts, steps)}`;
   const usage: TrialRecheck["llm"] = { calls: 0, cost_usd: 0, wall_ms: 0 };
   const done = new Map<string, IssueCheck>();
   const ordered = blindOrder(issues);
