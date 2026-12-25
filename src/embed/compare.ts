@@ -17,7 +17,7 @@ export interface CompareOptions {
 
 type Compared = Pick<SimulationResult, "goals" | "judge" | "files">;
 
-const STATUS = { fixed: "resolved", reduced: "reduced", unclear: "unclear", increased: "increased", new: "new", unchecked: "unclear" } as const;
+const STATUS = { resolved: "resolved", reduced: "reduced", unclear: "unclear", increased: "increased", new: "new", unchecked: "unclear" } as const;
 
 /** 結果の files を置き場に戻す。課題の調べがそろっていなければ、課題が無いものとして analysis.json を作り直す。 */
 function storeOf(label: string, r: Compared, judged: boolean): MemoryStore {

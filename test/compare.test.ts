@@ -27,7 +27,7 @@ test("まとめて比べるときは、どう偏っても言えない行を数�
 });
 
 test("判定の名前", () => {
-  assert.equal(rateVerdict(6, 6, 0, 6, true), "fixed");
+  assert.equal(rateVerdict(6, 6, 0, 6, true), "resolved");
   assert.equal(rateVerdict(6, 6, 1, 6, true), "reduced");
   assert.equal(rateVerdict(0, 6, 6, 6, true), "new");
   assert.equal(rateVerdict(1, 6, 6, 6, true), "increased");
@@ -136,7 +136,7 @@ test("評価役が片方で挙げ忘れただけの課題は、直ったこと�
   const b = run("b", times(6, (i) => ({ occurred: ["新画面", ...(i < 3 ? ["忘れ"] : [])] })), ["新画面"]);
   const seen: string[] = [];
   const { res, out } = await compare(a, b, seen);
-  assert.equal(rowOf(res, "送信").status, "fixed");
+  assert.equal(rowOf(res, "送信").status, "resolved");
   assert.equal(rowOf(res, "忘れ").status, "unclear");
   assert.deepEqual(rowOf(res, "忘れ").counts!.b, { trials: 6, k: 3, reached: 6, not_reached: 0, unknown: 0 });
   assert.equal(rowOf(res, "新画面").status, "new");
@@ -154,20 +154,31 @@ test("評価役が片方で挙げ忘れただけの課題は、直ったこと�
 });
 
 test("原因の鍵が同じでも、別の課題は 1 行にまとめない（A と B の同じ課題は、AI が組にする）", async () => {
-  const trials = times(3, () => ({ occurred: ["空欄", "文言"] }));
-  const a = run("a", trials, ["空欄", "文言"]);
-  const b = run("b", trials, ["文言"]);
+  const blank = "下書きを開き直すと欄が空";
+  const message = "保存しただけで「送信しました」と出る";
+  const a = run("a", times(6, () => ({ occurred: [blank, message] })), [blank, message]);
+  const b = run("b", times(6, () => ({ occurred: [message] })), [message]);
+  const findings = [
+    { observed: blank, root_cause: "初期値がない", fix: "保存値をフォームに戻す" },
+    { observed: message, root_cause: "保存と送信で通知が共通", fix: "保存専用の通知にする" },
+  ];
   for (const store of [a, b]) {
     const analysis = readJson<any>(store, "analysis.json");
-    for (const c of analysis.clusters) c.cause_key = { key: "app_ux|agent_behavior|read_materials|reread" };
+    for (const [index, c] of analysis.clusters.entries()) {
+      c.cause_key = { key: "app_ux|agent_behavior|read_materials|reread" };
+      c.members = [{ trial: 1, index }];
+    }
+    writeJson(store, "judge.json", { trials: [{ trial: 1, findings: store === a ? findings : findings.slice(1) }] });
     writeJson(store, "analysis.json", analysis);
   }
   const seen: string[] = [];
   const { res } = await compare(a, b, seen);
-  assert.deepEqual(res.frictions.map((f) => [(f.a ?? f.b)!.title, Boolean(f.a), Boolean(f.b)]).sort(), [
-    ["課題 文言", true, true],
-    ["課題 空欄", true, false],
-  ]);
+  for (const f of findings) assert.ok(seen[0].includes(JSON.stringify(f)));
+  assert.equal(res.frictions.length, 2);
+  assert.equal(rowOf(res, blank).status, "resolved");
+  assert.equal(rowOf(res, blank).b, undefined);
+  assert.equal(rowOf(res, message).status, "unclear");
+  assert.equal(rowOf(res, message).b?.id, "c1");
   assert.equal(res.match.method, "llm");
 });
 
@@ -259,7 +270,7 @@ test("合格の線: 直したものは 8 割以上「直った」、同じもの
   let noisy = 0;
   for (let i = 0; i < ROUNDS; i++) {
     const changed = await compare(sample(random, "a", same), sample(random, "b", { ...same, 直す: 0 }));
-    if (rowOf(changed.res, "直す").status === "fixed") fixed++;
+    if (rowOf(changed.res, "直す").status === "resolved") fixed++;
     const control = await compare(sample(random, "a", same), sample(random, "b", same));
     if (anyDifference(control.res)) noisy++;
   }

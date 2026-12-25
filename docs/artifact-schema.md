@@ -190,7 +190,7 @@ CompareResult {
   metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, verdict: "better"|"worse"|"unclear", p, more_runs?, note}[],
   goals: {name, a: {k, n}, b: {k, n}, p, verdict: "better"|"worse"|"unclear", more_runs?: number|null}[],
   frictions: {
-    status: "fixed"|"reduced"|"unclear"|"increased"|"new"|"unchecked",
+    status: "resolved"|"reduced"|"unclear"|"increased"|"new"|"unchecked",
     a?, b?,                               // その側の評価役の一覧にあったまとまり {id,title,k,n,rate,cause,severity}。無ければ挙がっていない
     counts?: { a: C, b: C },              // 見直しで数えた回。C = {trials, k /* 起きた */, reached /* 場面まで進んだ */, not_reached, unknown}
     rate_change,                          // B − A（counts があれば k/reached、無ければ一覧の rate）

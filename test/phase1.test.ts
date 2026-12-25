@@ -168,12 +168,12 @@ test("diffFrictions: 組になったものは継続（再現率の差）、A だ
   assert.equal(d[2].b?.id, "c1");
 });
 
-test("matchClusters: 規則で決まるものを先に組にし、迷う残りだけ LLM に任せる。title は従来どおり題の一致", async () => {
+test("matchClusters: AI には全件を渡す。AI を使わないときは原因の鍵か題の一致で一覧を作る", async () => {
   const a = [cl("c1", 1, 3, "app_ux", "X"), cl("c2", 1, 3, "app_ux", "Y2")];
   const b = [cl("c1", 1, 3, "app_ux", "Y1"), cl("c2", 1, 3, "app_ux", "Z")];
   const r = await matchClusters(a, b, fakeLlm(JSON.stringify({ pairs: [["a:c1", "b:c2"], ["a:c2", "b:c2"], ["a:c9", "b:c1"]] })));
   assert.deepEqual(r.pairs, [["c1", "c2"]]);
-  assert.equal(r.method, "cause+llm");
+  assert.equal(r.method, "llm");
   assert.equal(r.decisions[0].by, "llm");
 
   const ka = [{ ...cl("c1", 1, 3, "app_ux", "ようこそダイアログで入力欄を遮る"), cause_key: { key: "simulation_artifact|pleiad.onboarding_dialog|background_controls|modal_blocks_input", cause: "simulation_artifact" as const, subject: "pleiad.onboarding_dialog", element: "background_controls", mechanism: "modal_blocks_input", basis: "rules" as const }, cause_keys: ["simulation_artifact|pleiad.onboarding_dialog|background_controls|modal_blocks_input"] }];

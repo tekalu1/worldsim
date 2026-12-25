@@ -4,8 +4,8 @@
 // - 一度にたくさん比べると偶然の差が混ざるので、まとめて補正する（Gilbert 2005 の、離散の検定向けの Benjamini-Hochberg）。
 //   どれだけ偏っても有意になれない行（1 回だけ起きた課題など）は、数に入れない。
 
-/** 判定。fixed=直った / reduced=減った / unclear=差があるとは言えない / increased=増えた / new=新しく起きた。 */
-export type Verdict = "fixed" | "reduced" | "unclear" | "increased" | "new";
+/** 判定。resolved=直った / reduced=減った / unclear=差があるとは言えない / increased=増えた / new=新しく起きた。 */
+export type Verdict = "resolved" | "reduced" | "unclear" | "increased" | "new";
 
 /** 偶然の差を「差がある」と言う割合の上限。割合の行（課題・目標・完了）と、数の行（時間・やり直しなど）に分けて持つ（合わせて 0.1）。 */
 export const Q_RATES = 0.08;
@@ -67,7 +67,7 @@ export function significant(tests: TestResult[], q: number): { flags: boolean[];
 /** 割合の行の判定。 */
 export function rateVerdict(k1: number, n1: number, k2: number, n2: number, isSignificant: boolean): Verdict {
   if (!isSignificant || n1 === 0 || n2 === 0) return "unclear";
-  if (k2 / n2 < k1 / n1) return k2 === 0 ? "fixed" : "reduced";
+  if (k2 / n2 < k1 / n1) return k2 === 0 ? "resolved" : "reduced";
   return k1 === 0 ? "new" : "increased";
 }
 

@@ -189,13 +189,16 @@ test("包み: 事実と読み取りを分け、テストと次のコマンドを
 test("確かめ直しの判定: テストと比較の両方を見る。知らない判定の言葉はそのまま出す", () => {
   const v = (test: "passed" | "failed" | null, diff?: { status: string; rate_change: number } | null) => verifyVerdict({ test, diff }).verdict;
   assert.equal(v("passed", { status: "unclear", rate_change: -1 }), "言えない");
-  assert.equal(v(null, { status: "fixed", rate_change: -1 }), "直った");
+  const resolved = (reached: number) => ({ status: "resolved", rate_change: -1, counts: { a: { k: 6, reached: 6 }, b: { k: 0, reached } } });
+  assert.equal(v("passed", resolved(0)), "言えない");
+  assert.equal(v(null, resolved(0)), "言えない");
+  assert.equal(v(null, { status: "resolved", rate_change: -1 }), "言えない");
   assert.equal(v(null, { status: "reduced", rate_change: -0.5 }), "減った");
   assert.equal(v(null, { status: "increased", rate_change: 0.5 }), "増えた");
   assert.equal(v("failed", { status: "resolved", rate_change: -1 }), "直っていない");
   assert.equal(v("passed"), "テストは通った");
-  assert.equal(v("passed", { status: "resolved", rate_change: -1 }), "直った");
-  assert.equal(v(null, { status: "resolved", rate_change: -1 }), "直った");
+  assert.equal(v("passed", resolved(6)), "直った");
+  assert.equal(v(null, resolved(6)), "直った");
   assert.equal(v("passed", { status: "continuing", rate_change: -0.3 }), "言えない");
   assert.equal(v(null, { status: "continuing", rate_change: -0.3 }), "減った");
   assert.equal(v(null, { status: "continuing", rate_change: 0 }), "残っている");

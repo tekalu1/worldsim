@@ -348,7 +348,7 @@ export type Verdict = "直った" | "減った" | "増えた" | "残っている
  * 比較が、この課題をほかの課題と同じ原因として 1 行にまとめていたら（a_members）、残り・増減はこの課題だけのものとは言えない。
  * 「まだ起きた」のときは、比較が同じとみなした直した版の課題の題と根拠を添える（比較が別の困りごとを結び付けることがある）。
  */
-export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; rate_change: number; more_runs?: number | null; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
+export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; rate_change: number; counts?: { a: { k: number; reached: number }; b: { k: number; reached: number } }; more_runs?: number | null; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
   const v = verdictOf(o);
   const b = o.test !== "failed" ? o.diff?.b : undefined;
   if (b) v.reason += `。比較が同じ課題とみなしたのは、直した版の「${b.title}」${o.diff!.match ? `（根拠: ${o.diff!.match.reason}）` : ""}。中身が別の困りごとなら、この課題のことではない`;
@@ -372,11 +372,15 @@ function verdictOf(o: Parameters<typeof verifyVerdict>[0]): { verdict: Verdict; 
     const more = o.diff.more_runs;
     return { verdict: "言えない", reason: `${also}差があるとは言えない${more == null ? "" : `（あと各 ${more} 回が目安）`}` };
   }
-  if (o.diff.status === "fixed") return { verdict: "直った", reason: "全試行の見直しで発生割合が下がり、直した版では一度も起きなかった" };
+  const counts = o.diff.counts;
+  if (counts && (!counts.a.reached || !counts.b.reached))
+    return { verdict: "言えない", reason: "片方で課題が起きうる場面まで進んだ回がない" };
+  if (o.diff.status === "resolved") {
+    if (!counts || !counts.a.k || counts.b.k) return { verdict: "言えない", reason: "解消を裏付ける見直しの回数がない" };
+    return { verdict: "直った", reason: "全試行の見直しで発生割合が下がり、直した版では一度も起きなかった" };
+  }
   if (o.diff.status === "reduced") return { verdict: "減った", reason: "起きる割合は下がったが、まだ起きた" };
   if (o.diff.status === "increased" || o.diff.status === "new") return { verdict: "増えた", reason: "起きる割合が上がった" };
-  if (o.diff.status === "resolved")
-    return { verdict: "直った", reason: o.test === "passed" ? "自動テストが通り、流し直しでこの課題が起きなかった" : "流し直しでこの課題が起きなかった（自動テストが無いので比較だけの判定。試行が少ないと、たまたま起きなかった・評価役が拾わなかったこともある）" };
   if (o.diff.status === "continuing") {
     if (o.test === "passed") return { verdict: "言えない", reason: `${also}流し直しで同じ課題がまだ起きた（テストが確かめていない原因が残っているかもしれない）` };
     if (o.diff.rate_change < 0) return { verdict: "減った", reason: "起きる回数は減ったが、まだ起きた" };

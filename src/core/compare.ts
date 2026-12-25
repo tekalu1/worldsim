@@ -117,7 +117,7 @@ export function compareMetrics(a: RunAggregate, b: RunAggregate): MetricDiff[] {
 }
 
 const MATCH_SYSTEM = `あなたは業務ソフトの使いやすさを調べる評価者です。同じソフトを 2 つの条件（A・B）で使った記録から、それぞれ見つかった摩擦のまとまりの一覧を受け取ります。
-A と B で「同じ摩擦」（同じ画面・同じ原因で同じことが起きたもの）の組を見つけてください。題名の言い回しが違っても、原因が同じなら組にします。
+A と B の題名・観測した事実（observed）・原因の見立て（root_cause）・修正案（fix）を照らし合わせ、同じ原因で、同じ具体的な修正で両方が解消するときだけ組にしてください。原因の鍵や画面の一致だけでは組にしません。見立てや案は推測なので、観測した事実と矛盾する場合は組にしません。
 - 1 つのまとまりは、多くても 1 つの組にしか入らない。
 - 似ているだけで原因が違うものは組にしない。迷ったら組にしない。
 - 組ごとに、同じ原因と言える理由を短く書く。
@@ -168,10 +168,11 @@ export interface MatchOutcome {
 }
 
 /**
- * rules が false なら、原因の鍵で先に組にしたり片側の中でまとめたりせず、全部を LLM に聞く。
+ * AI で見直すときは、原因の鍵で先に組にしたり片側の中でまとめたりせず、全部を LLM に聞く。
  * 鍵は粗く、別の課題が 1 行になると、見直し役に渡す説明が混ざる（見直す比較はこちら。組にし損ねても行が分かれるだけ）。
  */
-export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider | null, method: "cause" | "title" | "llm" = "llm", hints: CauseHints[] = [], rules = true): Promise<MatchOutcome> {
+export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider | null, method: "cause" | "title" | "llm" = "llm", hints: CauseHints[] = [], evidence = new Map<Cluster, Finding[]>()): Promise<MatchOutcome> {
+  const rules = !llm || method !== "llm";
   if (method === "title") {
     const decisions: MatchDecision[] = [];
     const usedB = new Set<string>();
@@ -202,15 +203,18 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
   const usedB = new Set(decisions.map((d) => d.b));
   const restA = ga.filter((g) => !usedA.has(g.rep.id));
   const restB = gb.filter((g) => !usedB.has(g.rep.id));
-  // 2) 迷うもの（規則で組にならなかった残り）だけ LLM に聞く。理由を残す
+  // 2) 見直す場合は全候補を渡し、同じ直しで消える組の理由を残す
   let cost = 0;
   let usedLlm = false;
   if (llm && method === "llm" && restA.length && restB.length) {
     usedLlm = true;
     const list = (p: string, gs: CauseGroup[]) =>
-      gs.map((g) => `- ${p}:${g.rep.id} [${g.rep.cause}/${g.rep.severity}] 原因の鍵=${g.key} 題名=${g.members.map((m) => m.title).join(" / ")}${g.rep.signatures?.length ? ` signature=${g.rep.signatures.join(" / ")}` : ""}`).join("\n");
-    const intro = rules ? "原因の鍵が一致した組は除いた、残りの摩擦だけを突き合わせる。" : "A と B の摩擦を突き合わせる。";
-    const r = await llm.complete({ actorId: "compare", system: MATCH_SYSTEM, prompt: `${intro}鍵は規則で付けた目安で、粗いことがある。\n\n## A\n${list("a", restA)}\n\n## B\n${list("b", restB)}` });
+      gs.map(({ rep }) => {
+        const details = evidence.get(rep)?.slice(0, 3).map(({ observed, root_cause, fix }) => ({ observed, root_cause, fix }));
+        return `- ${p}:${rep.id} [${rep.cause}/${rep.severity}] 題名=${rep.title}\n${JSON.stringify(details?.length ? details : rep.signatures ?? [])}`;
+      }).join("\n");
+    const intro = "A と B の摩擦を突き合わせる。";
+    const r = await llm.complete({ actorId: "compare", system: MATCH_SYSTEM, prompt: `${intro}\n\n## A\n${list("a", restA)}\n\n## B\n${list("b", restB)}` });
     cost = r.costUsd;
     try {
       const raw = extractJson(r.text) as { pairs?: unknown[] };
@@ -227,7 +231,7 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
       /* 読めなければ、残りは組にしない */
     }
   }
-  return { pairs: decisions.map((d) => [d.a, d.b]), method: !usedLlm ? "cause" : rules ? "cause+llm" : "llm", cost, decisions, groups };
+  return { pairs: decisions.map((d) => [d.a, d.b]), method: usedLlm ? "llm" : "cause", cost, decisions, groups };
 }
 
 const brief = (c: Cluster) => ({ id: c.id, title: c.title, k: c.k, n: c.n, rate: c.rate, cause: c.cause, severity: c.severity });
@@ -341,14 +345,13 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   const requested = o.match ?? "llm";
   const llm = requested === "llm" ? o.llm() : null;
   const hints = o.parts?.causeHints(null) ?? [];
-  const findingsOf = (store: RecordStore, clusters: Cluster[], ids: string[]) => {
+  const evidence = new Map<Cluster, Finding[]>();
+  const collect = (store: RecordStore, clusters: Cluster[]) => {
     const judged = readJson<RunJudgement>(store, "judge.json");
-    return ids.flatMap((id) => {
-      const cluster = clusters.find((c) => c.id === id);
-      if (!cluster) return [];
+    for (const cluster of clusters) {
       const findings = cluster.members.flatMap((m) => judged?.trials.find((t) => (t.trial ?? 0) === m.trial)?.findings[m.index] ?? []);
-      return [{ cluster, findings }];
-    });
+      evidence.set(cluster, findings);
+    }
   };
   let recheck: CompareResult["recheck"] = null;
   let checksA: TrialRecheck[] = [];
@@ -356,7 +359,11 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   let matched: MatchOutcome;
   let listed: FrictionDiff[];
   try {
-    matched = await matchClusters(issues(A), issues(B), llm, requested, hints, !llm);
+    if (llm) {
+      collect(aStore, issues(A));
+      collect(bStore, issues(B));
+    }
+    matched = await matchClusters(issues(A), issues(B), llm, requested, hints, evidence);
     listed = diffFrictions(issues(A), issues(B), matched.pairs, matched.decisions, matched.groups);
     // 課題ごとに、A と B の全部の試行を同じ聞き方で見直す
     if (llm && listed.length) {
@@ -364,8 +371,8 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
         key: `r${i}`,
         title: (f.a ?? f.b)!.title,
         description: describeIssue([
-          ...(f.a ? findingsOf(aStore, A.clusters, f.a_members ?? [f.a.id]) : []),
-          ...(f.b ? findingsOf(bStore, B.clusters, f.b_members ?? [f.b.id]) : []),
+          ...[A.clusters.find((c) => c.id === f.a?.id), B.clusters.find((c) => c.id === f.b?.id)]
+            .flatMap((cluster) => cluster ? [{ cluster, findings: evidence.get(cluster) ?? [] }] : []),
         ]),
       }));
       const all = await pool([...trialsA, ...trialsB], o.concurrency ?? 3, (t) => recheckTrial(t, questions, llm, o.parts ?? createParts()));
@@ -470,7 +477,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   return { ...res, out_dir: out.label };
 }
 
-const STATUS_LABEL: Record<IssueStatus, string> = { new: "新しく起きた", increased: "増えた", unclear: "差があるとは言えない", fixed: "直った", reduced: "減った", unchecked: "見直していない" };
+const STATUS_LABEL: Record<IssueStatus, string> = { new: "新しく起きた", increased: "増えた", unclear: "差があるとは言えない", resolved: "直った", reduced: "減った", unchecked: "見直していない" };
 const BETTER_LABEL: Record<Better, string> = { better: "良くなった", worse: "悪くなった", unclear: "差があるとは言えない" };
 const METRIC_LABEL: Record<string, string> = {
   completion_rate: "完了した割合",
@@ -482,7 +489,7 @@ const METRIC_LABEL: Record<string, string> = {
 
 /** 場面まで進んだ回の中で、B の方が多く起きている（偶然かもしれない）。 */
 const looksWorse = (f: IssueRow) => f.status === "unclear" && !!f.counts && f.counts.a.reached > 0 && f.counts.b.reached > 0 && f.rate_change > 0;
-const statusOrder = (f: IssueRow) => (looksWorse(f) ? 2 : { new: 0, increased: 1, fixed: 3, reduced: 4, unclear: 5, unchecked: 6 }[f.status]);
+const statusOrder = (f: IssueRow) => (looksWorse(f) ? 2 : { new: 0, increased: 1, resolved: 3, reduced: 4, unclear: 5, unchecked: 6 }[f.status]);
 const titleOf = (f: IssueRow) => (f.a ?? f.b)!.title;
 const occurred = (c: IssueCounts) => (c.reached ? `${c.reached} 回中 ${c.k} 回` : "場面まで進んだ回なし");
 const moreText = (more: number | null | undefined) => (more === undefined ? "" : more === null ? "100 回ずつでも言えない見込み" : `あと ${more} 回ずつ流すと言える見込み`);
@@ -493,7 +500,7 @@ function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult[
   const issue = (f: IssueRow) => `「${titleOf(f)}」（${occurred(f.counts!.a)} → ${occurred(f.counts!.b)}）`;
   const goal = (g: GoalRow) => `目標「${g.name}」の達成（${g.a.n} 回中 ${g.a.k} 回 → ${g.b.n} 回中 ${g.b.k} 回）`;
   const number = (m: CompareResult["metrics"][number]) => `${METRIC_LABEL[m.name] ?? m.name}（${m.a} → ${m.b}）`;
-  const good = [...frictions.filter((f) => f.status === "fixed" || f.status === "reduced").map((f) => `${STATUS_LABEL[f.status]}: ${issue(f)}`), ...goals.filter((g) => g.verdict === "better").map(goal), ...metrics.filter((m) => m.verdict === "better").map(number)];
+  const good = [...frictions.filter((f) => f.status === "resolved" || f.status === "reduced").map((f) => `${STATUS_LABEL[f.status]}: ${issue(f)}`), ...goals.filter((g) => g.verdict === "better").map(goal), ...metrics.filter((m) => m.verdict === "better").map(number)];
   const badMain = [...frictions.filter((f) => f.status === "new" || f.status === "increased").map((f) => `${STATUS_LABEL[f.status]}: ${issue(f)}`), ...goals.filter((g) => g.verdict === "worse").map(goal)];
   if (metrics.some((m) => m.name === "completion_rate" && m.verdict === "worse") && !badMain.length) badMain.push("完了した割合");
   const badNumbers = metrics.filter((m) => m.verdict === "worse" && m.name !== "completion_rate").map(number);

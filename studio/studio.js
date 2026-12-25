@@ -50,6 +50,7 @@ let timer = null, pollTimer = null, lastShot = null;
 const STATUS = {
   new: { label: '新しく起きた', ic: 'i-err', c: 'c-over' },
   increased: { label: '増えた', ic: 'i-up', c: 'c-over' },
+  resolved: { label: "直った", ic: "i-ok", c: "c-ok" },
   fixed: { label: '直った', ic: 'i-ok', c: 'c-ok' },
   reduced: { label: '減った', ic: 'i-down', c: 'c-ok' },
   unclear: { label: '差があるとは言えない', ic: 'i-minus', c: 'c-keep' },

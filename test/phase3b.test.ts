@@ -91,15 +91,15 @@ test("matchClusters: fallback の鍵は規則で組にせず LLM に回し、組
   const llm = new Fake({ pairs: [{ a: "a:c1", b: "b:c4", reason: "どちらも前の利用者の会話が残っている" }] });
   const l = await matchClusters(a, b, llm, "llm");
   assert.deepEqual(l.pairs, [["c1", "c4"]]);
-  assert.equal(l.method, "cause+llm");
+  assert.equal(l.method, "llm");
   assert.match(l.decisions[0].reason, /前の利用者の会話/);
   assert.equal(llm.calls.length, 1);
-  // 規則で全部決まったら LLM を呼ばない
+  // 鍵が同じでも見直す
   const k = "simulation_artifact|mail|message_id|invalid_id_404";
   const none = new Fake({ pairs: [] });
   const z = await matchClusters([cl("c1", "x", k, 1, [1])], [cl("c2", "y", k, 1, [1])], none, "llm");
-  assert.equal(none.calls.length, 0);
-  assert.equal(z.method, "cause");
+  assert.equal(none.calls.length, 1);
+  assert.equal(z.method, "llm");
 });
 
 test("pickVisualScreenshots: 写真の無い手（失敗したクリック）は、その人が直前に見ていた画面で補い、手の順で前後を採る", () => {
