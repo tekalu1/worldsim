@@ -90,7 +90,7 @@ const pct = (x) => (x === null ? "-" : `${Math.round(x * 100)}%`);
 const names = { sato: "佐藤", suzuki: "鈴木", tanaka: "田中" };
 // 操作の名前を画面の言葉にする（引数はそのまま後ろに付ける）
 const LABELS = { submit_expense: "経費を申請", list_claims: "申請の一覧を見る", approve: "承認", reject: "差し戻し", pay: "支払い", read_file: "ファイルを読む", inbox: "受信箱を見る", read_mail: "メールを読む", send_mail: "メールを送る", say: "話しかける", note: "メモする", wait: "待つ", finish: "仕事を終える" };
-const label = (action) => action.replace(/^[a-z_]+/, (name) => LABELS[name] ?? name);
+const actionText = (action) => action.replace(/^[a-z_]+/, (name) => LABELS[name] ?? name);
 const SIDES = [["current", "今の決まり"], ["proposed", "新しい決まり"]];
 let usesAi = false;
 let controller = null;
@@ -103,7 +103,7 @@ fetch("/api/info").then((r) => r.json()).then((info) => {
 });
 
 function progress(side, p) {
-  const line = p.type === "step" ? `${p.time} ${names[p.actor] ?? p.actor}: ${label(p.action)}${p.ok ? "" : "（うまくいかない）"}`
+  const line = p.type === "step" ? `${p.time} ${names[p.actor] ?? p.actor}: ${actionText(p.action)}${p.ok ? "" : "（うまくいかない）"}`
     : p.type === "goal_reached" ? `${p.time} 達成: ${p.goal}`
     : p.type === "judging" ? "評価役が課題を調べています…"
     : p.type === "trial_finished" ? "終わりました" : null;
@@ -129,7 +129,7 @@ function render(data) {
   const work = Object.keys(data.names).map((id) => [data.names[id], `${count(sides[0].r, id)} 手`, `${count(sides[1].r, id)} 手`]);
   box.append(el("section", {}, el("h2", { textContent: "それぞれの仕事の量（経費アプリを操作した回数）" }), table(["人", "今の決まり", "新しい決まり"], work)));
 
-  const refused = sides.flatMap(({ label, r }) => r.trials.flatMap((t) => t.timeline.filter((e) => !e.ok).map((e) => [label, e.time, data.names[e.actor] ?? e.actor, label(e.action), e.result])));
+  const refused = sides.flatMap(({ label, r }) => r.trials.flatMap((t) => t.timeline.filter((e) => !e.ok).map((e) => [label, e.time, data.names[e.actor] ?? e.actor, actionText(e.action), e.result])));
   box.append(el("section", {}, el("h2", { textContent: "うまくいかなかった操作" }),
     refused.length ? table(["決まり", "時刻", "人", "操作", "返ってきたこと"], refused) : el("p", { textContent: "ありません。" })));
 
@@ -153,7 +153,7 @@ function render(data) {
   const lines = el("section", {}, el("h2", { textContent: "1 日の流れ" }));
   for (const { label, r } of sides) {
     lines.append(el("details", {}, el("summary", { textContent: label }),
-      table(["時刻", "人", "操作", "考え"], r.trials.flatMap((t) => t.timeline.map((e) => [e.time, data.names[e.actor] ?? e.actor, label(e.action), e.thought])))));
+      table(["時刻", "人", "操作", "考え"], r.trials.flatMap((t) => t.timeline.map((e) => [e.time, data.names[e.actor] ?? e.actor, actionText(e.action), e.thought])))));
   }
   box.append(lines);
 
