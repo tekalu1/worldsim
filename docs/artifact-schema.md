@@ -1,8 +1,16 @@
 # WorldSim の成果物の形
 
 `worldsim run / analyze / compare` が `runs/` の下に書くファイルの形。数はすべて JSON の数（時間はミリ秒か、仮想の分）。
-記録に入る URL のトークン（`?token=`）と `Bearer` は、書くときに `***` に伏せる（`src/logs.ts` の `maskSecrets`）。
+記録に入る URL のトークン（`?token=`）と `Bearer` は、書くときに `***` に伏せる（`src/core/records.ts` の `maskSecrets`）。
 **例外: `checkpoints/`（§8）は世界の状態そのもの（Pleiad のトークン・メール本文を含む）で、伏せていない。共有・commit しない。**
+
+**記録の版 2**（`run_meta.json` の `record_version: 2`。版の無い・合わない記録は「古い形で読めない」の誤りになる。古い記録との互換は作らない）:
+
+- `run_meta.json`: `record_version`・`goals[]`（Scenario の目標の名前）を足した。`pleiad_commit` / `pleiad_image` は `app_commit` / `app_image` に変えた。
+- `metrics.json`: `goals[] {name, reached, at_min}` を足した。`simulation_artifact` は `actor_blocked` に変えた（事実の型も同じ）。
+- `facts.jsonl`: `goal_reached {goal}` を足した。`say` に `to`（話しかけた相手。World の人なら id、当てはまらなければ書かれたまま、全員に向けたものは null）を足した。
+- `judge.json` の `cause` を 4 分類（下の §4）にし、`work_process_kind` を足した。
+- `analysis.json` の `aggregate`: `goals[] {name, reached, n, rate}` を足した。`agent_blocked_rate` は `actor_blocked_rate` に変えた。
 
 ## 1. 並び
 
@@ -29,10 +37,10 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 |---|---|
 | `facts.jsonl` | 事実のログ（客観）。1 行 1 件。下の §2.1 |
 | `actors.jsonl` | 手のログ（主観を含む）。1 行 1 手。下の §2.2 |
-| `run_meta.json` | 試行の設定と終わり方: `run_id, trial, world, scenario, stop_reason, virtual_start_ms, virtual_end_ms, wall_start_iso, wall_ms, llm_provider, llm_calls, llm_wall_ms, cost_usd, limits, pleiad_commit, pleiad_image, ai_stand_in, infra`。Phase 2b: 分岐の Run には `branch`（§8.3）、Checkpoint を取った Run には `checkpoints[]`（§8.2 の要約）。`infra` に `desktop_workstation_build_ms` / `desktop_workstation_build_cached` |
+| `run_meta.json` | 試行の設定と終わり方: `run_id, trial, world, scenario, stop_reason, virtual_start_ms, virtual_end_ms, wall_start_iso, wall_ms, llm_provider, llm_calls, llm_wall_ms, cost_usd, limits, record_version, goals, app_commit, app_image, ai_stand_in, infra`。Phase 2b: 分岐の Run には `branch`（§8.3）、Checkpoint を取った Run には `checkpoints[]`（§8.2 の要約）。`infra` に `desktop_workstation_build_ms` / `desktop_workstation_build_cached` |
 | `checkpoints/<id>/` | この試行の中で取った Checkpoint（世界の状態そのもの）。**共有・commit しない**。§8 |
 | `restore_check.json` | 分岐の Run だけ。戻した世界が Checkpoint の時点と同じかの突き合わせ（§8.4） |
-| `metrics.json` | 規則で数えた指標（`analyze.ts`）: `outcome {completed, completion_min}`, `rates {app_errors, app_error_rate, outside_target_rate, retries}`, `memory {notes, rereads, reread_ratio /* 読み直し ÷ 全部の手 */, alternation_loops /* 交互ループの数 */, alternation_reads /* ループの中の読み直し */}`, `ai_stand_in {calls, cost_usd}`, `llm`, `steps`, `browser_ops`, `agent_blocked`, `app_signals`, `friction_signals`, `driver_signals`, `mails`, `files`, `infra` ほか |
+| `metrics.json` | 規則で数えた指標（`analyze.ts`）: `outcome {completed, completion_min}`（終わりまで進んだか）, `goals[] {name, reached, at_min}`（目的を果たしたか）, `rates {app_errors, app_error_rate, outside_target_rate, retries}`, `memory {notes, rereads, reread_ratio /* 読み直し ÷ 全部の手 */, alternation_loops /* 交互ループの数 */, alternation_reads /* ループの中の読み直し */}`, `ai_stand_in {calls, cost_usd}`, `llm`, `steps`, `browser_ops`, `actor_blocked`, `app_signals`, `friction_signals`, `driver_signals`, `mails`, `files`, `infra` ほか |
 | `digest.md` | 規則で拾った摩擦の候補（Judge の判定は Run の `digest.md`） |
 | `judge.json` | この試行の Judge の判定（§4 の `TrialJudgement`） |
 | `resolved_world.json` / `scenario.json` | 使った World（解決済みの commit・イメージ）と Scenario。spec の世界を同じ状態で作り直すのに使う |
@@ -62,10 +70,11 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | `screenshot` | 画面の写真を撮った |
 | `http_error` / `request_failed` / `nav_failed` / `js_console_error` / `js_page_error` / `js_dialog` | 対象のアプリの通信・JS のエラー（Workstation のブラウザーで拾う） |
 | `outside_target` | 対象外の URL へ移った |
-| `ai_request` / `ai_reply` | Pleiad の中の AI（代役）への依頼と返事 |
-| `agent_blocked` / `llm_retry` | 記録の仕組みの側の詰まり（返事の形・ref の誤りなど）/ LLM の呼び直し |
+| `ai_request` / `ai_reply` | 対象アプリの中の AI（代役）への依頼と返事 |
+| `actor_blocked` / `llm_retry` | 記録の仕組みの側の詰まり（返事の形・ref の誤りなど）/ LLM の呼び直し |
 | `repeated_action` / `no_visible_change` / `same_screen_dwell` / `screen_changed_while_waiting` | 同じ手の繰り返し・押しても画面が変わらない・同じ画面に居続けた・待つ間に画面が変わった |
-| `say` / `note_written` | 人どうしの発言 / 自分のメモ（作業の記憶） |
+| `say` / `note_written` | 人どうしの発言（`to` = 話しかけた相手、`heard_by` = 声が届いた人）/ 自分のメモ（作業の記憶） |
+| `goal_reached` | 目標（`goals`）に初めて達した |
 | `actor_woke` | `behavior: reactive` の Actor が、メール・声かけで起きた（`actor, unread, heard`）。起きていない間は手を打たない（LLM を呼ばない） |
 | `actor_gave_up` / `actor_finished` / `actor_step_cap` | Actor が諦めた・終えた・手数の上限 |
 | `limit_exceeded` | 試行の上限（LLM の回数・実時間・費用）に当たった |
@@ -80,7 +89,7 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 
 `run_id, world, scenario, runs, concurrency, concurrency_reason, wall_ms, serial_wall_ms_estimate`、
 `memory {host_total_mb, host_free_start_mb, host_free_min_mb, containers_peak_mb, samples}`、
-`trials[] {run_id, trial, stop_reason, out_dir, steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, agent_blocked_rate, status, completed, completion_min}`、
+`trials[] {run_id, trial, stop_reason, out_dir, steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min}`、
 `totals {llm_calls, cost_usd, ai_stand_in_cost_usd, ai_stand_in_calls, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens}`。
 
 ## 4. `judge.json`（Run）
@@ -95,7 +104,8 @@ TrialJudgement {
 }
 Finding {
   title, signature,                       // signature = 試行をまたいで見比べる短い名前
-  cause: "app_ux" | "system_error" | "agent_blocked",
+  cause: "app_ux" | "system_error" | "work_process" | "simulation_artifact",   // simulation_artifact は模擬の都合。課題の数に入れない
+  work_process_kind?: "miscommunication" | "waiting_for_confirmation" | "person_dependency" | "workaround" | "duplicate_or_rework",
   severity: "high" | "medium" | "low",    // Phase 2c: Judge は書かない。effect と、記録から数えた手数・時間で、こちらが決める
   effect?: "goal_not_reached" | "needed_help" | "detour" | "minor",   // Judge が選ぶ。摩擦が仕事に与えたこと（Phase 2c）
   actor, steps: number[],
@@ -113,12 +123,12 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 
 - 根拠の事実の id が記録に 1 つも無い判定は `rejected` に入れ、採らない（主観だけの判定を落とす）。
 - まとまりは LLM で作り、答えが壊れていれば `signature` の一致でまとめる。`k` は摩擦が出た試行の数（同じ試行の 2 件は 1 と数える）。
-- AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `agent_blocked` に分ける。
+- AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
 - **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・遠回りの時間が 10 分以上。`medium` = 遠回りの手数が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。
 - **cause の自己矛盾の検査**: 摩擦ごとの本文（title・observed・impact）だけを別の LLM 呼び出しで読ませ、本文に書かれた事実（原文のまま引用できる矛盾）と cause が食い違うときだけ直す。引用が本文に原文のまま無ければ直さない。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。
-- **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を Claude Code CLI の `--input-format stream-json` で画像として渡し、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `agent_blocked` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
+- **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を Claude Code CLI の `--input-format stream-json` で画像として渡し、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
 - **cause_key**: Compare のために、cause・画面/対象・要素・仕組みから作る鍵。オンボーディングのモーダル・送信ボタンの被り・ログイン方法・実在しないメール id・足りない世界の情報・AI の代役の文面などは規則で同じ鍵にし、当てはまらないものは signature/title を正規化した fallback にする。
-- **記録の渡し方（`input.mode`）**: `window`（既定）は、摩擦の候補の前後だけ全文で渡し、その外側は 1 行、さらに外は仕事の流れの目印の事実（届いた・送った・できた・終わり）と「省略 n 行」の印だけにする。候補 = 摩擦の事実（HTTP/JS エラー・対象外への移動・押しても変わらない・同じ手の繰り返し・`agent_blocked`・上限・諦め）・`blocked` の手・失敗した操作・考え（主観）に詰まりの言葉が出た手・同じメール/ファイルの 3 回目以降の読み・待ちや受信箱が 6 手以上続いたときの最初と最後。`full` は全部を渡す。環境変数 `WORLDSIM_JUDGE_MODE=full|window` で切り替える。
+- **記録の渡し方（`input.mode`）**: `window`（既定）は、摩擦の候補の前後だけ全文で渡し、その外側は 1 行、さらに外は仕事の流れの目印の事実（届いた・送った・できた・終わり）と「省略 n 行」の印だけにする。候補 = 摩擦の事実（HTTP/JS エラー・対象外への移動・押しても変わらない・同じ手の繰り返し・`simulation_artifact`・上限・諦め）・`blocked` の手・失敗した操作・考え（主観）に詰まりの言葉が出た手・同じメール/ファイルの 3 回目以降の読み・待ちや受信箱が 6 手以上続いたときの最初と最後。`full` は全部を渡す。環境変数 `WORLDSIM_JUDGE_MODE=full|window` で切り替える。
 - 既存の Run を、元の `judge.json` を触らずに別の場所へ判定し直すのは `scripts/rejudge.mjs`（`--out`）。
 
 ## 5. `analysis.json`（Run）
@@ -132,7 +142,8 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 | `app_error_rate` (`app_errors / browser_ops`) | HTTP/JS のエラー ÷ ブラウザーの手 |
 | `outside_target_rate` | 対象外の URL への移動 ÷ ブラウザーの手 |
 | `retries_total`, `retries_per_trial[]` | 同じ手を続けて繰り返した回数（wait を除く） |
-| `agent_blocked_rate` | 記録の仕組みの側の詰まり ÷ 全部の手 |
+| `actor_blocked_rate` | 記録の仕組みの側の詰まり ÷ 全部の手 |
+| `goals[] {name, reached, n, rate}` | 目標ごとの、達した試行の数と割合 |
 | `notes_total`, `reread_ratio` | 自分のメモの数・同じメール/ファイルの読み直し ÷ 読む手（`read_mail` + `read_file`）。Phase 1 の報告の「読み直し 10〜18%」は ÷ 全部の手（各試行の `metrics.json` の `memory.reread_ratio`）で、分母が違う |
 | `alternation_loops`, `alternation_reads` | 交互ループ（同じ Actor が 2 つの読み先を A,B,A,B… と往復して読み直した）の数・その中の読み直しの数（全試行の合計） |
 | `cost {actor_usd, ai_stand_in_usd, judge_usd, spec_usd, total_usd, per_trial_usd[]}` | 費用（USD、Claude CLI の報告値） |
@@ -148,7 +159,7 @@ SpecsReport { run_dir, image, model, min_k, convention, specs: SpecResult[], ski
 SpecResult { cluster, title, rate, k, n, file, attempts: {status, duration_ms, error?}[], status, reproduced, duration_ms, error? }
 ```
 
-- 選ぶまとまり: `agent_blocked` でない・`k ≥ min_k`（既定は N≥2 なら max(2, ⌈N/2⌉)）・多くて 3 件。Phase 3b から、`app_ux` はさらに `visual_check.result: "human_reproducible"` の試行があるものだけ。画面を見る人に起きると確かめられなかった app_ux は `skipped_clusters` に理由を残す。
+- 選ぶまとまり: `app_ux` か `system_error`・`k ≥ min_k`（既定は N≥2 なら max(2, ⌈N/2⌉)）・多くて 3 件。Phase 3b から、`app_ux` はさらに `visual_check.result: "human_reproducible"` の試行があるものだけ。画面を見る人に起きると確かめられなかった app_ux は `skipped_clusters` に理由を残す。
 - 実行: まとまりの最初の試行の `resolved_world.json`・`scenario.json` から**まっさらな世界**を立て、Scenario の事前設定（`pleiad_config`）だけを当てて、`worldsim/specrunner` のコンテナ（同じ内部ネットワーク）で `npx playwright test` を走らせる。
 - `status`: `passed` = 摩擦がまっさらな世界でも再現した / `failed` = 再現しなかった（か spec の誤り）/ `error` = 走らなかった。失敗したら、誤りを渡して 1 回だけ書き直させる（`attempts` に両方残す）。
 
@@ -300,7 +311,7 @@ Phase 3f から: メールの本文は、試行の `mails.json`（Run の終わ�
 
 メール本文の `{{service.<id>.url}}` は、Pleiad だけでなく web_app にも使える（`http://<service-id>:<port>/`）。Workstation の対象 host（`outside_target` の判定）には、Pleiad と web_app の両方が入る。Judge の「対象のソフト」にも web_app が入る。
 
-Phase 3c の時点でも、World には従来どおり `pleiad`・`mailpit`・`shared_folder` が要る（Actor が Pleiad を使わない対照の World でも、基盤の制約として置く）。
+コンテナの実行環境の World には `pleiad`・`mailpit`・`shared_folder` が要る（Actor が Pleiad を使わない対照の World でも、基盤の制約として置く）。
 
 ## 11. Scenario の条件の追加: `message_exists`（Phase 3f）
 
@@ -360,3 +371,17 @@ stop:
 | `trials[].satisfied` | この試行が条件を満たすか |
 | `trials[].witness[]` | 満たした伝達の連なり（`after` の古い順）。要素は `{fact, t, via, from, to, subject?, text}`（`fact` は facts の id、`text` は本文・言葉の先頭 400 字） |
 | `trials[].draft_files` | 共有フォルダーで新しく作られたファイルの名前 |
+
+## 12. 目標・話しかける相手・途中の変化
+
+- Scenario の `goals`: `[{name, when}]`。`when` は `stop.when` と同じ条件。名前は Scenario の中で重ならない。達したら `goal_reached` を 1 回だけ記録する。終わりの条件（`stop.when`）を満たしたかとは別の数字になる。
+- 人物の手 `say`: `{type: "say", to?, text}`。`to` は話しかける相手の名前（声は、届く範囲の全員に聞こえる。届く範囲は変わらない）。
+- 途中の変化の出来事（`events[].action.kind`）。形と World に照らした検査だけがあり、起こせる実行環境はまだ無い（コンテナの環境では、始める前に誤りになる）。
+
+| `kind` | 項目 |
+|---|---|
+| `app_version` | `service`, `ref`（アプリの版の入れ替え） |
+| `permission_change` | `actor`, `service?`, `grant[]`, `revoke[]`（どちらかは 1 つ以上） |
+| `absence` / `return` | `actor`（`absence` は `auto_reply?`） |
+| `request_burst` | `from`, `from_name?`, `to[]`, `requests[] {subject, body}` |
+| `rule_change` | `notice? {from, from_name?, to[], subject, body}`, `files[] {workstation, path, content}`（どちらかは要る） |

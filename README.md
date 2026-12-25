@@ -42,7 +42,7 @@
 
 ## しくみ
 
-「世界（World）」を立て、AI の人物（Actor）にシナリオどおり業務をさせて、起きたことを観測する。今の実行環境は Docker。
+「世界（World）」を立て、AI の人物（Actor）にシナリオどおり業務をさせて、起きたことを観測する。今の実行環境は Docker。中核（`src/core/`）は、特定のアプリ・実行環境・AI の提供元を知らない（[docs/architecture.md](docs/architecture.md) の「境目」）。
 
 - 仕様: World（Infrastructure / Actors / Topology）+ Scenario（Events / StopCondition）
 - 操作: Run(World, Scenario) × N / Analyze(Run) / Compare(Run A, Run B)

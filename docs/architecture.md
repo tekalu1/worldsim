@@ -8,43 +8,60 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 
 | 仕様の概念 | 置き場所 | 中身 |
 |---|---|---|
-| World | `worlds/*.yaml` → `src/schema.ts`（zod）/ `src/load.ts` | Infrastructure（Services・Workstations）+ Actors + Topology（Locations）。Docker Compose が状態の唯一の正 |
-| Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ StopCondition |
-| Run(World, Scenario) | `src/run.ts`（1 試行）/ `src/trials.ts`（×N） | インフラを上げる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
-| Analyze(Run) | `src/analyze.ts`（試行の規則）/ `src/judge.ts`（Judge・まとまり）/ `src/specs.ts`（spec）/ `src/run-analysis.ts`（Run の集計） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦の Playwright spec を作り、まっさらな世界で走らせる → `analysis.json`・`digest.md` |
-| Compare(RunA, RunB) | `src/compare.ts` | 完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続（再現率の変化）。同じ Run の中では比べない |
+| World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） |
+| Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ 目標（`goals`。名前つきの条件）+ StopCondition + `limits` |
+| Run(World, Scenario) | `src/core/run.ts`（1 試行の繰り返し）/ `src/run.ts`（コンテナとディスクの組み立て）/ `src/trials.ts`（×N） | 実行環境を立てる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
+| Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（spec） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦の Playwright spec を作り、まっさらな世界で走らせる → `analysis.json`・`digest.md` |
+| Compare(RunA, RunB) | `src/core/compare.ts` | 完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、摩擦の解消・新規・継続（再現率の変化）。同じ Run の中では比べない |
 | AI の代役 | `src/standin.ts` | World の `ai_stand_in` で宣言。`.cache/` の Pleiad の写しの fake バックエンドに、名前の表示と返事の出どころだけを当てる（元のリポジトリは触らない）。返事は中継（下の §2.1）で LLM が作る |
 | MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `compare` / `list` |
-| Actor | `src/actor.ts` / `src/prompt.ts` / `src/actions.ts` | 観察 → LLM が JSON で 1 手選ぶ → Driver が実行 → 記録 → 時計を進める |
-| Driver | `workstation/agent.mjs`（Workstation の中）/ `src/infra/rpc.ts`（ホスト側） | Browser（Playwright）・File・Mail。`say`（発話）はホスト側で同室の Actor に届ける |
-| LLM | `src/llm/*` | 差し替え可能な口（`LlmProvider`）。`claude`（Claude Code CLI の headless）と `scripted` |
+| Actor | `src/core/actor.ts` / `prompt.ts` / `actions.ts` | 観察 → LLM が JSON で 1 手選ぶ → 実行環境の端末の口が実行 → 記録 → 時計を進める |
+| Driver | `workstation/agent.mjs`（Workstation の中）/ `src/infra/rpc.ts`（ホスト側） | Browser（Playwright）・File・Mail。`say`（発話）は中核が同室の Actor に届け、話しかけた相手（`to`）を記録する |
+| LLM | `src/core/llm.ts`（口）/ `src/llm/`（実装。選ぶのは `createProvider`） | `claude`（Claude Code CLI の headless）と `scripted` |
 
 仕様どおり **Rules 層・Preconditions 層は作っていない**。硬い制約は Docker / OS / アプリの現実に、業務上の決まりは世界の中の情報（メール・共有フォルダーの手順書）に置く。
 Actor の prompt・World の YAML・手順書には、起きてほしい摩擦や逃げ道を書かない。「テストだ」「シミュレーションだ」とも伝えない（`test/load.test.ts` が答え合わせの摩擦の語を禁じている）。
+
+## 境目（中核と周り）
+
+WorldSim は、ほかのアプリの中の機能としても組み込めるように、`src/core/`（中核）と周りを分けている。中核は、特定のアプリ・実行環境・AI の提供元を知らず、ファイルも読み書きしない。周りは口の実装で、CLI・Studio・MCP はその上に載る。
+
+| 口 | 定義 | 周りの実装 |
+|---|---|---|
+| 実行環境（立てる・人の操作を実行して起きた事実を返す・出来事を起こす・条件の判定に要る中身を答える・控えを取る・片付ける） | `core/environment.ts` の `Environment`・`WorkstationPort` | `src/infra/docker-env.ts`（コンテナ）/ `core/memory-env.ts`（メモリの上。試験と組み込みの土台） |
+| AI | `core/llm.ts` の `LlmProvider` | `src/llm/`（提供元を選ぶのは `src/llm/index.ts` の `createProvider` だけ） |
+| 記録の置き場（書く・読む。同期） | `core/store.ts` の `RecordStore` | `src/store-fs.ts`（ディスク）/ `core/store.ts` の `MemoryStore` |
+| 世界の部品（サービスの種類・イベントの種類） | `core/parts.ts` の `WorldParts` | `src/parts/`（`pleiad`・`mailpit`・`web_app`・`shared_folder`・`pleiad_config`。足すときは `parts/index.ts` に 1 行） |
+
+- 中核の schema は、サービスとイベントの `kind` だけを持ち、中身の検証は登録された定義に渡す。対象アプリの説明（評価役に渡す文）と、摩擦の原因の鍵の規則も、その定義が持つ。
+- 中核が持つイベントは、`mail`・`file` と、途中の変化（`core/changes.ts`: `app_version`・`permission_change`・`absence`・`return`・`request_burst`・`rule_change`）の形だけ。起こすのは実行環境で、`eventKinds` に無い種類を使う Scenario は、始める前に誤りになる。コンテナの環境が起こせるのは、今は `pleiad_config` だけ。
+- `test/boundary.test.ts` が、中核が外側を読み込むことと、中核に製品の名前（Docker・Claude・Pleiad・Mailpit・Playwright）が入ることを落とす。
+- 記録には形の版（`run_meta.record_version`）がある。版の合わない古い記録は、読めないと分かる誤りになる。
 
 ## 2. 実行の流れ
 
 ```
 cli.ts  worldsim run --world W --scenario S --out runs/<id>
-  └ run.ts
-      1. load.ts        YAML を読み zod で検証。resolveWorld が Pleiad の ref を commit に固定 → resolved_world.json
-      2. infra.ts       prepareImages  Pleiad: git archive → .cache/ → docker/pleiad.Dockerfile
-                                       Workstation: workstation/ の内容ハッシュのタグ（変わった時だけ build）
-                        writeCompose   compose.ts が docker-compose.yaml を生成
-                        up             docker compose up -d --wait（project = worldsim-<run_id>）
-      3. engine.ts      離散イベントループ（1 本の優先度つきキュー）
-      4. actor.ts       Actor の 1 手 = observe → LLM → execute → facts/actors を書く → 仮想時間を進める
-      5. collectEvidence  共有フォルダーの新ファイル・全メールの控えを runs/<id>/ に写す
-      6. down -v        名前付きボリュームごと消す（= 次の Run は必ず初期状態）
-      7. analyze.ts     metrics.json / digest.md
+  └ run.ts            load.ts で YAML を検証し、resolveWorld で対象アプリの ref を commit に固定。
+                      実行環境（DockerEnvironment）・記録の置き場・AI を組み立てて core/run.ts に渡す
+      └ core/run.ts
+          1. env.start      コンテナの環境: infra.ts がイメージを用意（git archive → .cache/ → docker/pleiad.Dockerfile、
+                            Workstation は内容ハッシュのタグ）→ compose.ts が docker-compose.yaml を生成 → docker compose up -d --wait
+          2. engine.ts      離散イベントループ（1 本の優先度つきキュー）
+          3. actor.ts       Actor の 1 手 = observe → LLM → execute → facts/actors を書く → 仮想時間を進める
+                            出来事の後は、目標（goals）と終わりの条件を判定する
+          4. env.collect    共有フォルダーの新ファイル・全メールの控えを runs/<id>/ に写す
+          5. env.stop       down -v（名前付きボリュームごと消す = 次の Run は必ず初期状態）
+          6. analyze.ts     metrics.json / digest.md
 
 cli.ts  worldsim run ... --runs N [--concurrency K]
   └ trials.ts   イメージを 1 回だけ用意 → 空きメモリから並列の数を決める（1 試行 1500 MB 見当、上限 6）
                 → 試行ごとに run.ts（project worldsim-<run_id>-tNN、出力 trial-NN/）→ summary.json
 
 cli.ts  worldsim analyze runs/<id>
-  └ run-analysis.ts  試行ごとに analyze.ts → judge.ts（Judge・まとまり・k/N。judge.json があれば再利用、--rejudge で作り直す）
-                     → specs.ts（k/N の高い app_ux / system_error の摩擦を spec に → まっさらな世界で実行）→ analysis.json / digest.md
+  └ run-analysis.ts → core/run-analysis.ts
+       試行ごとに analyze → judge（Judge・まとまり・k/N。judge.json があれば再利用、--rejudge で作り直す）
+       → specs.ts（k/N の高い app_ux / system_error の摩擦を spec に → まっさらな世界で実行）→ analysis.json / digest.md
 ```
 
 ### 2.1 AI の代役と中継
@@ -111,7 +128,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 - 押す・入れる前に確かめる（`preflight`）: 後ろの画面や `inert` の部分 → `INERT`、使えない部品 → `DISABLED`、読み取り専用の欄 → `READONLY`、中心に別の部品が重なっていて、`click({trial:true})` でも押せない → `CLICK_INTERCEPTED`（重なっている部品の名前を言う）。
 - 入れた後に確かめる（`verifyFill`）: 欄が空のまま・前のままなら `VALUE_NOT_SET`。違う中身になったときと、入れた直後に消えたときは、成功のまま、その事実を書き添える。行頭の `- `・`1. `・`# `・`> `、`**`・`` ` `` などの記号と空白だけの違い（Markdown のエディターが箇条書き・見出しに描き直す）は、人の目には同じ中身なので「違う」と言わない。
 - 成功のときは `action_note`（「「送信」を押しました。」「「メッセージ」の欄に入れました。」「「メッセージ」の欄で Enter を押しました。」）。デスクトップは押した所・キーが届いた窓の題を書く。
-- これらのコードはアプリの現実なので、`agent_blocked` には数えない。
+- これらのコードはアプリの現実なので、`actor_blocked` には数えない。
 
 デスクトップ（`atspi_dump.py`）も同じ考え方にする。`STATE_MODAL` の窓があれば先頭に `［「題」の窓が手前に開いています。同じアプリの後ろの窓は、押したり入力したりできません］` と書き、手前の窓 → ほかのアプリの窓 → `［ここから後ろの窓…］` の順に出す。後ろの窓の部品には番号を付けない（押せないので）。値の無い、入力できる欄（`text`・`entry`・`password text` で `STATE_EDITABLE`）には、ブラウザーと同じ言葉で ` （空）` / ` （空。薄い字で「…」と表示）` を付ける（薄い字は GTK の属性 `placeholder-text`。出さないツールキットでは「（空）」だけ）。パスワードの欄は、中身を名前の代わりに出さない。
 
@@ -121,7 +138,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 - 履歴: 直近 12 手の `手 → 結果（考え 80 字）`。
 - 選べる手（`actions.ts`）: `goto click fill press look ls read_file write_file copy_file move_file inbox read_mail send_mail say note wait finish`。
 - ブラウザーの手の後の snapshot は `snapshots/NNN-<actor>.txt` に残す（spec を書くときの画面の手がかり）。
-- `agent_blocked`（Driver / LLM 側の詰まり。アプリの摩擦ではない）: `llm_error` / `llm_parse` / `invalid_action` / `bad_ref` / `driver_error`（RPC_TIMEOUT / RPC_CLOSED）。6 手続けて詰まったら、その Actor は止める。
+- `actor_blocked`（Driver / LLM 側の詰まり。アプリの摩擦ではない）: `llm_error` / `llm_parse` / `invalid_action` / `bad_ref` / `driver_error`（RPC_TIMEOUT / RPC_CLOSED）。6 手続けて詰まったら、その Actor は止める。
 - 摩擦の事実（規則）: `no_visible_change`、`same_screen_dwell`（5/8/12 手）、`repeated_action`（3/5/8 回）、`screenshot`（手ごと）など。
 
 ### LLM（`src/llm/`）
@@ -146,7 +163,18 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 ### 指標（`metrics.json`）
 
-`wall`（実時間と LLM 待ちの割合）、`llm`（呼び出し数・トークン・コスト）、`browser_ops`（成功率・失敗コード別・平均 rtt）、`agent_blocked`（件数・率・理由別）、`app_signals`、`friction_signals`、`driver_signals`（`ref_recovered` / `ref_gone`）、`mails`、`files`、`infra`（`up_to_ready_ms`・`teardown_ms` など）。
+`wall`（実時間と LLM 待ちの割合）、`llm`（呼び出し数・トークン・コスト）、`goals`（目標ごとに達したか。終わりまで進んだかの `outcome.completed` とは別）、`browser_ops`（成功率・失敗コード別・平均 rtt）、`actor_blocked`（件数・率・理由別）、`app_signals`、`friction_signals`、`driver_signals`（`ref_recovered` / `ref_gone`）、`mails`、`files`、`infra`（`up_to_ready_ms`・`teardown_ms` など）。
+
+### 課題の分類（Judge の `cause`）
+
+| 分類 | 意味 |
+|---|---|
+| `app_ux` | アプリの使いにくさ |
+| `system_error` | アプリやシステムの不具合 |
+| `work_process` | 人と仕事の流れの課題。`work_process_kind` = 行き違い・確認待ち・属人化・決まりを避けた自己流・二重作業とやり直し |
+| `simulation_artifact` | 模擬の都合で起きたもの。課題の数には入れない |
+
+境目: 同じ情報と画面を渡された人にも起こりうるなら課題、AI の見え方・覚え方・道具の都合でだけ起きるなら `simulation_artifact`。
 
 ## 4. 使い方
 
@@ -245,8 +273,8 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 ## 5. 新しい World を足すとき
 
 1. `worlds/<name>.yaml` に Services / Workstations / Actors / Topology を書く。Actor の `role` `goal` `constraints` `initial_knowledge` は、その人が普通に知っていること・守ることだけにする。**起きてほしい摩擦・逃げ道は書かない**。
-2. 小さな対象アプリは `kind: web_app` で足せる（`path` に `server.js` のあるフォルダー、`port`。workstation イメージの node で動かし、アプリの置き場は読み取り専用で mount する）。大きい対象は `kind: pleiad`。Phase 0 から要るのは Pleiad・Mailpit・共有フォルダー（`schema.ts` が欠けたら落とす）。
-3. `scenarios/<name>.yaml` に Events と StopCondition と `limits` を書く。時刻 `at` か条件 `when`（`message_exists` / `mail_exists` / `new_files`、`all` / `any`。人どうしの確認・報告は、手段を問わない `message_exists` で書く）。メール本文では `{{service.<id>.url}}` で Pleiad / web_app の URL を渡せる。
+2. 小さな対象アプリは `kind: web_app` で足せる（`path` に `server.js` のあるフォルダー、`port`。workstation イメージの node で動かし、アプリの置き場は読み取り専用で mount する）。大きい対象は `kind: pleiad`。コンテナの環境で要るのは Pleiad・Mailpit・共有フォルダー（`load.ts` が欠けたら落とす）。新しい種類のアプリは `src/parts/` に定義を足し、立て方は `src/infra/` に書く。
+3. `scenarios/<name>.yaml` に Events・`goals`（目的を果たしたかを見る名前つきの条件）・StopCondition・`limits` を書く。時刻 `at` か条件 `when`（`message_exists` / `mail_exists` / `new_files`、`all` / `any`。人どうしの確認・報告は、手段を問わない `message_exists` で書く）。メール本文では `{{service.<id>.url}}` で Pleiad / web_app の URL を渡せる。
 4. `worldsim validate` で検証（宛先が World の誰のアドレスでもなければ落ちる）。
 
 ## 6. Phase 2b: Checkpoint と分岐、デスクトップの GUI
