@@ -600,14 +600,14 @@ function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult[
     check: appeared.length ? "入れ替える前に、新しく起きた課題を確かめてください。" : gone.length ? "入れ替える前に、仕事の進み具合を確かめてください。" : !checked ? "まだ決められません。課題の見直しが完了していません。" : good.length ? "入れ替える前に確かめてください。良くなった所はありますが、悪くなったかもしれない所があります。" : "まだ決められません。悪くなったかもしれない所があります。",
     yes: "入れ替えてよいです。良くなった所があり、悪くなったと言える所はありません。",
     unknown: "差があるとは言えません。良くなったとも悪くなったとも言えません。",
-  }[result] + (appeared[0]?.scene_new?.note ?? "");
+  }[result] + (result === "check" ? appeared[0]?.scene_new?.note ?? "" : "");
   const bad = [...badMain, ...appeared.map(f => `${STATUS_LABEL.scene_new}: ${issue(f)}`), ...badNumbers];
   return {
     result,
     lines: [
       `${selected ? `指定課題${issue(selected)}は「${STATUS_LABEL[selected.status]}」。${moreText(selected.more_runs) ? moreText(selected.more_runs) + "。" : ""}` : ""}判定（A ${trials.a} 回・B ${trials.b} 回）: ${head}${gone.length ? STATUS_LABEL.scene_gone + " " + list(gone.map(titleOf)) + "。" + gone[0].scene_gone!.note : ""}`,
       `良くなったと言える所: ${good.length ? list(good) : "なし"}`,
-      `悪くなったと言える所: ${bad.length ? (appeared.length ? bad.join("、") : list(bad)) : "なし"}${suspects.length ? `。言い切れないが確かめたい所: ${suspects.join("、")}` : ""}`,
+      `悪くなったと言える所: ${bad.length ? list(bad) : "なし"}${suspects.length ? `。言い切れないが確かめたい所: ${list(suspects)}` : ""}`,
     ],
   };
 }

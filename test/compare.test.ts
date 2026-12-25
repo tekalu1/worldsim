@@ -280,14 +280,30 @@ test("前は未到達 4 回で、今は 5 回とも発生したら、逆向き�
   assert.equal(reverse.scene_gone?.p, row.scene_new?.p);
 });
 
-test("未到達 1 回から 5 回中 1 回でも確認候補に残し、発生割合の差が大きい順に全件出す", async () => {
+test("未到達 1 回から 5 回中 1 回でも確認候補に残し、冒頭は差が大きい順に 3 件、表は全件出す", async () => {
   const names = ["一", "二", "三", "四"];
   const before = run("a", [{ unreached: names }], []);
   const after = run("b", times(5, i => ({ occurred: names.slice(i) })), names);
-  const { res } = await compare(before, after);
+  const { res, out } = await compare(before, after);
   assert.equal(rowOf(res, "一").status, "unclear");
   assert.equal(res.decision.result, "check");
-  assert.match(res.decision.lines[2], /言い切れないが確かめたい所.*課題 四.*課題 三.*課題 二.*課題 一.*5 回中 1 回/);
+  assert.match(res.decision.lines[2], /言い切れないが確かめたい所.*課題 四.*課題 三.*課題 二.*ほか 1 件$/);
+  assert.doesNotMatch(res.decision.lines[2], /課題 一/);
+  const table = out.readText("compare.md")!.split("## 課題")[1].split("## 目標")[0];
+  for (const name of names) assert.ok(table.includes(`| 課題 ${name} |`));
+});
+
+test("新規の悪化と前は未到達だった課題が混在するときは、新規を先に示し、見出しに注意文を付けない", async () => {
+  const scenes = ["甲", "乙", "丙"];
+  const names = [...scenes, "新規"];
+  const before = run("a", times(5, () => ({ unreached: scenes })), []);
+  const after = run("b", times(5, () => ({ occurred: names })), names);
+  const { res } = await compare(before, after);
+  assert.equal(rowOf(res, "新規").status, "new");
+  for (const name of scenes) assert.equal(rowOf(res, name).status, "scene_new");
+  assert.equal(res.decision.result, "no");
+  assert.doesNotMatch(res.decision.lines[0], /以前から/);
+  assert.match(res.decision.lines[2], /課題 新規.*前は場面に来ていない.*ほか 1 件$/);
 });
 
 // ---- 合格の線 ----
