@@ -174,7 +174,7 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
   }
   await analyzeRun(newRun, { specs: "none", log: say });
   const cmp = await compareRuns(runDir, newRun);
-  result.cost_usd += (readJson<RunJudgement>(path.join(newRun, "judge.json")).llm.cost_usd ?? 0);
+  result.cost_usd += readJson<RunJudgement>(path.join(newRun, "judge.json")).llm.cost_usd + cmp.match.cost_usd;
   const d = cmp.frictions.find((f) => f.a && (f.a.id === cid || f.a_members?.includes(cid))) ?? null;
   result.rerun = { run: toSlash(newRun), compare: toSlash(cmp.out_dir), before: { k: cluster.k, n: cluster.n }, after: d?.b ? { k: d.b.k, n: d.b.n } : d ? { k: 0, n: summary.trials.length } : null, status: d?.status ?? "not_found" };
   result.new_frictions = cmp.frictions.filter((f) => f.status === "new" && f.b).map((f) => `${f.b!.title}（${f.b!.n} 回中 ${f.b!.k} 回）`);
