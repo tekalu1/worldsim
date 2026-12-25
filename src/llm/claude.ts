@@ -31,8 +31,8 @@ export const defaultClaudeOptions = (): ClaudeOptions => ({
   timeoutMs: 120_000,
 });
 
-/** 親（Pleiad や Claude Code）の環境変数が子に漏れて、子が親のセッションとして振る舞わないように落とす。 */
-export const SCRUB_ENV = /^(CLAUDECODE|CLAUDE_AGENT_SDK|CLAUDE_CODE_|AGENT_HOST_|PLEIAD_|AGENT_BROWSER_)/;
+/** 親（Pleiad や Claude Code）の環境変数が子に漏れて、子が親のセッションとして振る舞わないように落とす。WorldSim 用の API の鍵も渡さない。 */
+export const SCRUB_ENV = /^(CLAUDECODE|CLAUDE_AGENT_SDK|CLAUDE_CODE_|AGENT_HOST_|PLEIAD_|AGENT_BROWSER_|WORLDSIM_ANTHROPIC_)/;
 
 export function scrubbedEnv(src: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};

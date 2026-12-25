@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readRunMeta } from "../src/core/analyze.ts";
+import { CostBudget, withBudget } from "../src/core/budget.ts";
+import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
 import { createParts } from "../src/core/parts.ts";
 import { runWorld, unsupportedEvents } from "../src/core/run.ts";
@@ -129,4 +131,15 @@ test("古い形の記録は、読めないと分かる誤りになる", () => {
   const store = new MemoryStore("old-run");
   store.write("run_meta.json", JSON.stringify({ run_id: "old" }));
   assert.throws(() => readRunMeta(store), /古い形/);
+});
+
+test("まとまりの費用の上限に達すると止まり、呼んだ口の名前が記録に残る", async () => {
+  const w = world();
+  const scenario = parseScenario(rawScenario(), w, parts);
+  const paid: LlmProvider = { name: "paid", complete: async () => ({ text: '{"thought":"","action":{"type":"wait","minutes":1}}', usage: zeroUsage(), costUsd: 0.6, wallMs: 0 }) };
+  const budget = new CostBudget(1);
+  const r = await runWorld({ world: w, scenario, env: new MemoryEnvironment(w), store: new MemoryStore(), llm: withBudget(paid, budget), runId: "t4", budget });
+  assert.equal(r.stop_reason, "limit:max_run_cost_usd");
+  assert.equal(r.meta.llm_provider, "paid");
+  assert.equal(budget.spentUsd, 1.2);
 });

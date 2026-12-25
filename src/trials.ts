@@ -29,6 +29,8 @@ export interface RunsSummary {
   wall_ms: number;
   /** 並べずに 1 本ずつ走らせたときの見込み（各試行の実時間の和）。 */
   serial_wall_ms_estimate: number;
+  /** まとまりの費用の上限（指定したとき）。analyze はこの続きから評価役の分を数える。 */
+  budget?: { limit_usd: number; spent_usd: number };
   memory: { host_total_mb: number; host_free_min_mb: number; host_free_start_mb: number; containers_peak_mb: number | null; samples: number };
   trials: (TrialSummary & { status: "ok" | "error"; error?: string; completed: boolean; completion_min: number | null })[];
   totals: { llm_calls: number; cost_usd: number; ai_stand_in_cost_usd: number; ai_stand_in_calls: number; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number };
@@ -100,6 +102,11 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
       const name = `trial-${String(k).padStart(2, "0")}`;
       const tdir = path.join(outDir, name);
       const runId = `${id}-t${String(k).padStart(2, "0")}`;
+      if (o.budget?.exceeded) {
+        say(`[runs ${id}] ${name} は始めない: ${o.budget.message}`);
+        results.push({ run_id: runId, trial: k, stop_reason: "limit:max_run_cost_usd", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, status: "error", error: `${o.budget.message}ので始めなかった`, completed: false, completion_min: null });
+        continue;
+      }
       say(`[runs ${id}] ${name} 開始`);
       try {
         const s = await runSimulation({ ...o, outDir: tdir, runId, trial: k, imagesReady: true, log: (m) => say(`[${name}] ${m}`) });
@@ -152,6 +159,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
     concurrency_reason: conc.reason,
     wall_ms: Date.now() - t0,
     serial_wall_ms_estimate: results.reduce((x, t) => x + t.wall_ms, 0),
+    ...(o.budget ? { budget: { limit_usd: o.budget.limitUsd, spent_usd: Math.round(o.budget.spentUsd * 1e5) / 1e5 } } : {}),
     memory: { host_total_mb: Math.round(os.totalmem() / 2 ** 20), host_free_start_mb: Math.round(freeStart), host_free_min_mb: Math.round(mem.min), containers_peak_mb: mem.peak === null ? null : Math.round(mem.peak), samples: mem.samples },
     trials: results,
     totals,

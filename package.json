@@ -21,6 +21,7 @@
     "worldsim": "node dist/src/cli.js",
     "studio": "node dist/src/cli.js studio",
     "check:css": "node scripts/check-studio-css.mjs",
+    "llm:compare": "npm run build && node scripts/llm-compare.mjs",
     "ui:smoke": "npm run build && node scripts/ui-smoke.mjs"
   },
   "dependencies": {

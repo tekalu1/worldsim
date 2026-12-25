@@ -1,4 +1,4 @@
-// ディスクの 2 つの Run を比べる（中身は core/compare.ts）。突き合わせの AI は Claude の CLI。
+// ディスクの 2 つの Run を比べる（中身は core/compare.ts）。突き合わせの AI は llm/index.ts が選ぶ。
 import path from "node:path";
 import { compareStores, type CompareResult } from "./core/compare.ts";
 import type { LlmProvider } from "./core/llm.ts";

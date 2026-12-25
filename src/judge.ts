@@ -1,4 +1,4 @@
-// ディスクの Run のフォルダーを評価役にかける（中身は core/judge.ts）。評価役の AI は Claude の CLI。
+// ディスクの Run のフォルダーを評価役にかける（中身は core/judge.ts）。評価役の AI は llm/index.ts が選ぶ。
 import {
   judgeRun as judgeStores,
   judgeTrial as judgeStore,

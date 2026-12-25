@@ -49,7 +49,9 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 | `snapshots/NNN-<actor>.txt` | ブラウザーの手の後のアクセシビリティのスナップショット（題・URL・ツリー）。spec を書くときに使う |
 | `pleiad.log` | Pleiad のコンテナのログ |
 
-`stop_reason`: `stop_condition`（Scenario の終わりの条件を満たした）/ `stop_time`（仮想の終わりの時刻）/ `quiescent`（誰も動かず、起きる Event も無い）/ `limit:<上限の名前>` / `aborted`。
+`stop_reason`: `stop_condition`（Scenario の終わりの条件を満たした）/ `stop_time`（仮想の終わりの時刻）/ `quiescent`（誰も動かず、起きる Event も無い）/ `limit:<上限の名前>`（`limit:max_run_cost_usd` はまとまりの費用の上限）/ `aborted`。
+
+呼んだ AI の口は `llm_provider`（`claude-api:<モデル>` / `claude-cli:<モデル>:<プロファイル>` / `scripted`）。AI の代役の口は `ai_stand_in.provider`、評価役の口は `judge.json`・`specs/results.json` の `provider`、Compare の突き合わせは `match.provider`。
 
 ### 2.1 `facts.jsonl`（事実）
 
@@ -88,14 +90,14 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 ## 3. `summary.json`（Run）
 
 `run_id, world, scenario, runs, concurrency, concurrency_reason, wall_ms, serial_wall_ms_estimate`、
-`memory {host_total_mb, host_free_start_mb, host_free_min_mb, containers_peak_mb, samples}`、
+`memory {host_total_mb, host_free_start_mb, host_free_min_mb, containers_peak_mb, samples}`、`budget? {limit_usd, spent_usd}`（`--max-run-cost-usd` を付けたとき。上限に達して始めなかった試行は `stop_reason: limit:max_run_cost_usd`）、
 `trials[] {run_id, trial, stop_reason, out_dir, steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min}`、
 `totals {llm_calls, cost_usd, ai_stand_in_cost_usd, ai_stand_in_calls, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens}`。
 
 ## 4. `judge.json`（Run）
 
 ```ts
-RunJudgement { run_dir, model, n, trials: TrialJudgement[], clusters: Cluster[], llm {calls, cost_usd, wall_ms} }
+RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[], llm {calls, cost_usd, wall_ms} }
 TrialJudgement {
   trial, dir, model, findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
   input?  { mode: "full" | "window", radius?, rows_total, rows_shown, candidates?, windows?, chars },   // Judge に渡した記録の大きさ（Phase 2c）
@@ -126,7 +128,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
 - **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・遠回りの時間が 10 分以上。`medium` = 遠回りの手数が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。
 - **cause の自己矛盾の検査**: 摩擦ごとの本文（title・observed・impact）だけを別の LLM 呼び出しで読ませ、本文に書かれた事実（原文のまま引用できる矛盾）と cause が食い違うときだけ直す。引用が本文に原文のまま無ければ直さない。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。
-- **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を Claude Code CLI の `--input-format stream-json` で画像として渡し、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
+- **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を画像として渡し（CLI は `--input-format stream-json`、API は base64 の image）、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
 - **cause_key**: Compare のために、cause・画面/対象・要素・仕組みから作る鍵。オンボーディングのモーダル・送信ボタンの被り・ログイン方法・実在しないメール id・足りない世界の情報・AI の代役の文面などは規則で同じ鍵にし、当てはまらないものは signature/title を正規化した fallback にする。
 - **記録の渡し方（`input.mode`）**: `window`（既定）は、摩擦の候補の前後だけ全文で渡し、その外側は 1 行、さらに外は仕事の流れの目印の事実（届いた・送った・できた・終わり）と「省略 n 行」の印だけにする。候補 = 摩擦の事実（HTTP/JS エラー・対象外への移動・押しても変わらない・同じ手の繰り返し・`simulation_artifact`・上限・諦め）・`blocked` の手・失敗した操作・考え（主観）に詰まりの言葉が出た手・同じメール/ファイルの 3 回目以降の読み・待ちや受信箱が 6 手以上続いたときの最初と最後。`full` は全部を渡す。環境変数 `WORLDSIM_JUDGE_MODE=full|window` で切り替える。
 - 既存の Run を、元の `judge.json` を触らずに別の場所へ判定し直すのは `scripts/rejudge.mjs`（`--out`）。
@@ -146,7 +148,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 | `goals[] {name, reached, n, rate}` | 目標ごとの、達した試行の数と割合 |
 | `notes_total`, `reread_ratio` | 自分のメモの数・同じメール/ファイルの読み直し ÷ 読む手（`read_mail` + `read_file`）。Phase 1 の報告の「読み直し 10〜18%」は ÷ 全部の手（各試行の `metrics.json` の `memory.reread_ratio`）で、分母が違う |
 | `alternation_loops`, `alternation_reads` | 交互ループ（同じ Actor が 2 つの読み先を A,B,A,B… と往復して読み直した）の数・その中の読み直しの数（全試行の合計） |
-| `cost {actor_usd, ai_stand_in_usd, judge_usd, spec_usd, total_usd, per_trial_usd[]}` | 費用（USD、Claude CLI の報告値） |
+| `cost {actor_usd, ai_stand_in_usd, judge_usd, spec_usd, total_usd, per_trial_usd[]}` | 費用（USD。`cli` は claude が返す換算額、`api` は単価の表からの計算） |
 | `tokens {actor_input, actor_output, actor_cache_creation, actor_cache_read}` | Actor のトークン |
 | `llm_calls {actor, ai_stand_in, judge, spec}` | 呼んだ回数 |
 
@@ -155,7 +157,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 ## 6. `specs/results.json`
 
 ```ts
-SpecsReport { run_dir, image, model, min_k, convention, specs: SpecResult[], skipped_clusters: {cluster, title, reason}[], llm {...} }
+SpecsReport { run_dir, image, model, provider?, min_k, convention, specs: SpecResult[], skipped_clusters: {cluster, title, reason}[], llm {...} }
 SpecResult { cluster, title, rate, k, n, file, attempts: {status, duration_ms, error?}[], status, reproduced, duration_ms, error? }
 ```
 
@@ -170,7 +172,7 @@ CompareResult {
   a, b,                                   // run_id
   metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, note}[],
   frictions: { status: "resolved"|"new"|"continuing", a?, b?, rate_change /* b.rate − a.rate */, match? {by: "rule"|"llm"|"title", key?, reason}, cause_key?, a_members?: string[], b_members?: string[] }[],
-  match { method: "cause"|"cause+llm"|"title"|"llm" /* llm は Phase 3a まで */, model?, cost_usd, decisions?: {a,b,by,key?,reason}[], groups?: { a: {[代表 id]: id[]}, b: {…} } }
+  match { method: "cause"|"cause+llm"|"title"|"llm" /* llm は Phase 3a まで */, model?, provider?, cost_usd, decisions?: {a,b,by,key?,reason}[], groups?: { a: {[代表 id]: id[]}, b: {…} } }
 }
 ```
 

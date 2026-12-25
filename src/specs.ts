@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { withBudget, type CostBudget } from "./core/budget.ts";
 import type { ActorStepRecord, FactBase } from "./core/records.ts";
 import { maskSecrets } from "./core/records.ts";
 import type { Cluster, Finding, RunJudgement, TrialJudgement } from "./core/judge.ts";
@@ -36,6 +37,7 @@ export interface SpecsReport {
   run_dir: string;
   image: string;
   model: string;
+  provider?: string;
   min_k: number;
   convention: string;
   specs: SpecResult[];
@@ -242,11 +244,11 @@ export function parsePwJson(file: string, fallback = ""): PwResult {
 export async function generateAndRunSpecs(
   runDir: string,
   j: RunJudgement,
-  opts: { llm?: LlmProvider; model?: string; minK?: number; max?: number; repair?: number; run?: boolean; log?: (m: string) => void } = {},
+  opts: { llm?: LlmProvider; model?: string; minK?: number; max?: number; repair?: number; run?: boolean; budget?: CostBudget; log?: (m: string) => void } = {},
 ): Promise<SpecsReport> {
   const say = opts.log ?? ((m: string) => console.error(m));
   const model = opts.model ?? process.env.WORLDSIM_SPEC_MODEL ?? "sonnet";
-  const llm = opts.llm ?? createProvider({ model, profile: "isolated", timeoutMs: 600_000 });
+  const llm = withBudget(opts.llm ?? createProvider({ model, profile: "isolated", timeoutMs: 600_000 }), opts.budget, { throws: true });
   const usage = { calls: 0, cost_usd: 0, input_tokens: 0, output_tokens: 0, wall_ms: 0 };
   const add = (r: LlmResult) => {
     usage.calls++;
@@ -312,6 +314,7 @@ export async function generateAndRunSpecs(
     run_dir: path.resolve(runDir),
     image,
     model,
+    provider: llm.name,
     min_k: minK,
     convention: "摩擦の再現テスト。passed = 摩擦がまっさらな世界でも再現した / failed = 再現しなかった（か spec の誤り）。",
     specs: out,

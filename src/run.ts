@@ -10,12 +10,13 @@ import {
   type CheckpointSpec,
   type LoadedCheckpoint,
 } from "./checkpoint.ts";
+import { withBudget, type CostBudget } from "./core/budget.ts";
 import type { LlmProvider } from "./core/llm.ts";
 import { runWorld } from "./core/run.ts";
 import { parseClock, type Scenario, type World } from "./core/schema.ts";
 import { DockerEnvironment } from "./infra/docker-env.ts";
 import { gitResolveRef, Infra, toSlash } from "./infra/infra.ts";
-import { createProvider } from "./llm/index.ts";
+import { actorTuning, createProvider } from "./llm/index.ts";
 import { resolveWorld, type ResolvedWorld } from "./load.ts";
 import { fsStore } from "./store-fs.ts";
 
@@ -28,7 +29,8 @@ export interface RunOptions {
   outDir: string;
   /** compose の project 名などに使う id（省略は outDir の名前）。 */
   runId?: string;
-  llm?: "claude" | "scripted";
+  /** AI の口。省くと（claude も同じ）llm/index.ts の既定。 */
+  llm?: "claude" | "api" | "cli" | "scripted";
   model?: string;
   profile?: "inherit" | "isolated";
   /** true なら終わっても down しない（画面を見に行くとき用）。 */
@@ -36,6 +38,8 @@ export interface RunOptions {
   maxLlmCalls?: number;
   maxWallMinutes?: number;
   maxCostUsd?: number;
+  /** 並んだ試行で分け合う、まとまりの費用の上限。 */
+  budget?: CostBudget;
   /** 差し替え（テスト用）。 */
   provider?: LlmProvider;
   /** 何回目の試行か（1 始まり）。 */
@@ -53,7 +57,7 @@ export interface RunOptions {
 }
 
 export function makeProvider(o: Pick<RunOptions, "llm" | "model" | "profile" | "provider">): LlmProvider {
-  return o.provider ?? createProvider({ kind: o.llm, model: o.model, profile: o.profile });
+  return o.provider ?? createProvider({ kind: o.llm, model: o.model, profile: o.profile, ...actorTuning() });
 }
 
 export interface TrialSummary {
@@ -102,9 +106,10 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
 
   const infra = new Infra(rw, runId, outDir);
   const si = infra.standIn;
+  const llm = withBudget(makeProvider(o), o.budget);
   // AI の代役の返事を作る口（relay）。Actor とは別の呼び出しとして数える
-  const scripted = o.llm === "scripted" || Boolean(o.provider);
-  const relayLlm = si && si.mode === "relay" && !scripted ? createProvider({ model: si.model, profile: "isolated" }) : null;
+  const scripted = llm.name === "scripted" || Boolean(o.provider);
+  const relayLlm = si && si.mode === "relay" && !scripted ? withBudget(createProvider({ kind: o.llm, model: si.model, profile: "isolated" }), o.budget) : null;
   const env = new DockerEnvironment({
     rw,
     infra,
@@ -122,7 +127,8 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
     scenario,
     env,
     store,
-    llm: makeProvider(o),
+    llm,
+    budget: o.budget,
     runId,
     trial: o.trial,
     limits: {

@@ -323,7 +323,7 @@ export class DockerEnvironment implements Environment {
     return {
       app_commit: rw.resolved.pleiad.commit,
       app_image: infra.pleiadImage,
-      ai_stand_in: si ? { mode: si.mode, label: si.label, model: relayLlm && si.mode === "relay" ? si.model : null, ...this.ai } : null,
+      ai_stand_in: si ? { mode: si.mode, label: si.label, model: relayLlm && si.mode === "relay" ? si.model : null, provider: relayLlm?.name ?? null, ...this.ai } : null,
       infra: { ...infra.timings, teardown_ms: this.downMs },
       branch: restore ? ({ ...restore.branch, restore: this.restoreInfo } as any) : null,
       checkpoints: this.taken.map((m) => ({

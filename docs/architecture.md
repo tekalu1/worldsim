@@ -17,7 +17,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 | MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `compare` / `list` |
 | Actor | `src/core/actor.ts` / `prompt.ts` / `actions.ts` | 観察 → LLM が JSON で 1 手選ぶ → 実行環境の端末の口が実行 → 記録 → 時計を進める |
 | Driver | `workstation/agent.mjs`（Workstation の中）/ `src/infra/rpc.ts`（ホスト側） | Browser（Playwright）・File・Mail。`say`（発話）は中核が同室の Actor に届け、話しかけた相手（`to`）を記録する |
-| LLM | `src/core/llm.ts`（口）/ `src/llm/`（実装。選ぶのは `createProvider`） | `claude`（Claude Code CLI の headless）と `scripted` |
+| LLM | `src/core/llm.ts`（口）/ `src/llm/`（実装。選ぶのは `createProvider`） | `api`（Claude API を直接）・`cli`（Claude Code CLI の headless）・`scripted`（台本） |
 
 仕様どおり **Rules 層・Preconditions 層は作っていない**。硬い制約は Docker / OS / アプリの現実に、業務上の決まりは世界の中の情報（メール・共有フォルダーの手順書）に置く。
 Actor の prompt・World の YAML・手順書には、起きてほしい摩擦や逃げ道を書かない。「テストだ」「シミュレーションだ」とも伝えない（`test/load.test.ts` が答え合わせの摩擦の語を禁じている）。
@@ -35,6 +35,7 @@ WorldSim は、ほかのアプリの中の機能としても組み込めるよ�
 
 - 中核の schema は、サービスとイベントの `kind` だけを持ち、中身の検証は登録された定義に渡す。対象アプリの説明（評価役に渡す文）と、摩擦の原因の鍵の規則も、その定義が持つ。
 - 中核が持つイベントは、`mail`・`file` と、途中の変化（`core/changes.ts`: `app_version`・`permission_change`・`absence`・`return`・`request_burst`・`rule_change`）の形だけ。起こすのは実行環境で、`eventKinds` に無い種類を使う Scenario は、始める前に誤りになる。コンテナの環境が起こせるのは、今は `pleiad_config` だけ。
+- 費用の上限の数え方は中核（`core/budget.ts`）。AI の口をそれで包むのは周り（`src/run.ts`・`src/run-analysis.ts`・`src/specs.ts`）で、中核の実行（`core/run.ts`）は上限に達したら止まる。
 - `test/boundary.test.ts` が、中核が外側を読み込むことと、中核に製品の名前（Docker・Claude・Pleiad・Mailpit・Playwright）が入ることを落とす。
 - 記録には形の版（`run_meta.record_version`）がある。版の合わない古い記録は、読めないと分かる誤りになる。
 
@@ -143,10 +144,17 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 ### LLM（`src/llm/`）
 
-- `claude`: `claude -p --output-format json --model haiku` を、シェルを介さず `claude.exe` として直接起動。prompt は標準入力、cwd は使い捨てのフォルダー、親の環境変数（Claude Code / Pleiad のもの）は渡さない。ツール無し・MCP 無し・セッションを残さない。120 秒で打ち切り。usage と cost を毎回記録する。
+- 選び方（`createProvider`）: `--llm api|cli|scripted`（か環境変数 `WORLDSIM_LLM`）。省くと（`claude` も同じ）、API の鍵があり isolated なら `api`、ほかは `cli`。呼んだ口の名前（`claude-api:…` / `claude-cli:…` / `scripted`）は記録に残る。run・Judge・spec の書き手・Compare が同じ選び方を使う。
+- `api`: Claude API の Messages を、Node の `https` で直接呼ぶ（`anthropic.ts`。接続を使い回し、CLI の起動の時間とメモリが要らない）。鍵は `WORLDSIM_ANTHROPIC_API_KEY`、無ければ `ANTHROPIC_API_KEY`。鍵は記録・誤りの文に出さない。
+  - 変わらない system（人物の設定と操作の一覧）に `cache_control` を付ける。モデルの最小の長さ（5 系は 512 トークン）に届かなければキャッシュされないだけ。prompt（履歴と画面）は毎回変わるので区切らない（履歴は直近 12 件の窓で、先頭が毎回ずれる）。
+  - 429・529・5xx・接続の失敗は最大 4 回送り直す（`retry-after` に従う。120 秒を超える指定と月の利用上限は送り直さない）。時間切れ（Actor は 120 秒）は送り直さない。
+  - 費用は `anthropic.ts` の単価の表から計算する（出どころは公式の料金のページ。表に無いモデルは断る）。
+  - Actor の考えの深さと考えない指定は、`WORLDSIM_LLM_EFFORT`（low〜max）と `WORLDSIM_LLM_THINKING=off`（止められるモデルは haiku だけ）。省くとモデルの既定。
+- 費用の上限: `--max-cost-usd` は 1 試行、`--max-run-cost-usd` は試行の合計と評価役を合わせた上限。達したら次を呼ばない（呼んでいる途中の分は超える）。
+- `cli`（`claude.ts`）: `claude -p --output-format json --model haiku` を、シェルを介さず `claude.exe` として直接起動。prompt は標準入力、cwd は使い捨てのフォルダー、親の環境変数（Claude Code / Pleiad のもの）は渡さない。ツール無し・MCP 無し・セッションを残さない。120 秒で打ち切り。usage と cost を毎回記録する。
   - プロファイル `isolated`（Phase 1 から既定。`--safe-mode --system-prompt`。Actor の演技に外の文脈が混ざらない）と `inherit`（ユーザーの CLAUDE.md / skills が読まれる。`--profile inherit` で明示したときだけ）。
   - 起動を速くするため、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`（更新確認などの通信を止める）を付けて起動する（1 回の CLI の待ち 約 1.2 秒 → 約 0.5 秒）。`WORLDSIM_CLAUDE_NONESSENTIAL=on` で外せる。
-- Judge・spec の書き手・Compare の突き合わせ: 同じ `claude` の口で sonnet（`WORLDSIM_JUDGE_MODEL` で変えられる）、isolated。
+- Judge・spec の書き手・Compare の突き合わせ: sonnet（`WORLDSIM_JUDGE_MODEL` で変えられる）、isolated。
 - `scripted`: Actor ごとの台本を順に返す（インフラと記録の確認用。`src/llm/demo.ts`）。
 
 ## 3. 出力（1 試行のフォルダー。`--runs N` なら `runs/<run_id>/trial-NN/`。全体は [`artifact-schema.md`](artifact-schema.md)）
@@ -178,7 +186,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 
 ## 4. 使い方
 
-前提: Docker（Compose v2）、Node ≥ 22.16（開発は 24）、`claude` CLI（本物の LLM を使うとき）。Pleiad は World の `repo` / `ref` で指す（読み取りだけ。`git archive` で `.cache/` に展開する）。
+前提: Docker（Compose v2）、Node ≥ 22.16（開発は 24）、本物の LLM を使うときは Claude API の鍵か `claude` CLI。Pleiad は World の `repo` / `ref` で指す（読み取りだけ。`git archive` で `.cache/` に展開する）。
 
 ```bash
 npm install
@@ -193,8 +201,10 @@ node dist/src/cli.js infra --world worlds/pleiad_team.yaml --out runs/infra-chec
 # 台本どおりに端から端まで（LLM を使わない）
 node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/scripted1 --llm scripted
 
-# 本物の LLM（Claude Code CLI、haiku）
-node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/real1 --llm claude --model haiku
+# 本物の LLM（haiku。鍵があれば Claude API、無ければ Claude Code CLI）
+node dist/src/cli.js run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/real1 --model haiku
+#   --llm api|cli         口を指定する
+#   --max-run-cost-usd X  試行の合計と評価役を合わせた費用の上限
 #   --profile isolated    外の文脈を混ぜない
 #   --keep                終わっても down しない（画面を見に行くとき。後で docker compose -p worldsim-<id> down -v）
 #   --max-llm-calls N / --max-wall-minutes N    上限を絞る
@@ -216,11 +226,17 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 
 初回はイメージのビルド（Pleiad・Workstation）で時間がかかる。内容が同じなら 2 回目からはキャッシュを使う。
 
+### GitHub Actions（`.github/workflows/`）
+
+- `check.yml`: PR と `main` への push で型・単体の試験・`check:css`・`llm-compare.mjs --plan`（Docker も AI も使わない）。
+- `run.yml`: 手で始める実走（自動では走らない）。`gh workflow run run.yml -f runs=2 -f parallel=2 -f max_cost_usd=1 -f llm=api`（ほかの入力は `world`・`scenario`・`analyze`・`pleiad_ref`）。API の鍵はリポジトリの秘密 `WORLDSIM_ANTHROPIC_API_KEY`。`runs/` は成果物として 7 日残る（`gh run download <番号>`）。公開のリポジトリなので記録と成果物は誰でも読める。成果物には `checkpoints/` を入れず、`token=` の値は伏せる。
+
 ### 計測・診断のスクリプト（`scripts/`、先に `npm run build`）
 
 | スクリプト | 用途 |
 |---|---|
-| `llm-breakdown.mjs <run>...` | LLM 1 呼び出しの内訳（API 時間・CLI の起動時間・トークン・コスト）と、待ち・見直しの手の割合 |
+| `llm-breakdown.mjs <試行>...` | LLM 1 呼び出しの内訳（時間・API の時間・返事待ちの割合・トークン・費用）と、待ち・見直しの手の割合。複数を渡すと横に並ぶ |
+| `llm-compare.mjs`（`npm run llm:compare`） | 同じ指示文で CLI と API を同じ回数（既定 20）ずつ呼び、時間・費用・キャッシュ・読めない返事を比べる。先に費用の見込みを出す（`--plan` は呼ばない）。`--from <試行>` で記録から実走と同じ長さの指示文を組み直す。`--concurrency 1,5,20` は API を並列の数ごとに比べる |
 | `reread-stats.mjs <run>...` | 同じメール・ファイルの読み直しの数（作業記憶が足りない目安） |
 | `probe-refs.mjs <out> [待ち秒] [N] [LLM 想定ms]` | LLM を使わずに、古い ref の押せる率を「探し直しなし / あり」で比べる（Driver の診断） |
 | `profile-check.mjs` | isolated と inherit で、Actor の LLM に入る外の文脈（トークン）を比べる |
@@ -250,7 +266,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 - Studio: 横軸は仮想時刻。行は Environment（Scenario の Event）と Actor ごと。クリップは 1 手か 1 つの Event。エラー・警告は丸い点ではなく線画アイコンの色で出す（`facts.jsonl` の `ok:false`・`http_error`・`limit_exceeded` と、Judge の所見の重さ）。試行 #1..#N の切り替え・再生・前後の手への移動
 - Analyze: 摩擦のまとまり（原因・重さ・k/N）、digest、`.spec.ts` とその結果。行を押すと根拠（写真・Detail・JSONL）を引き出しに出し、「Studio で開く」でその時刻へ飛ぶ
 - Compare: Run A・B を選ぶ。指標 4 つと、摩擦の解消 / 新規 / 継続。無い組は `--match title`（LLM なし・$0）で作る
-- Run: World × Scenario × N（1〜5）× `scripted` / `claude` で `worldsim run` を起動し、進み具合を出す。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
+- Run: World × Scenario × N（1〜5）× `scripted` / `claude`（鍵があれば API）で `worldsim run` を起動し、進み具合を出す。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
 
 **分岐・Checkpoint・デスクトップ（Phase 2b、[`artifact-schema.md`](artifact-schema.md) §8）**
 

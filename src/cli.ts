@@ -7,13 +7,19 @@ import { parseArgs } from "node:util";
 import { loadScenario, loadWorld, resolveWorld, ValidationError, type ResolvedWorld } from "./load.ts";
 import { gitResolveRef, Infra } from "./infra/infra.ts";
 import { loadCheckpoint, parseCheckpointSpecs, type CheckpointSpec } from "./checkpoint.ts";
+import type { RunOptions } from "./run.ts";
 import type { Scenario } from "./core/schema.ts";
+import { CostBudget } from "./core/budget.ts";
 
 const USAGE = `worldsim — World に Actor を置いて、シナリオどおりに業務をさせ、対象アプリの摩擦を観測する
 
 使い方:
   worldsim run --world <world.yaml> --scenario <scenario.yaml> --out <runs/run_id> [--runs N] [--concurrency K]
-               [--llm claude|scripted] [--model haiku] [--profile isolated|inherit] [--max-llm-calls n] [--max-wall-minutes m] [--max-cost-usd x] [--keep]
+               [--llm api|cli|scripted] [--model haiku] [--profile isolated|inherit] [--max-llm-calls n] [--max-wall-minutes m] [--max-cost-usd x]
+               [--max-run-cost-usd x] [--keep]
+      --llm      api = Claude API を直接（鍵は WORLDSIM_ANTHROPIC_API_KEY か ANTHROPIC_API_KEY）/ cli = claude コマンド / scripted = 台本（AI なし）。
+                 省くと、鍵があれば api・無ければ cli（WORLDSIM_LLM でも指定できる。analyze・compare も同じ）
+      --max-cost-usd は 1 試行の上限。--max-run-cost-usd は試行の合計と、後の analyze の評価役を合わせた上限
       --runs N   N 試行を別々の Compose の世界で並列に走らせる（runs/<id>/trial-01..・summary.json）。省くと 1 試行（--out に直接）
       --checkpoint-at 09:30[,10:00]      その仮想時刻に世界を固めて Checkpoint を取る（<out>/checkpoints/<id>/）。繰り返し指定できる
       --checkpoint-on <event-id>[:before|:after]   そのイベントの直前・直後（既定 after）に取る
@@ -21,7 +27,7 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
   worldsim run --from <run>/<trial>/checkpoints/<id> [--scenario <scenario.yaml>] --out <runs/run_id> [...]
       Checkpoint の世界を初期状態にして、その時刻から Scenario の残りのイベントで続ける（分岐）。--world は要らない（Checkpoint の World）。
       --scenario を省くと分岐元と同じ Scenario。別の Scenario なら、その時刻以降のイベントが流れる
-  worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k]
+  worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k] [--max-run-cost-usd x]
       Judge → 摩擦のまとまりと再現率 k/N → 再現率の高い摩擦の Playwright spec を作ってまっさらな世界で実行 → analysis.json・digest.md
       1 試行のフォルダーを渡すと、規則の集計（metrics.json・digest.md）だけ作り直す
   worldsim compare <runs/A> <runs/B> [--out <dir>] [--match cause|llm|title]
@@ -75,6 +81,7 @@ async function main(): Promise<number> {
       "max-llm-calls": { type: "string" },
       "max-wall-minutes": { type: "string" },
       "max-cost-usd": { type: "string" },
+      "max-run-cost-usd": { type: "string" },
       runs: { type: "string" },
       concurrency: { type: "string" },
       "checkpoint-at": { type: "string", multiple: true },
@@ -96,7 +103,8 @@ async function main(): Promise<number> {
     const specs = (values.specs ?? "run") as "run" | "write" | "none";
     if (!["run", "write", "none"].includes(specs)) return (console.error("--specs は run / write / none"), 2);
     const { analyzeRun } = await import("./run-analysis.ts");
-    const a = await analyzeRun(dir, { specs, rejudge: values.rejudge, minK: values["min-k"] ? Number(values["min-k"]) : undefined });
+    const maxRunCostUsd = values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined;
+    const a = await analyzeRun(dir, { specs, rejudge: values.rejudge, minK: values["min-k"] ? Number(values["min-k"]) : undefined, maxRunCostUsd });
     console.log(
       JSON.stringify(
         {
@@ -198,12 +206,13 @@ async function main(): Promise<number> {
       checkpoints,
       checkpointStop: values["checkpoint-stop"],
       from: values.from,
-      llm: values.llm as "claude" | "scripted",
+      llm: values.llm as RunOptions["llm"],
       model: values.model,
       profile: values.profile as "inherit" | "isolated" | undefined,
       maxLlmCalls: values["max-llm-calls"] ? Number(values["max-llm-calls"]) : undefined,
       maxWallMinutes: values["max-wall-minutes"] ? Number(values["max-wall-minutes"]) : undefined,
       maxCostUsd: values["max-cost-usd"] ? Number(values["max-cost-usd"]) : undefined,
+      budget: values["max-run-cost-usd"] ? new CostBudget(Number(values["max-run-cost-usd"])) : undefined,
     };
     if (values.runs) {
       const { runTrials } = await import("./trials.ts");

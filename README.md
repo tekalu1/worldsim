@@ -32,6 +32,7 @@
 | | 状態 |
 |---|---|
 | AI の社員がメール・共有フォルダー・ブラウザー・表計算ソフトで仕事をする | 動く |
+| AI は Claude の API を直接呼ぶ（鍵が無ければ `claude` コマンド）。1 回の実行の費用に上限を付ける | 動く（呼び出し 1 回は API の方が速い。API を使った実走の通しは、まだ確かめていない） |
 | 同じ世界を何度も並列に流す・途中の時点から分岐する | 動く |
 | つまずきを拾い、何回中何回起きたかを出す | 動くが、見落としがある |
 | 変える前と後を比べる | 動くが、「直したら、直ったと出るか」は確かめていない |
@@ -53,7 +54,7 @@
 
 ## 動かす
 
-要るもの: Docker（Compose v2）、Node.js 22.16 以降、[Claude Code](https://code.claude.com/docs) の `claude` コマンド（AI を使うとき）。付属の世界は Pleiad を使うので、隣に置く（別の場所なら環境変数 `WORLDSIM_PLEIAD_REPO` で指す）。
+要るもの: Docker（Compose v2）、Node.js 22.16 以降。AI を使うときは、Claude API の鍵（環境変数 `WORLDSIM_ANTHROPIC_API_KEY` か `ANTHROPIC_API_KEY`）か、[Claude Code](https://code.claude.com/docs) の `claude` コマンド。鍵があれば API を直接呼び、無ければ `claude` を使う（`--llm cli` で鍵があっても `claude` にする）。付属の世界は Pleiad を使うので、隣に置く（別の場所なら環境変数 `WORLDSIM_PLEIAD_REPO` で指す）。
 
 ```bash
 git clone https://github.com/OzEngineJP/pleiad.git
@@ -65,11 +66,15 @@ npm test
 # 台本どおりに端から端まで（AI を使わない。初回はイメージのビルドで時間がかかる）
 npm run worldsim -- run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/scripted --llm scripted
 
+# 本物の AI で（鍵があれば Claude API、無ければ claude コマンド）
+export WORLDSIM_ANTHROPIC_API_KEY=...
+npm run worldsim -- run --world worlds/pleiad_team.yaml --scenario scenarios/first_task.yaml --out runs/first --model haiku --max-run-cost-usd 1
+
 # 記録を画面で見る
 npm run studio
 ```
 
-AI を使う実行には、Claude の利用枠か費用がかかる。1 試行の上限は `--max-llm-calls` と `--max-cost-usd` で決められる。
+AI を使う実行には、Claude の利用枠か費用がかかる（鍵があると API の料金がかかる）。1 試行の上限は `--max-llm-calls` と `--max-cost-usd`、1 回の実行（試行の合計と評価役）の上限は `--max-run-cost-usd` で決められる。
 
 `runs/` には実行の記録が残る。その中の `checkpoints/` は世界の状態そのもの（対象アプリのトークンとメールの本文を含む）なので、共有しない。
 

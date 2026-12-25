@@ -34,7 +34,7 @@ export interface CompareResult {
   b: string;
   metrics: { name: string; a: number | null; b: number | null; delta: number | null; better: "a" | "b" | "same" | null; note?: string }[];
   frictions: FrictionDiff[];
-  match: { method: "cause" | "cause+llm" | "title"; model?: string; cost_usd: number; decisions?: MatchDecision[]; groups?: MatchOutcome["groups"] };
+  match: { method: "cause" | "cause+llm" | "title"; model?: string; provider?: string; cost_usd: number; decisions?: MatchDecision[]; groups?: MatchOutcome["groups"] };
 }
 
 const round = (n: number, d = 3) => Math.round(n * 10 ** d) / 10 ** d;
@@ -246,7 +246,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     b: B.aggregate.run_id,
     metrics: compareMetrics(A.aggregate, B.aggregate),
     frictions: diffFrictions(issues(A), issues(B), pairs, decisions, groups),
-    match: { method, ...(method === "cause+llm" ? { model: o.model } : {}), cost_usd: round(cost, 5), decisions, ...(Object.keys(groups.a).length || Object.keys(groups.b).length ? { groups } : {}) },
+    match: { method, ...(method === "cause+llm" ? { model: o.model, provider: llm?.name } : {}), cost_usd: round(cost, 5), decisions, ...(Object.keys(groups.a).length || Object.keys(groups.b).length ? { groups } : {}) },
   };
   const out = o.out(A.aggregate.run_id, B.aggregate.run_id, requested === "llm" ? "" : `-${requested}`);
   writeJson(out, "compare.json", res);

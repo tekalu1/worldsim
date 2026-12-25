@@ -119,6 +119,8 @@ export interface Cluster {
 export interface RunJudgement {
   run_dir: string;
   model: string;
+  /** 呼んだ口の名前（LlmProvider.name）。 */
+  provider?: string;
   n: number;
   trials: TrialJudgement[];
   clusters: Cluster[];
@@ -959,7 +961,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   }
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   llm.dispose?.();
-  const out: RunJudgement = { run_dir: store.label, model, n: trials.length, trials: results, clusters, llm: usage };
+  const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: trials.length, trials: results, clusters, llm: usage };
   writeJson(opts.outStore ?? store, "judge.json", out);
   return out;
 }

@@ -2,6 +2,7 @@
 // 1 回の試行がこのファイル。世界をどう立てるか・記録をどこに置くか・どの AI を使うかは、呼ぶ側が渡す。
 import { ActorRuntime, type RunContext } from "./actor.ts";
 import { RECORD_VERSION, writeAnalysis, type Metrics, type RunMeta } from "./analyze.ts";
+import type { CostBudget } from "./budget.ts";
 import { conditionDirs, evalCondition, mailOrderFromFacts, needsMailBodies, needsSays, saysFromFacts, type CondEnv, type FactLike, type FileRec, type MessageRec } from "./conditions.ts";
 import { Engine, type EngineEvent } from "./engine.ts";
 import { SHARED_DIR, type Environment, type ResumeState, type RunHandle } from "./environment.ts";
@@ -21,6 +22,8 @@ export interface RunWorldOptions {
   trial?: number;
   /** Scenario の limits を上書きする。 */
   limits?: Partial<Limits>;
+  /** 並んだ試行で分け合う、まとまりの費用の上限。llm を withBudget で包むのは呼ぶ側。 */
+  budget?: CostBudget;
   resume?: ResumeState;
   /** 置き場の resolved_world.json に残す中身（省くと { world }）。 */
   worldRecord?: unknown;
@@ -133,6 +136,10 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       if (counters.costUsd >= limits.max_cost_usd) {
         ctx.limitHit = "max_cost_usd";
         return "limit:max_cost_usd";
+      }
+      if (o.budget?.exceeded) {
+        ctx.limitHit = "max_run_cost_usd";
+        return "limit:max_run_cost_usd";
       }
       return null;
     },
