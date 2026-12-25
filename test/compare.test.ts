@@ -247,6 +247,21 @@ test("「起きた」は、記録にある事実の id が無ければ採らな�
   assert.deepEqual(countChecks([r], "k"), { trials: 1, k: 0, reached: 0, not_reached: 0, unknown: 1 });
 });
 
+test("場面が消えたら完了と目標を添え、完了が減った場合も直ったとは言わない", async () => {
+  const a = run("a", times(5, () => ({ occurred: ["確認"] })), ["確認"]);
+  for (const target of [undefined, "c1"]) {
+    const b = run("b", times(4, i => ({ unreached: ["確認"], completed: i > 0, goal: i > 0 })), []);
+    const { res, out } = await compare(a, b, [], target);
+    const row = rowOf(res, "確認");
+    assert.equal(row.status, "scene_gone");
+    assert.equal(row.scene_gone?.p, 0.0079);
+    assert.equal(res.decision.result, "check");
+    assert.doesNotMatch(res.decision.lines[1], /確認/);
+    assert.match(out.readText("compare.md")!, /完了 5\/5 → 3\/4（割合が低下）。目標「届く」/);
+    assert.match(row.scene_gone!.note, /途中で止まって/);
+  }
+});
+
 // ---- 合格の線 ----
 // 見直し役が 5% 見逃し、2% 取り違えるとして、片方 6 回を何度も振る。
 // 本当に直した課題が「直った」と出るのは 8 割以上。同じ版どうしで、どこかに差があると出るのは 1 割以下。
@@ -297,6 +312,20 @@ function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+test("合格の線: 未到達を含む同じ版どうしで差が出るのは 1 割以下", async () => {
+  const random = rng(20261227);
+  const issues = ["常時", "半分", "まれ"];
+  const draw = (id: string) => run(id, times(RUNS, () => {
+    const unreached = issues.filter((_, i) => random() < [0, 0.5, 0.8][i]);
+    const occurred = issues.filter(x => !unreached.includes(x) && random() < (random() < 0.8 ? 1 - MISS : FALSE_HIT));
+    return { occurred, unreached, completed: random() < 0.8, goal: random() < 0.8, retries: Math.floor(random() * 4), minutes: 8 + Math.floor(random() * 10) };
+  }), issues);
+  let noisy = 0;
+  for (let i = 0; i < ROUNDS; i++) if (anyDifference((await compare(draw("a"), draw("b"))).res)) noisy++;
+  console.log("未到達を含む同じ版", noisy, ROUNDS);
+  assert.ok(noisy <= ROUNDS * 0.1);
+});
 
 /** 課題ごとの起きる確率どおりに Run を振る。 */
 function sample(random: () => number, id: string, rates: Record<string, number>): MemoryStore {

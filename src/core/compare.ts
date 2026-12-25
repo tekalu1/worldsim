@@ -13,7 +13,7 @@ import { describeIssue, countChecks, recheckTrial, type IssueCounts, type TrialR
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { RunAggregate, RunAnalysis } from "./run-analysis.ts";
 import { readJson, readJsonl, writeJson, type RecordStore } from "./store.ts";
-import { fisherP, minFisherP, POWER, Q_NUMBERS, Q_RATES, rankTest, rateVerdict, requiredRuns, significant, type Verdict } from "./verdict.ts";
+import { fisherP, minFisherP, POWER, Q_NUMBERS, Q_RATES, rankTest, rateDecisions, rateVerdict, requiredRuns, significant, type Verdict } from "./verdict.ts";
 
 export interface FrictionDiff {
   status: "resolved" | "new" | "continuing";
@@ -39,11 +39,13 @@ export interface MatchDecision {
 /** 多いほど良い・少ないほど良いを踏まえた向き。 */
 export type Better = "better" | "worse" | "unclear";
 /** unchecked = 見直していない（AI を使わない指定）。 */
-export type IssueStatus = Verdict | "unchecked";
+export type IssueStatus = Verdict | "unchecked" | "scene_gone";
 
 /** 課題の 1 行。a・b は、その側の評価役の一覧にあったまとまり（無ければ挙がっていない）。 */
 export interface IssueRow extends Omit<FrictionDiff, "status"> {
   status: IssueStatus;
+  /** 未到達を含めた判定。通常の counts と rate_change は到達ベースのまま。 */
+  scene_gone?: { a: number; b: number; p: number; note: string };
   /** 見直しで数えた回。rate_change は、場面まで進んだ回の中で起きた割合の差（B − A）。 */
   counts?: { a: IssueCounts; b: IssueCounts };
   p?: number;
@@ -451,14 +453,23 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
 
   // ---- 割合の行（課題・目標・完了）をまとめて判定する ----
   const rates: RateRow[] = [...issueRows.map((r) => ({ a: asRate(r.a), b: asRate(r.b) })), ...goals, completion];
-  const rateTests = rates.map((r) => ({ p: fisherP(r.a.k, r.a.n, r.b.k, r.b.n), minP: minFisherP(r.a.n, r.b.n, r.a.k + r.b.k) }));
+  // どちら側で未到達だったか、差が出たかを見る前に、分母が異なる検定を補正に含める。
+  const owners = rates.map((_, i) => i);
+  const tests = [...rates];
+  const known = (c: IssueCounts) => ({ ...asRate(c), n: c.trials - c.unknown });
+  const fallback = issueRows.map(({ a, b }, i) => {
+    if (!a.not_reached && !b.not_reached) return -1;
+    owners.push(i);
+    return tests.push({ a: known(a), b: known(b) }) - 1;
+  });
+  const rateTests = tests.map((r) => ({ p: fisherP(r.a.k, r.a.n, r.b.k, r.b.n), minP: minFisherP(r.a.n, r.b.n, r.a.k + r.b.k) }));
   const target = o.target === undefined ? -1 : listed.findIndex((f) => f.a?.id === o.target);
   // 指定した 1 件は別に検定する。残りの行の添字を保ち、補正の件数から外す。
-  const rateSig = significant(rateTests.map((t, i) => i === target ? { p: 1, minP: 1 } : t), Q_RATES);
+  const rateSig = rateDecisions(rateTests, owners, target);
   const alpha = Q_RATES / Math.max(rateSig.k, rates.filter((r, i) => i !== target && differs(r.a.k, r.a.n, r.b.k, r.b.n)).length);
   const judged = rates.map((r, i) => {
-    const verdict = rateVerdict(r.a.k, r.a.n, r.b.k, r.b.n, i === target ? rateTests[i].p <= Q_RATES : rateSig.flags[i]);
-    const more = verdict === "unclear" ? moreRuns(r, i === target ? Q_RATES : alpha) : undefined;
+    const verdict = rateVerdict(r.a.k, r.a.n, r.b.k, r.b.n, rateSig.flags[i]);
+    const more = verdict === "unclear" ? moreRuns(r, i === target ? rateSig.targetAlpha : alpha) : undefined;
     return { verdict, p: round(rateTests[i].p, 4), ...(more !== undefined ? { more_runs: more } : {}) };
   });
   /** 目標と完了は、多いほど良い。 */
@@ -486,6 +497,14 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     return { ...m, ...(verdict !== "unclear" ? { better: verdict === "better" ? ("b" as const) : ("a" as const) } : {}), p: round(numberTests[i].p, 4), verdict };
   });
 
+  // 進み具合は試行数が違っても比べられるよう、実数と割合の向きを示す。
+  const progress = (label: string, { a, b }: RateRow) => {
+    const change = !a.n || !b.n ? "比較できない" : b.k * a.n < a.k * b.n ? "割合が低下" : "割合は低下なし";
+    return `${label} ${a.k}/${a.n} → ${b.k}/${b.n}（${change}）`;
+  };
+  const note = [progress("完了", completion), ...goals.map(g => progress(`目標「${g.name}」`, g)),
+    "直しで場面ごと無くなったなら直っています。仕事が途中で止まっていないかを確かめてください。"].join("。");
+
   // ---- 行を組み立てる ----
   const frictions: IssueRow[] = listed.map((f, i) => {
     const { status: _listed, ...row } = f;
@@ -493,6 +512,12 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     const counts = issueRows[i];
     const j = judged[i];
     const rate = (c: IssueCounts) => (c.reached ? c.k / c.reached : null);
+    const alt = fallback[i];
+    if (j.verdict === "unclear" && counts.a.k && !counts.b.reached && counts.b.not_reached && rateSig.flags[alt]) {
+      const { a, b } = tests[alt];
+      const scene_gone = { a: a.n, b: b.n, p: round(rateTests[alt].p, 4), note };
+      return { ...row, status: "scene_gone", counts, rate_change: 0, p: j.p, scene_gone };
+    }
     const [ra, rb] = [rate(counts.a), rate(counts.b)];
     return { ...row, status: j.verdict, counts, rate_change: ra === null || rb === null ? 0 : round(rb - ra), p: j.p, ...(j.more_runs !== undefined ? { more_runs: j.more_runs } : {}) };
   });
@@ -525,7 +550,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   return { ...res, out_dir: out.label };
 }
 
-const STATUS_LABEL: Record<IssueStatus, string> = { new: "新しく起きた", increased: "増えた", unclear: "差があるとは言えない", resolved: "直った", reduced: "減った", unchecked: "見直していない" };
+const STATUS_LABEL: Record<IssueStatus, string> = { scene_gone: "起きなくなった（場面に来ていない）", new: "新しく起きた", increased: "増えた", unclear: "差があるとは言えない", resolved: "直った", reduced: "減った", unchecked: "見直していない" };
 const BETTER_LABEL: Record<Better, string> = { better: "良くなった", worse: "悪くなった", unclear: "差があるとは言えない" };
 const METRIC_LABEL: Record<string, string> = {
   completion_rate: "完了した割合",
@@ -537,7 +562,7 @@ const METRIC_LABEL: Record<string, string> = {
 
 /** 場面まで進んだ回の中で、B の方が多く起きている（偶然かもしれない）。 */
 const looksWorse = (f: IssueRow) => f.status === "unclear" && !!f.counts && f.counts.a.reached > 0 && f.counts.b.reached > 0 && f.rate_change > 0;
-const statusOrder = (f: IssueRow) => (looksWorse(f) ? 2 : { new: 0, increased: 1, resolved: 3, reduced: 4, unclear: 5, unchecked: 6 }[f.status]);
+const statusOrder = (f: IssueRow) => (looksWorse(f) ? 2 : { new: 0, increased: 1, scene_gone: 3, resolved: 3, reduced: 4, unclear: 5, unchecked: 6 }[f.status]);
 const titleOf = (f: IssueRow) => (f.a ?? f.b)!.title;
 const occurred = (c: IssueCounts) => (c.reached ? `${c.reached} 回中 ${c.k} 回` : "場面まで進んだ回なし");
 const moreText = (more: number | null | undefined) => (more === undefined ? "" : more === null ? "100 回ずつでも言えない見込み" : `あと ${more} 回ずつ流すと言える見込み`);
@@ -552,14 +577,15 @@ function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult[
   const badMain = [...frictions.filter((f) => f.status === "new" || f.status === "increased").map((f) => `${STATUS_LABEL[f.status]}: ${issue(f)}`), ...goals.filter((g) => g.verdict === "worse").map(goal)];
   if (metrics.some((m) => m.name === "completion_rate" && m.verdict === "worse") && !badMain.length) badMain.push("完了した割合");
   const badNumbers = metrics.filter((m) => m.verdict === "worse" && m.name !== "completion_rate").map(number);
+  const gone = frictions.filter(f => f.scene_gone);
   const suspects = [
     ...frictions.filter(looksWorse).map((f) => `${issue(f)}${f.more_runs !== undefined ? `、${moreText(f.more_runs)}` : ""}`),
     ...goals.filter((g) => g.verdict === "unclear" && g.b.k / g.b.n < g.a.k / g.a.n).map((g) => `${goal(g)}${g.more_runs !== undefined ? `、${moreText(g.more_runs)}` : ""}`),
   ];
-  const result: CompareResult["decision"]["result"] = badMain.length ? "no" : badNumbers.length || !checked || suspects.length ? "check" : good.length ? "yes" : "unknown";
+  const result: CompareResult["decision"]["result"] = badMain.length ? "no" : gone.length || badNumbers.length || !checked || suspects.length ? "check" : good.length ? "yes" : "unknown";
   const head = {
     no: "入れ替えないでください。悪くなった所があります。",
-    check: !checked ? "まだ決められません。課題の見直しが完了していません。" : good.length ? "入れ替える前に確かめてください。良くなった所はありますが、悪くなったかもしれない所があります。" : "まだ決められません。悪くなったかもしれない所があります。",
+    check: gone.length ? "入れ替える前に、仕事の進み具合を確かめてください。" : !checked ? "まだ決められません。課題の見直しが完了していません。" : good.length ? "入れ替える前に確かめてください。良くなった所はありますが、悪くなったかもしれない所があります。" : "まだ決められません。悪くなったかもしれない所があります。",
     yes: "入れ替えてよいです。良くなった所があり、悪くなったと言える所はありません。",
     unknown: "差があるとは言えません。良くなったとも悪くなったとも言えません。",
   }[result];
@@ -567,7 +593,7 @@ function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult[
   return {
     result,
     lines: [
-      `${selected ? `指定課題${issue(selected)}は「${STATUS_LABEL[selected.status]}」。${moreText(selected.more_runs) ? moreText(selected.more_runs) + "。" : ""}` : ""}判定（A ${trials.a} 回・B ${trials.b} 回）: ${head}`,
+      `${selected ? `指定課題${issue(selected)}は「${STATUS_LABEL[selected.status]}」。${moreText(selected.more_runs) ? moreText(selected.more_runs) + "。" : ""}` : ""}判定（A ${trials.a} 回・B ${trials.b} 回）: ${head}${gone.length ? STATUS_LABEL.scene_gone + " " + list(gone.map(titleOf)) + "。" + gone[0].scene_gone!.note : ""}`,
       `良くなったと言える所: ${good.length ? list(good) : "なし"}`,
       `悪くなったと言える所: ${bad.length ? list(bad) : "なし"}${suspects.length ? `。言い切れないが確かめたい所: ${list(suspects)}` : ""}`,
     ],
@@ -590,7 +616,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   for (const f of r.frictions) {
     const c = f.counts;
     const skipped = c ? `${c.a.not_reached}・${c.b.not_reached}${c.a.unknown + c.b.unknown ? `（確かめられなかった回 ${c.a.unknown}・${c.b.unknown}）` : ""}` : "-";
-    const count = (side: "a" | "b") => (c ? occurred(c[side]) : f[side] ? `評価役の一覧: ${f[side]!.n} 回中 ${f[side]!.k} 回` : "評価役の一覧に無い");
+    const count = (side: "a" | "b") => f.scene_gone && c ? `判定できた ${f.scene_gone[side]} 回中 ${c[side].k} 回` : (c ? occurred(c[side]) : f[side] ? `評価役の一覧: ${f[side]!.n} 回中 ${f[side]!.k} 回` : "評価役の一覧に無い");
     const never = c && !c.a.k && !c.b.k ? "（見直しでは一度も確かめられなかった）" : "";
     L.push(`| ${STATUS_LABEL[f.status]}${never} | ${cell(titleOf(f))} | ${(f.a ?? f.b)!.cause} | ${count("a")} | ${count("b")} | ${skipped} | ${moreText(f.more_runs) || "-"} |`);
   }
@@ -613,7 +639,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   L.push("");
   L.push(
     r.recheck
-      ? `- 課題は、A か B で挙がったものを 1 件ずつ、各試行の判定を使い、足りない分を見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。起きうる場面まで進まなかった回は、分母に入れない。`
+      ? `- 課題は、A か B で挙がったものを 1 件ずつ、各試行の判定を使い、足りない分を見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。通常は場面到達数が分母。B が未到達だけなら不明を除く全回でも検定する。分母が異なる検定は補正に含める。`
       : "- 課題は見直していない（AI を使わない指定）。評価役の一覧の突き合わせだけでは、挙げ忘れと解消を区別できないので、判定を出さない。",
   );
   if (r.target) L.push(`- 指定課題 ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);
