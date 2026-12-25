@@ -18,11 +18,21 @@ test("入口は、コンテナ・ブラウザー・MCP・Studio・CLI の口を�
       return r;
     },
   });
+  const original = process.env;
+  const readFromEnv: string[] = [];
+  process.env = new Proxy(original, {
+    get(env, name) {
+      if (typeof name === "string" && /^(WORLDSIM_|ANTHROPIC_|CLAUDE)/.test(name)) readFromEnv.push(name);
+      return Reflect.get(env, name);
+    },
+  });
   try {
     const api = await import("../src/index.ts");
     assert.deepEqual(Object.keys(api).sort(), ["ModelError", "SHARED_DIR", "ValidationError", "claudeApi", "compare", "office", "scripted", "simulate"]);
+    assert.deepEqual(readFromEnv, [], "入口を読んだだけで、環境変数を読まない");
   } finally {
     hooks.deregister();
+    process.env = original;
   }
   const local: string[] = [];
   for (const url of loaded) {

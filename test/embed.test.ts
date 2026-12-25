@@ -238,8 +238,19 @@ test("誤り: 入力の誤りは始める前に、AI が 1 回も成功しなけ
   );
 });
 
-test("Claude API の口: 渡した鍵だけを使い、記録にも結果にも残さない", async () => {
+test("Claude API の口: 渡した鍵だけを使い（環境変数は読まない）、記録にも結果にも残さない", async () => {
   const key = "test-key-DO-NOT-RECORD";
+  // 環境に別の鍵・別の接続先・評価役の設定があっても、読みもしないこと
+  const original = process.env;
+  const readFromEnv: string[] = [];
+  const other = "from-the-environment";
+  const decoys = { WORLDSIM_ANTHROPIC_API_KEY: other, ANTHROPIC_API_KEY: other, WORLDSIM_ANTHROPIC_BASE_URL: "http://127.0.0.1:1", WORLDSIM_JUDGE_MODE: "full", WORLDSIM_JUDGE_MODEL: "opus" };
+  process.env = new Proxy({ ...original, ...decoys } as NodeJS.ProcessEnv, {
+    get(env, name) {
+      if (typeof name === "string" && /^(WORLDSIM_|ANTHROPIC_|CLAUDE)/.test(name)) readFromEnv.push(name);
+      return Reflect.get(env, name);
+    },
+  });
   const sent: (string | undefined)[] = [];
   const server = http.createServer((req, res) => {
     sent.push(req.headers.authorization);
@@ -260,13 +271,15 @@ test("Claude API の口: 渡した鍵だけを使い、記録にも結果にも�
   try {
     const { port } = server.address() as { port: number };
     const model = claudeApi({ apiKey: key, baseUrl: `http://127.0.0.1:${port}` });
-    const r = await simulate({ ...base(5000), model, judge: false, scenario: { ...scenario, events: [{ id: "hello", at: "09:05", action: { kind: "mail", from: "boss@example.test", to: ["suzuki@example.test"], subject: "確認", body: "お願いします" } }] } });
+    const r = await simulate({ ...base(5000), model, scenario: { ...scenario, events: [{ id: "hello", at: "09:05", action: { kind: "mail", from: "boss@example.test", to: ["suzuki@example.test"], subject: "確認", body: "お願いします" } }] } });
+    assert.deepEqual(readFromEnv, []);
     assert.ok(sent.length >= 2 && sent.every((k) => k === `Bearer ${key}`));
     assert.ok(r.costUsd > 0);
     assert.ok(r.modelErrors.length > 0, "鈴木の呼び出しは失敗する");
     assert.ok(!JSON.stringify(r).includes(key));
     assert.throws(() => claudeApi({ apiKey: "" }), /apiKey/);
   } finally {
+    process.env = original;
     server.close();
     server.closeAllConnections();
   }

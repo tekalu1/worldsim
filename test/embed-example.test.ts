@@ -54,6 +54,22 @@ test("見本の経費アプリ: 一覧にも知らせにも、領収書番号（
   for (const text of [stationery, mails[1]]) assert.match(text, /領収書番号: なし（10,000円以下は不要）/);
 });
 
+test("見本の経費アプリ: 承認した人と時刻が、経理への知らせと一覧に残り、支払いの後も消えない", async () => {
+  const { createExpenseApp } = await import(pathToFileURL(path.join(DIR, "app.mjs")).href);
+  const app = createExpenseApp({ approvalOver: 5000, receiptOver: 10000 });
+  const act = (name: string) => app.actions.find((a: { name: string }) => a.name === name);
+  const mails: string[] = [];
+  const as = (id: string, name: string, time: string) => ({ actor: { id, name }, time, notify: async (_to: string, _subject: string, body: string) => void mails.push(body) });
+  await act("submit_expense").run({ amount: 8000, purpose: "備品" }, as("sato", "佐藤", "09:00"));
+  await act("submit_expense").run({ amount: 800, purpose: "文房具" }, as("sato", "佐藤", "09:01"));
+  await act("approve").run({ id: "C1" }, as("suzuki", "鈴木", "09:05"));
+  assert.match(mails.at(-1)!, /鈴木が 09:05 に承認/);
+  await act("pay").run({ id: "C1" }, as("tanaka", "田中", "09:10"));
+  const [approved, noApproval] = String(await act("list_claims").run({}, as("sato", "佐藤", "09:11"))).split("\n");
+  for (const text of [approved, mails.at(-1)!]) assert.match(text, /支払い済み.*鈴木が 09:05 に承認/);
+  assert.match(noApproval, /承認は不要/);
+});
+
 test("見本: 台本で前後を比べた結果が返り、画面が最後まで作れる", async () => {
   const port = await freePort();
   const server = spawn(process.execPath, [path.join(DIR, "server.mjs")], { env: { ...process.env, PORT: String(port), DEMO: "1" }, stdio: ["ignore", "pipe", "inherit"] });
