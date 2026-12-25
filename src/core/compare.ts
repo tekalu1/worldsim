@@ -336,10 +336,6 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   const requested = o.match ?? "llm";
   const llm = requested === "llm" ? o.llm() : null;
   const hints = o.parts?.causeHints(null) ?? [];
-  const { pairs, method, cost, decisions, groups } = await matchClusters(issues(A), issues(B), llm, requested, hints);
-  const listed = diffFrictions(issues(A), issues(B), pairs, decisions, groups);
-
-  // 課題ごとに、A と B の全部の試行を同じ聞き方で見直す
   const findingsOf = (store: RecordStore, clusters: Cluster[], ids: string[]) => {
     const judged = readJson<RunJudgement>(store, "judge.json");
     return ids.flatMap((id) => {
@@ -352,27 +348,36 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   let recheck: CompareResult["recheck"] = null;
   let checksA: TrialRecheck[] = [];
   let checksB: TrialRecheck[] = [];
-  if (llm && listed.length) {
-    const questions = listed.map((f, i) => ({
-      key: `r${i}`,
-      title: (f.a ?? f.b)!.title,
-      description: describeIssue([
-        ...(f.a ? findingsOf(aStore, A.clusters, f.a_members ?? [f.a.id]) : []),
-        ...(f.b ? findingsOf(bStore, B.clusters, f.b_members ?? [f.b.id]) : []),
-      ]),
-    }));
-    const all = await pool([...trialsA, ...trialsB], o.concurrency ?? 3, (t) => recheckTrial(t, questions, llm, o.parts ?? createParts()));
-    checksA = all.slice(0, trialsA.length);
-    checksB = all.slice(trialsA.length);
-    recheck = {
-      model: o.model,
-      provider: llm.name,
-      calls: all.reduce((x, t) => x + t.llm.calls, 0),
-      cost_usd: round(all.reduce((x, t) => x + t.llm.cost_usd, 0), 5),
-      unknown: all.reduce((x, t) => x + t.results.filter((r) => r.result === "unknown").length, 0),
-    };
+  let matched: MatchOutcome;
+  let listed: FrictionDiff[];
+  try {
+    matched = await matchClusters(issues(A), issues(B), llm, requested, hints);
+    listed = diffFrictions(issues(A), issues(B), matched.pairs, matched.decisions, matched.groups);
+    // 課題ごとに、A と B の全部の試行を同じ聞き方で見直す
+    if (llm && listed.length) {
+      const questions = listed.map((f, i) => ({
+        key: `r${i}`,
+        title: (f.a ?? f.b)!.title,
+        description: describeIssue([
+          ...(f.a ? findingsOf(aStore, A.clusters, f.a_members ?? [f.a.id]) : []),
+          ...(f.b ? findingsOf(bStore, B.clusters, f.b_members ?? [f.b.id]) : []),
+        ]),
+      }));
+      const all = await pool([...trialsA, ...trialsB], o.concurrency ?? 3, (t) => recheckTrial(t, questions, llm, o.parts ?? createParts()));
+      checksA = all.slice(0, trialsA.length);
+      checksB = all.slice(trialsA.length);
+      recheck = {
+        model: o.model,
+        provider: llm.name,
+        calls: all.reduce((x, t) => x + t.llm.calls, 0),
+        cost_usd: round(all.reduce((x, t) => x + t.llm.cost_usd, 0), 5),
+        unknown: all.reduce((x, t) => x + t.results.filter((r) => r.result === "unknown").length, 0),
+      };
+    }
+  } finally {
+    llm?.dispose?.();
   }
-  llm?.dispose?.();
+  const { pairs: _pairs, method, cost, decisions, groups } = matched;
 
   // ---- 数える ----
   const numsA = trialsA.map(trialNumbers);
