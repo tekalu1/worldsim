@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { DEFAULT_DATE, formatClock, formatLongDate } from "./core/schema.ts";
 
 export const AiStandInSchema = z.object({
   mode: z.enum(["relay", "canned"]).default("relay"),
@@ -331,13 +332,14 @@ export class AiRelay {
 }
 
 /** relay の返事を作る LLM に渡す system。テスト・模擬だとは書かない（社内の AI として振る舞う）。 */
-export function relaySystem(si: AiStandIn, cwd: string | null): string {
+export function relaySystem(si: AiStandIn, cwd: string | null, date: string | undefined, now: number): string {
   return [
     `あなたは社内で使われている AI アシスタント「${si.label}」です。利用者の依頼に、日本語で、実務的に応えてください。`,
     "- 返事はチャットの画面にそのまま表示されます。Markdown の見出し・箇条書きを使ってかまいません。",
     "- この会話の中では文章を返すことだけができます。ファイルの保存・メールの送信・ほかのシステムの操作はできません。頼まれたら、そのことを短く伝え、利用者が自分で貼り付けて使える形で中身を出してください。",
     cwd ? `- この会話の作業フォルダー: ${cwd}` : "",
     si.persona ?? "",
+    `現在の日時は ${formatLongDate(date ?? DEFAULT_DATE, now)}${formatClock(now).slice(0, 5)} です。`,
   ]
     .filter(Boolean)
     .join("\n");

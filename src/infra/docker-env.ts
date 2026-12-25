@@ -222,7 +222,7 @@ export class DockerEnvironment implements Environment {
       } else if (run.counters.costUsd >= run.limits.max_cost_usd) {
         text = FALLBACK;
       } else {
-        const r = await this.o.relayLlm.complete({ actorId: "ai-stand-in", system: relaySystem(si, req.cwd), prompt: relayPrompt(req) });
+        const r = await this.o.relayLlm.complete({ actorId: "ai-stand-in", system: relaySystem(si, req.cwd, run.scenario.date, at), prompt: relayPrompt(req) });
         ai.calls++;
         ai.cost_usd += r.costUsd;
         ai.input_tokens += r.usage.inputTokens;

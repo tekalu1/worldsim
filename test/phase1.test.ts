@@ -12,7 +12,7 @@ import type { LlmProvider, LlmRequest } from "../src/llm/types.ts";
 import { maskSecrets, type ActorStepRecord } from "../src/core/records.ts";
 import { median, type RunAggregate } from "../src/run-analysis.ts";
 import { parsePwJson, pickClusters } from "../src/specs.ts";
-import { AiStandInSchema, applyStandIn, RELAY_FILE, SETUP_FILE, standInSlots } from "../src/standin.ts";
+import { AiStandInSchema, applyStandIn, relaySystem, RELAY_FILE, SETUP_FILE, standInSlots } from "../src/standin.ts";
 import { autoConcurrency } from "../src/trials.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-p1-"));
@@ -237,6 +237,10 @@ function standInCopy(files: Record<string, string>): string {
   return d;
 }
 const standIn = () => AiStandInSchema.parse({ label: "社内 AI", description: "社内の AI アシスタント", account: "it-admin" });
+
+test("代役にも依頼が届いた時の曜日と時刻を渡す（日をまたぐ場合）", () => {
+  assert.match(relaySystem(standIn(), null, "2026-12-31", 90_000_000), /2027 年 1 月 1 日（金）01:00/);
+});
 
 test("applyStandIn: CRLF の写しにも当て、当て所が無ければ止める。中継と設定のファイルを置く", () => {
   const si = standIn();

@@ -210,6 +210,45 @@ describe("ブラウザーで（ホストの Chrome）", { skip: EXE ? false : "C
     }
   };
 
+  const snapshot = async (): Promise<string> => {
+    const { text: raw, boxes } = S.splitBoxes(await page.ariaSnapshot({ mode: "ai", boxes: true }));
+    assert.doesNotMatch(raw, /\[box=/);
+    const screen = await S.readScreen(page, raw);
+    const text = S.trimSnapshot(screen.text, { ...screen, boxes });
+    assert.ok(text.length <= 9000 && text.split("\n").length <= 450);
+    return text;
+  };
+
+  test("長い画面でも手前の一覧・窓・ポップアップとスクロール先が読める", async () => {
+    const pad = "<p>前後の文章</p>".repeat(400);
+    await open(`${pad}<h2>中間地点</h2><a href="#">表示中のリンク</a>
+      <select><option>既定値</option></select>
+      <div role="listbox"><div role="option">候補の名前</div></div>
+      <dialog open><button>窓の操作</button></dialog>
+      <div popover><button>手前の操作</button></div>
+      ${pad}<h2>末尾の目印</h2>${pad}
+      <script>document.querySelector("[popover]").showPopover()</script>`);
+    const first = await snapshot();
+    assert.match(first, /候補の名前/);
+    assert.match(first, /窓の操作/);
+    assert.match(first, /手前の操作/);
+    assert.doesNotMatch(first, /表示中のリンク/);
+    await page.locator("h2").first().evaluate(el => el.scrollIntoView({ block: "center" }));
+    const next = await snapshot();
+    assert.match(next, /link "表示中のリンク" \[ref=(?:f\d+)?e\d+\]/);
+    assert.match(next, /省略.*末尾の目印.*スクロール/);
+    assert.match(next, /手前の操作/);
+  });
+
+  test("入力欄に並んだ札を再掲せず、本当に二つある札と入力途中の文字は残す", async () => {
+    await open('<div role="textbox" contenteditable><button>札甲</button><button>札乙</button><button>札乙</button>続き</div>');
+    const text = await snapshot();
+    assert.equal(text.match(/札甲/g)?.length, 1);
+    assert.equal(text.match(/札乙/g)?.length, 2);
+    assert.equal(text.match(/続き/g)?.length, 1);
+    assert.match(text, /button "札甲" \[ref=(?:f\d+)?e\d+\]/);
+  });
+
   test("showModal の窓: 手前に窓・後ろは番号なし。後ろの欄への fill と click は INERT で断る", async () => {
     await open(`
       <main><h1>受信箱</h1><textarea aria-label="メッセージ"></textarea><button>送信</button></main>

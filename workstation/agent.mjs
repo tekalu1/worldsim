@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { buildRefTable, pickRecovered } from "./refs.mjs";
-import { fieldType, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, trimSnapshot, verifyFill } from "./screen.mjs";
+import { fieldType, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, splitBoxes, trimSnapshot, verifyFill } from "./screen.mjs";
 
 const HOME = process.env.HOME || os.homedir();
 const MAILPIT = process.env.WS_MAILPIT_URL || "http://mailpit:8025";
@@ -100,7 +100,8 @@ async function settle() {
 
 async function observePage(withShot) {
   await ensureBrowser();
-  const snap = await page.ariaSnapshot({ mode: "ai" }).catch((e) => `(スナップショットを取れません: ${String(e.message).slice(0, 120)})`);
+  const measured = await page.ariaSnapshot({ mode: "ai", boxes: true }).catch((e) => `(スナップショットを取れません: ${String(e.message).slice(0, 120)})`);
+  const { text: snap, boxes } = splitBoxes(measured);
   refTable = buildRefTable(snap);
   // 手前の窓・inert・空の欄の薄い字・消えた知らせを、人の見え方に合わせて組み直す（screen.mjs）
   const screen = await readScreen(page, snap).catch(() => ({ text: snap, layers: null }));
@@ -111,7 +112,7 @@ async function observePage(withShot) {
     else if (lastFront) pushEvent({ type: "front_window_gone", was: lastFront.replace(/^[a-z]+:/, "") });
     lastFront = front;
   }
-  const res = { url: page.url(), title: await page.title().catch(() => ""), snapshot: trimSnapshot(screen.text) };
+  const res = { url: page.url(), title: await page.title().catch(() => ""), snapshot: trimSnapshot(screen.text, { boxes, viewport: screen.viewport, popups: screen.popups }) };
   if (withShot) {
     const buf = await page.screenshot({ type: "jpeg", quality: 60 }).catch(() => null);
     if (buf) res.screenshot_b64 = buf.toString("base64");

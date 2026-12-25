@@ -208,6 +208,13 @@ export function screenProbe(a, b) {
       top: top ? { kind: top.kind, name: top.name, alpha: top.alpha, light: top.light, blur: top.blur } : null,
       inert,
       faded: faded.slice(-5),
+      viewport: { width: VW, height: VH },
+      popups: [...document.querySelectorAll(":popover-open,[aria-expanded=true][aria-controls]")]
+        .map((el) => el.matches(":popover-open") ? el : document.getElementById(el.getAttribute("aria-controls")))
+        .filter(shown).map((el) => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          return [x, y, width, height].map(Math.round).join(",");
+        }),
     };
   }
   if (kind === "is_top") {
@@ -223,7 +230,7 @@ export function screenProbe(a, b) {
     // 日付・時刻の欄は、空のとき人には書式の薄い字が出ている（属性には無い）
     const temporal = { date: "年/月/日", time: "--:--", month: "----年--月", "datetime-local": "年/月/日 --:--" };
     const ph = norm(el0.getAttribute?.("placeholder") || el0.getAttribute?.("aria-placeholder") || (el0.matches?.("input") ? temporal[el0.type] : "") || "");
-    return { value: fieldValue(el0), secret: Boolean(el0.matches?.("input[type=password]")), placeholder: ph || null };
+    return { value: fieldValue(el0), editable: el0.isContentEditable, secret: Boolean(el0.matches?.("input[type=password]")), placeholder: ph || null };
   }
   if (kind === "target") {
     const top = topLayer();
@@ -376,7 +383,7 @@ export function fieldLines(lines) {
         if (m && unquote(m[1]) === ph.text) echo.push(j);
       }
     }
-    out.push({ field: i, ref: LINE_REF.exec(lines[i])[1], placeholder: ph?.line ?? null, phText: ph?.text ?? null, echo, text: squashText(texts.join(" ")) });
+    out.push({ field: i, ref: LINE_REF.exec(lines[i])[1], placeholder: ph?.line ?? null, phText: ph?.text ?? null, echo, texts, text: squashText(texts.join(" ")) });
   }
   return out;
 }
@@ -446,9 +453,24 @@ export function composeScreen(raw, layers = {}) {
     }
     for (const j of f.echo ?? []) if (squashText(f.phText) !== v) drop.add(j);
     const shownText = squashText(String(f.text ?? "").replace(f.phText ?? "\u0000", ""));
-    if (!shownText.includes(v.slice(0, 40))) {
+    // 編集できる欄の札は子のボタン等にも出る。表示済みの分だけ順に引き、
+    // 同名の札や、札に続けて入力した文字は残す。
+    let missing = String(f.value);
+    if (f.editable && f.texts.length) {
+      let pos = 0;
+      missing = "";
+      for (const part of f.texts) {
+        if (!part || part === f.phText) continue;
+        const at = f.value.indexOf(part, pos);
+        if (at < 0) continue;
+        missing += f.value.slice(pos, at);
+        pos = at + part.length;
+      }
+      missing += f.value.slice(pos);
+    }
+    if (f.editable ? squashText(missing) : !shownText.includes(v.slice(0, 40))) {
       const pad = " ".repeat(indentOf(lines[f.field]) + 2);
-      const body = String(f.value).length > 300 ? `${String(f.value).slice(0, 300)}…` : String(f.value);
+      const body = missing.length > 300 ? `${missing.slice(0, 300)}…` : missing;
       addAfter.set(f.field, body.split("\n").map((t) => `${pad}- text: ${JSON.stringify(t)}`));
     }
   }
@@ -551,16 +573,80 @@ function fitting(lines, chars, count) {
   return n;
 }
 
+/** 座標は優先順位にだけ使い、操作対象の照合や記録には渡さない。 */
+export function splitBoxes(snapshot) {
+  const boxes = new Map();
+  const text = snapshot.replace(/^([^\n]*?) \[box=(-?\d+,-?\d+,\d+,\d+)\](?=:|$)/gm, (_, line, box) => {
+    const ref = LINE_REF.exec(line)?.[1];
+    if (ref) boxes.set(ref, box.split(",").map(Number));
+    return line;
+  });
+  return { text, boxes };
+}
+
+function priorities(lines, { boxes, viewport, popups = [] }) {
+  const stack = [];
+  return lines.map((line) => {
+    const indent = indentOf(line);
+    while (stack.length && stack.at(-1).indent >= indent) stack.pop();
+    const parent = stack.at(-1);
+    const box = boxes?.get(LINE_REF.exec(line)?.[1]);
+    const [x, y, w, h] = box ?? [];
+    const visible = box && viewport
+      ? w > 0 && h > 0 && x < viewport.width && y < viewport.height && x + w > 0 && y + h > 0
+      : parent?.visible;
+    const front = parent?.front || /^\s*- (?:dialog|alertdialog|menu|listbox|tooltip)\b/.test(line)
+      || (/^\s*- (?:option|menuitem)\b/.test(line) && LINE_REF.test(line))
+      || (box && popups.includes(box.join(",")));
+    stack.push({ indent, visible, front });
+    if (line.startsWith("［") || / \[active\]/.test(line)) return 0;
+    return front ? (visible ? 0 : 1) : visible ? 2 : 3;
+  });
+}
+
+/** 元の順で読み返せるよう、残す行だけを優先順に選ぶ。省略区間を分けるたびに案内の分も確保する。 */
+function selectLines(lines, rank) {
+  const keep = new Set();
+  const hintSize = 96;
+  let chars = hintSize, count = 1;
+  const take = (i) => {
+    const gaps = 1 - Number(i === 0 || keep.has(i - 1)) - Number(i === lines.length - 1 || keep.has(i + 1));
+    const cost = lines[i].length + 1 + gaps * hintSize;
+    if (chars + cost > SNAPSHOT_CHARS || count + 1 + gaps > SNAPSHOT_LINES) return;
+    keep.add(i);
+    chars += cost;
+    count += 1 + gaps;
+  };
+  for (let p = 0; p < 3; p++) rank.forEach((r, i) => { if (r === p) take(i); });
+  const tail = fitting([...lines].reverse(), TAIL_CHARS, 80);
+  for (let i = lines.length - 1; i >= lines.length - tail; i--) if (rank[i] === 3) take(i);
+  for (let i = 0; i < lines.length - tail; i++) if (rank[i] === 3) take(i);
+
+  const out = [];
+  for (let i = 0; i < lines.length;) {
+    if (keep.has(i)) {
+      out.push(lines[i++]);
+      continue;
+    }
+    const start = i;
+    while (i < lines.length && !keep.has(i)) i++;
+    const heading = lines.slice(start, i).find((l) => /^\s*- heading\b/.test(l));
+    const name = stripRefs(heading ?? lines[start]).trim().slice(0, 28);
+    const where = start === 0 ? "上部" : i === lines.length ? "下部" : "中ほど";
+    out.push(`  …(${where}は省略) ${name} など${i - start}行。PageUp / PageDown でスクロール`);
+  }
+  return out.join("\n");
+}
+
 /** Actor に渡す長さに切る。 */
-export function trimSnapshot(raw) {
+export function trimSnapshot(raw, view = {}) {
   let lines = foldOptions(String(raw).split("\n").filter((l) => !/^\s*- \/url:/.test(l)));
   const plain = (l) => l.replace(/ \[cursor=pointer\]/g, "");
   if (fitting(lines.map(plain), SNAPSHOT_CHARS, SNAPSHOT_LINES) === lines.length) return lines.map(plain).join("\n");
+  const rank = priorities(lines, view).filter((_, i) => !BARE_LINE.test(lines[i]));
   lines = lines.filter((l) => !BARE_LINE.test(l)).map(plain);
   if (fitting(lines, SNAPSHOT_CHARS, SNAPSHOT_LINES) === lines.length) return lines.join("\n");
-  const tail = fitting([...lines].reverse(), TAIL_CHARS, 80);
-  const head = fitting(lines, SNAPSHOT_CHARS - TAIL_CHARS, SNAPSHOT_LINES - tail);
-  return [...lines.slice(0, head), "  …(中ほどは省略)", ...lines.slice(Math.max(head, lines.length - tail))].join("\n");
+  return selectLines(lines, rank);
 }
 
 // ---------- ブラウザーに触る部分 ----------
@@ -620,9 +706,9 @@ export async function readScreen(page, raw) {
   for (const f of fieldLines(lines).slice(0, 20)) {
     const v = await refLoc(page, f.ref).evaluate(screenProbe, { kind: "field" }, { timeout: 1500 }).catch(() => undefined);
     if (!v || v.value === undefined || v.value === null) continue;
-    layers.fields.push({ ...f, value: v.value, secret: v.secret, phAttr: v.placeholder ?? null });
+    layers.fields.push({ ...f, value: v.value, editable: v.editable, secret: v.secret, phAttr: v.placeholder ?? null });
   }
-  return { text: composeScreen(raw, layers), layers };
+  return { text: composeScreen(raw, layers), layers, viewport: g.viewport, popups: g.popups };
 }
 
 const coded = (code, message, detail) => Object.assign(new Error(message), { code, detail });

@@ -165,7 +165,7 @@ JSON Lines。要求 `{id, op, args}` → 応答 `{id, ok, result | error{code, m
 
 | op | 内容 |
 |---|---|
-| `browser.goto / click / fill / select / press / snapshot` | 観察は `page.ariaSnapshot({mode:"ai"})` を 450 行 / 9000 文字に刈ったもの（超える画面は、中身の無い入れ物を省き、それでも超えれば末尾のボタンを残して中ほどを省く）。操作は snapshot の ref（`eN`）を指す。`fill` は日付・時刻・数の欄に人の書き方を欄の形にして入れる |
+| `browser.goto / click / fill / select / press / snapshot` | 観察は `page.ariaSnapshot({mode:"ai", boxes:true})` から座標を除き、450 行 / 9000 文字に収める。長い画面は手前の窓や一覧、表示範囲、残りの順に優先し、元の並びで省略箇所にスクロールの案内を入れる。操作は snapshot の ref（`eN`）を指す。`fill` は日付・時刻・数の欄に人の書き方を欄の形にして入れる |
 | `fs.ls / read / write / copy / move` | home と `/mnt/shared` |
 | `mail.list / read / send` | Mailpit（Actor は自分の宛先だけ見える） |
 | `sys.*` | ホスト専用（Actor は使えない）: メール投入（Scenario のイベント）、メール・ファイルの問い合わせ（StopCondition）、ready 確認 |

@@ -299,7 +299,7 @@ test("画面の引用は、渡した文字のまま（部品の番号なし・�
   const pages = [
     'http://desk/items\n\n- text: 2件（番号の大きい順）\n- row:\n  - link "N-2" [ref=e4]:\n    - cell "春"\n  - link "N-10" [ref=e5]',
     'http://desk/new\n\n- textbox "連絡事項" [active] [ref=e9]: 青い旗を二本と、赤い箱を三つ',
-    'http://desk/items/N-11\n\n- text: 登録しました\n- cell "青い旗を二本と、"',
+    'http://desk/items/N-11\n\n- text: 登録しました\n- cell "青い旗を二本と、"\n  …(下部は省略) 別の見出し など12行。PageUp / PageDown でスクロール',
   ];
   const steps = pages.map((page, i) => {
     const snapshot = "snapshots/" + i + ".txt";
@@ -308,6 +308,7 @@ test("画面の引用は、渡した文字のまま（部品の番号なし・�
   });
   const facts = steps.map((s) => fact("f000" + s.step, s.t, "action_result", { actor: s.actor, step: s.step, ok: true }));
   const screens = collectScreens(fsStore(d), steps, facts, new Set(["desk"]));
+  assert.doesNotMatch(screens[2].text, /別の見出し|PageDown/);
   const ask = (step: number, ...quotes: string[]) => screenFinding({ step, title: "t", observed: "o", quotes }, screens);
   assert.ok(ask(1, "番号の大きい順", 'link "N-2":\n- cell "春"'), "部品の番号を外した文字と、改行をまたぐ引用");
   assert.ok(ask(3, "赤い箱を三つ", "青い旗を二本と、"), "前の画面に入れた値と、今の画面");

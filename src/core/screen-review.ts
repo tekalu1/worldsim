@@ -42,7 +42,8 @@ export function collectScreens(store: RecordStore, steps: ActorStepRecord[], fac
     const result = results.get(s.step);
     if (!result?.id || result.actor !== s.actor || result.ok === false) continue;
     const control = a.ref ? before?.split("\n").find(l => l.includes("[ref=" + a.ref + "]")) ?? "" : "";
-    const body = [title, ...lines].join("\n");
+    // スクロールの案内に写した見出しは、アプリが二度表示した証拠にはしない。
+    const body = [title, ...lines.map(l => /^  …\((?:上部|中ほど|下部)は省略\)/.test(l) ? "…" : l)].join("\n");
     const text = body.split("\n").map(clean).filter(l => l && l !== "- generic:").join("\n");
     const route = url.origin + url.pathname.replace(/\/(?:\d+|[a-f0-9-]{24,})(?=\/|$)/gi, "/:id");
     const key = route + "\n" + text;
