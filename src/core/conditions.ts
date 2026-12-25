@@ -29,9 +29,17 @@ export interface FileRec {
   fresh: boolean;
 }
 
+/** 呼ぶ側が足した手で起きた事実（facts の app_event）。 */
+export interface AppEventRec {
+  name: string;
+  actor?: string;
+  data?: Record<string, unknown>;
+}
+
 export interface CondEnv {
   messages: MessageRec[];
   files: FileRec[];
+  events?: AppEventRec[];
 }
 
 const lc = (s: string) => s.toLowerCase();
@@ -108,6 +116,11 @@ export function evalCondition(c: Condition, env: CondEnv): boolean {
   if ("any" in c) return c.any.some((x) => evalCondition(x, env));
   if ("message_exists" in c) return messageExists(env, c.message_exists);
   if ("mail_exists" in c) return mailExists(env, c.mail_exists);
+  if ("app_event" in c) {
+    const { name, actor, data, min = 1 } = c.app_event;
+    const hits = (env.events ?? []).filter((e) => e.name === name && (actor === undefined || e.actor === actor) && Object.entries(data ?? {}).every(([k, v]) => e.data?.[k] === v));
+    return hits.length >= min;
+  }
   const n = env.files.filter((f) => f.fresh && inDir(f.path, c.new_files.dir)).length;
   return n >= c.new_files.min;
 }

@@ -113,6 +113,8 @@ export interface FireResult {
 }
 
 export interface Environment {
+  /** false なら、人物の操作の一覧にブラウザーを出さない（省くと出す）。 */
+  readonly hasBrowser?: boolean;
   /** mail と file のほかに、fire で起こせる出来事の種類。無い種類を使う Scenario は、始める前に誤りになる。 */
   readonly eventKinds: ReadonlySet<string>;
 
