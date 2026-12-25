@@ -142,6 +142,7 @@ export interface Issue {
     time: string;
     observed: string;
     impact: string;
+    simulation?: "explained" | "possible" | "no";
     /** 評価役がこの事例で挙げた原因と改善案。 */
     rootCause?: string;
     /** 評価役が本文を訂正した場合の元の項目と理由。 */

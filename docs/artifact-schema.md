@@ -131,6 +131,7 @@ Finding {
   severity_basis?: string,                // 重さをどの基準で決めたか（文）
   severity_by_judge?: "high" | "medium" | "low",   // Judge が書いた重さが基準と違ったときだけ残す（古い Judge の出力を読んだとき）
   revision?: { before, reason },          // 訂正した項目の元の値（分割時は分割前の本文）と理由。訂正後は各項目に反映
+  simulation?: "explained"|"possible"|"no", // 世界の説明にある模擬だけで説明できる・ありうる・違う。possible は実物での確認が必要な課題として残す
   cause_check?: { result: "kept" | "changed", from?, to?, reason? },   // 確かめる段（または試行をまたいだ多数合わせ）で cause を直したか
   visual_check?: { input: "image"|"snapshot"|"none", result: "human_reproducible"|"designed_behavior"|"worldsim_artifact"|"uncertain"|"unavailable", screenshots: string[], reason?, screen?, element? },   // app_ux 候補の画面確認（Phase 3b）
   cause_key?: { key, cause, subject, element, mechanism, basis: "rules"|"fallback", rule?, matched_on?: "primary"|"secondary" }   // 原因での突き合わせの鍵（Phase 3b）。matched_on = 規則が題名・signature・画面確認の画面/部品で当たったか（primary）、observed・事実で当たったか（secondary）

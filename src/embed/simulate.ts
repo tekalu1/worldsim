@@ -208,7 +208,7 @@ export async function simulate(o: SimulateOptions): Promise<SimulationResult> {
                   const f = j.trials.find((t) => t.trial === m.trial)?.findings[m.index];
                   if (!f) return [];
                   return [{
-                    trial: m.trial, actor: f.actor, time: f.evidence.time ?? "", observed: f.observed, impact: f.impact,
+                    trial: m.trial, actor: f.actor, time: f.evidence.time ?? "", observed: f.observed, impact: f.impact, simulation: f.simulation,
                     rootCause: f.root_cause, fix: f.fix,
                     ...(f.revision ? { revision: f.revision } : {}),
                     screenOnly: f.effect === "screen_only", quotes: f.evidence.quotes,

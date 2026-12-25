@@ -73,7 +73,7 @@ export interface Handoff {
     exchanges: { trial: number; time: string; from: string; to: string; what: string }[];
   };
   /** AI の評価役の読み取り（推測を含む）。 */
-  readings: { trial: number; observed: string; actor_view: string; impact: string; root_cause?: string; suggested_fix?: string; cause: string; work_process_kind?: string; visual_check?: { result: string; reason?: string; element?: string } }[];
+  readings: { simulation?: Finding["simulation"]; trial: number; observed: string; actor_view: string; impact: string; root_cause?: string; suggested_fix?: string; cause: string; work_process_kind?: string; visual_check?: { result: string; reason?: string; element?: string } }[];
   expected: { text: string; from: "test" | "scenario" | "title" }[];
   done_when: { test: HandoffTest | null; recheck: string };
   unknowns: string[];
@@ -185,6 +185,7 @@ export function buildHandoff(input: HandoffInput): Handoff {
       observed: f.observed,
       actor_view: f.actor_view,
       impact: f.impact,
+      simulation: f.simulation,
       ...(f.root_cause ? { root_cause: f.root_cause } : {}),
       ...(f.fix ? { suggested_fix: f.fix } : {}),
       cause: f.cause,
@@ -328,6 +329,7 @@ export function renderHandoff(h: Handoff): string {
   for (const r of h.readings) {
     L.push(`- 試行 ${r.trial}: ${ws(r.observed)}`);
     if (r.actor_view) L.push(`  - 本人の受け取り方: ${ws(r.actor_view)}`);
+    if (r.simulation === "possible") L.push("  - **模擬の作りが原因かもしれない。実物で確かめる。**");
     if (r.impact) L.push(`  - 失ったもの: ${ws(r.impact)}`);
     if (r.root_cause) L.push(`  - 原因の見立て: ${ws(r.root_cause)}`);
     if (r.suggested_fix) L.push(`  - 評価役の案（指示ではない。直し方は自分で決める）: ${ws(r.suggested_fix)}`);

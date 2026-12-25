@@ -181,6 +181,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
       const rel = (t.dir.startsWith(runLabel) ? t.dir.slice(runLabel.length).replace(/^[\\/]/, "") : t.dir).replace(/\\/g, "/");
       L.push("");
       L.push(`- **trial ${m.trial}**（${f.actor || "-"}・${f.evidence.time ?? ""}・手 ${f.steps.join(", ") || "-"}）: ${f.observed.replace(/\n/g, " ")}`);
+      if (f.simulation === "possible") L.push("  - **模擬の作りが原因かもしれない。実物で確かめる。**");
       if (f.actor_view) L.push(`  - 本人の受け取り方（主観）: ${f.actor_view.replace(/\n/g, " ")}`);
       if (f.effect === "screen_only") L.push("  - 画面の食い違い（この回では誰も止まらなかった）");
       else if (f.impact) L.push(`  - 失ったもの: ${f.impact.replace(/\n/g, " ")}`);

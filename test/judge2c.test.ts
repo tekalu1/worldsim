@@ -498,3 +498,60 @@ test("alignClusterCauses: 同じまとまりで cause が割れたら多数に�
   const tc = await clusterFindings(tie, 2, null);
   assert.equal(alignClusterCauses(tie, tc), 0, "同数は決められないので変えない");
 });
+
+test("画面差は同じ人の操作前後で取り、重複した画面に戻ったときも残す", () => {
+  const d = tmp();
+  fs.mkdirSync(path.join(d, "snapshots"));
+  const pages = ["A\nB\nC", "別の人", "B\nA\nD", "A\nB\nC", "A\nB\nC", "別の画面\n新しい見出し\n説明"];
+  const steps = pages.map((page, i) => {
+    const snapshot = "snapshots/" + i + ".txt";
+    fs.writeFileSync(path.join(d, snapshot), "一覧\nhttp://desk/" + i + "\n" + page + " [active] [ref=e" + i + "]");
+    return st(i + 1, i === 1 ? "b" : "a", "click", {}, { snapshot });
+  });
+  const facts = steps.map(s => fact("f000" + s.step, s.t, "action_result", { actor: s.actor, step: s.step, ok: true }));
+  const changes = new Map<ActorStepRecord, string>();
+  collectScreens(fsStore(d), steps, facts, new Set(["desk"]), changes);
+  assert.match(changes.get(steps[2])!, /順序.*−4 C.*\+4 D/);
+  assert.match(changes.get(steps[3])!, /−4 D.*\+4 C/);
+  assert.equal(changes.size, 3);
+  assert.match(changes.get(steps[5])!, /大幅変更.*省略.*desk/);
+  for (const row of buildRows(facts, steps, changes).filter(r => r.step === 3)) {
+    assert.match(row.text, /画面差.*順序/);
+    assert.doesNotMatch(row.brief, /active|ref=|別の人/);
+  }
+});
+
+test("画面差は連続入力の要約に残し、手と試行の上限を示す", () => {
+  const steps = Array.from({ length: 40 }, (_, i) => st(i, "a", "fill", { text: "x" }));
+  const facts = steps.map(s => fact("f" + s.step, s.t, "action_result", { actor: s.actor, step: s.step, ok: true }));
+  const changes = new Map(steps.map(s => [s, "長".repeat(500)]));
+  const rows = buildRows(facts, steps, changes);
+  const base = buildRows(facts, steps);
+  const lengths = rows.map((r,i) => r.text.length - base[i].text.length);
+  assert.ok(Math.max(...lengths) <= 200 && lengths.reduce((a,b) => a+b) <= 4000);
+  const text = renderTimeline(rows, 1).text;
+  assert.match(text, /連続入力.*画面差.*省略.*以降の画面差は省略/);
+});
+
+test("模擬だけで説明できる指摘を分け、可能性だけなら残す", async () => {
+  const model = new ScriptedProvider({ "judge-verify": [{ reviews: [
+    { i: 0, verdict: "keep", simulation: "explained", simulation_quote: "外部とは接続しない" },
+    { i: 1, verdict: "drop", simulation: "possible", cause: "simulation_artifact" },
+    { i: 2, verdict: "keep", simulation: "no" },
+    { i: 3, verdict: "keep", simulation: "explained", simulation_quote: "記録にない制約" },
+  ] }] });
+  const { findings } = await verifyFindings([baseFinding(), baseFinding(), baseFinding(), baseFinding()], { ...verifyContext(), target: "外部とは接続しない" }, model, usage());
+  assert.deepEqual(findings.map(f => [f.cause, f.simulation]), [
+    ["simulation_artifact", "explained"], ["app_ux", "possible"], ["app_ux", "no"], ["app_ux", "possible"],
+  ]);
+});
+
+test("模擬だけで説明できる回と実物で確認する回を多数決で混ぜない", async () => {
+  const trials = [1, 2, 3].map(trial => ({
+    trial, dir: "", model: "m", rejected: [], llm: usage(),
+    findings: [baseFinding(trial === 1 ? { simulation: "possible" } : { simulation: "explained", cause: "simulation_artifact" })],
+  }));
+  const clusters = await clusterFindings(trials, 3, null);
+  assert.equal(alignClusterCauses(trials, clusters), 0);
+  assert.deepEqual(clusters.map(c => [c.cause, c.trials]), [["simulation_artifact", [2, 3]], ["app_ux", [1]]]);
+});
