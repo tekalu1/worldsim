@@ -24,6 +24,8 @@ test("共有フォルダーは、新しいファイルと上書きされたフ�
     useImages: async () => {},
     writeCompose: () => {},
     up: async () => {},
+    setup: async () => {},
+    apps: {},
     rpc: () => ({ call }),
   };
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-env-"));

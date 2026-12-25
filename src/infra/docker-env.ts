@@ -24,7 +24,7 @@ import {
 import type { ResolvedWorld } from "../load.ts";
 import type { PleiadConfigAction } from "../parts/pleiad.ts";
 import { AiRelay, cannedReply, relayPrompt, relaySystem, type RelayRequest } from "../standin.ts";
-import type { Infra } from "./infra.ts";
+import type { Infra, StepResult } from "./infra.ts";
 import { assertScreen } from "./ready.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -47,7 +47,7 @@ export interface DockerEnvironmentOptions {
 }
 
 /** この環境が起こせる出来事（mail・file のほか）。 */
-export const DOCKER_EVENT_KINDS: ReadonlySet<string> = new Set(["pleiad_config"]);
+export const DOCKER_EVENT_KINDS: ReadonlySet<string> = new Set(["pleiad_config", "app_version", "permission_change"]);
 
 export class DockerEnvironment implements Environment {
   readonly eventKinds = DOCKER_EVENT_KINDS;
@@ -79,9 +79,10 @@ export class DockerEnvironment implements Environment {
   async start(run: RunHandle): Promise<void> {
     const { infra, restore } = this.o;
     if (restore) {
-      // 親の世界のトークンで Pleiad を起こし、共有フォルダーは初期ファイルで上書きしない
+      // 親の世界のアプリの版とトークンで起こし、共有フォルダーは初期ファイルで上書きしない
       infra.seedShared = false;
-      infra.fixedPleiadToken = restore.cp.pleiadToken;
+      infra.tokens = { ...restore.cp.tokens };
+      infra.appVersions = { ...restore.cp.manifest.app_versions };
     }
     if (!this.o.imagesReady) await infra.prepareImages((m) => run.say(`[infra] ${m}`));
     else await infra.useImages();
@@ -94,27 +95,30 @@ export class DockerEnvironment implements Environment {
       const rr = await restoreVolumes(infra, cp);
       const obs = await observeVolumes(infra);
       this.restoreChecks.push(...rr.integrity, ...compareObservations(cp.manifest.observed, obs.observation));
-      const imgNote = cp.manifest.images.pleiad === infra.pleiadImage ? "同じ" : `違う（取った時 ${cp.manifest.images.pleiad} → 今 ${infra.pleiadImage}）`;
-      this.restoreChecks.push({ name: "Pleiad のイメージ", ok: cp.manifest.images.pleiad === infra.pleiadImage, detail: `取った時と${imgNote}` });
+      for (const [svc, image] of Object.entries(infra.appImages())) {
+        const was = cp.manifest.images.apps[svc];
+        this.restoreChecks.push({ name: `アプリのイメージ: ${svc}`, ok: was === image, detail: was === image ? "取った時と同じ" : `違う（取った時 ${was} → 今 ${image}）` });
+      }
       this.restoreInfo = { volumes_ms: rr.ms, observe_ms: obs.ms, bytes: rr.bytes, prepare_ms: Date.now() - t0 };
       run.say(`[restore ${run.runId}] ボリュームを戻した: ${rr.ms} ms・${rr.bytes} bytes・観測 ${obs.ms} ms`);
     }
-    await infra.up();
     this.infraOk = true;
-    // 人が使うアプリの画面（対象アプリと web_app）が出ないなら、人物を動かさずに止める
+    await infra.up();
+    // 分岐では準備は流さない（中身は控えに入っている）
+    if (!restore) await infra.setup((m) => run.say(`[infra ${run.runId}] ${m}`));
+    // 人が使うアプリの画面が出ないなら、人物を動かさずに止める
     const urls = this.serviceUrls();
-    for (const id of [infra.pleiadId, ...Object.keys(this.o.rw.resolved.web_apps ?? {})]) await assertScreen(this.rpc0, id, urls[id]);
+    for (const id of Object.keys(infra.apps)) await assertScreen(this.rpc0, id, urls[id]);
     this.sharedStart = restore ? (restore.state.shared_start ?? {}) : Object.fromEntries((await this.sharedDigests()).map((f) => [f.path, f.sha256]));
     run.log.fact(run.startMs, "infra_ready", { ...infra.timings });
     run.say(`[infra ${run.runId}] ready: up→ready ${infra.timings.up_to_ready_ms} ms`);
   }
 
   serviceUrls(): Record<string, string> {
-    const { infra, rw } = this.o;
+    const { infra } = this.o;
     return {
-      [infra.pleiadId]: infra.pleiadUrl(),
-      [infra.mailId]: "http://mailpit:8025",
-      ...Object.fromEntries(Object.entries(rw.resolved.web_apps ?? {}).map(([id, app]) => [id, `http://${id}:${app.port}/`])),
+      ...Object.fromEntries(Object.keys(infra.apps).map((id) => [id, infra.appUrl(id)])),
+      [infra.mailId]: `http://${infra.mailId}:8025`,
     };
   }
 
@@ -127,7 +131,10 @@ export class DockerEnvironment implements Environment {
     return { ok: r.ok, error: r.error?.message, id: r.result?.id };
   }
 
-  async fire(event: ScenarioEvent): Promise<FireResult> {
+  async fire(event: ScenarioEvent, run: RunHandle): Promise<FireResult> {
+    const kind = (event.action as { kind: string }).kind;
+    if (kind === "app_version") return this.switchVersion(event.action as any, run);
+    if (kind === "permission_change") return this.changePermission(event.action as any);
     const a = event.action as unknown as PleiadConfigAction;
     let res: any;
     try {
@@ -139,6 +146,39 @@ export class DockerEnvironment implements Environment {
     }
     const ok = !res.error && (res.steps ?? []).every((s: { ok: boolean }) => s.ok);
     return { ok, steps: res.steps, error: res.error };
+  }
+
+  /** 版の入れ替え。失敗しても世界は続ける（壊れた配備が起きた世界になる）。 */
+  private async switchVersion(a: { service: string; ref: string }, run: RunHandle): Promise<FireResult> {
+    const { infra } = this.o;
+    try {
+      const r = await infra.switchVersion(a.service, a.ref);
+      // Pleiad のコンテナが替わると、中で動かしていた AI の代役の中継も切れる
+      if (a.service === infra.pleiadId && this.relay) {
+        this.relay.stop();
+        await this.startRelay(run);
+      }
+      return { ok: r.setup.every((s) => s.ok), service: a.service, from: r.from, to: r.to, ms: r.ms, ...(r.setup.length ? { steps: r.setup } : {}) };
+    } catch (err) {
+      return { ok: false, service: a.service, to: a.ref, error: String((err as Error).message ?? err).slice(0, 1200) };
+    }
+  }
+
+  /** 権限の変更。World のアプリに書いた手を流す。本人には何も告げない。 */
+  private async changePermission(a: { actor: string; service?: string; grant: string[]; revoke: string[] }): Promise<FireResult> {
+    const { infra, rw } = this.o;
+    const actor = rw.world.actors.find((x) => x.id === a.actor)!;
+    const vars = { "actor.id": actor.id, "actor.name": actor.name, "actor.mail": rw.world.infrastructure.workstations[actor.workstation].mail };
+    const steps: StepResult[] = [];
+    for (const [op, names] of [["grant", a.grant], ["revoke", a.revoke]] as const) {
+      for (const name of names) {
+        const [appId, app] = Object.entries(infra.apps).find(([id, x]) => (!a.service || id === a.service) && x.permissions[name])!;
+        steps.push(...(await infra.runSteps(appId, app.permissions[name][op], vars)));
+        const failed = steps.find((s) => !s.ok);
+        if (failed) return { ok: false, actor: a.actor, grant: a.grant, revoke: a.revoke, steps, error: `${op} ${name} が失敗: ${failed.detail}` };
+      }
+    }
+    return { ok: true, actor: a.actor, grant: a.grant, revoke: a.revoke, steps };
   }
 
   async mails(): Promise<MailSummary[]> {
@@ -160,9 +200,15 @@ export class DockerEnvironment implements Environment {
 
   // ---- AI の代役（relay / canned） ----
   async attach(run: RunHandle): Promise<void> {
-    const { infra } = this.o;
-    const si = infra.standIn;
+    const si = this.o.infra.standIn;
     if (!si) return;
+    await this.startRelay(run);
+    run.log.fact(run.startMs, "ai_stand_in_ready", { mode: si.mode });
+  }
+
+  private async startRelay(run: RunHandle): Promise<void> {
+    const { infra } = this.o;
+    const si = infra.standIn!;
     const ai = this.ai;
     this.relay = new AiRelay(infra.container(infra.pleiadId), async (req: RelayRequest) => {
       const at = run.now();
@@ -200,7 +246,6 @@ export class DockerEnvironment implements Environment {
       return text;
     });
     await this.relay.start();
-    run.log.fact(run.startMs, "ai_stand_in_ready", { mode: si.mode });
   }
 
   onBrowserAction(): void {
@@ -249,11 +294,11 @@ export class DockerEnvironment implements Environment {
         counters: { llm_calls: parent.llm_calls + snap.counters.llm_calls, cost_usd: parent.cost_usd + snap.counters.cost_usd, steps: parent.steps + snap.counters.steps },
         resolvedWorldJson: JSON.stringify(rw, null, 2),
         scenarioJson: JSON.stringify(run.scenario, null, 2),
-        token: infra.token,
+        tokens: infra.tokens,
       });
       c.plan.markTaken(spec.id);
       this.taken.push(m);
-      run.log.fact(vt, "checkpoint_taken", { id: m.id, trigger: m.trigger, virtual_t: m.virtual_t, dir: `checkpoints/${m.id}`, sizes: m.sizes, timings: m.timings, mail_count: m.observed.mailpit.mail_count, fired_events: m.fired_events.length });
+      run.log.fact(vt, "checkpoint_taken", { id: m.id, trigger: m.trigger, virtual_t: m.virtual_t, dir: `checkpoints/${m.id}`, sizes: m.sizes, timings: m.timings, mail_count: m.observed.mail_count, fired_events: m.fired_events.length });
       run.say(`[checkpoint ${run.runId}] ${m.id} @ ${m.virtual_t}: ${(m.sizes.total_bytes / 1024 / 1024).toFixed(1)} MB・世界を固めた ${m.timings.frozen_ms} ms・合計 ${m.timings.total_ms} ms`);
     }
     return c.stopWhenDone && c.plan.done ? "checkpoint_done" : null;
@@ -275,9 +320,9 @@ export class DockerEnvironment implements Environment {
     const checks = this.restoreChecks;
     // 戻した世界が取った時と同じか: 起動後の画面の外の状態・Actor の記憶・エンジンの予定を突き合わせる（ボリュームは起動の前に済ませた）
     const tLive = Date.now();
-    checks.push({ name: "Pleiad のトークンが元のまま", ok: infra.token === cp.pleiadToken, detail: infra.token === cp.pleiadToken ? "同じ（AGENT_HOST_TOKEN で固定）" : "違う" });
+    for (const [id, t] of Object.entries(cp.tokens)) checks.push({ name: `${id} のトークンが元のまま`, ok: infra.tokens[id] === t, detail: infra.tokens[id] === t ? "同じ（起動のときに固定）" : "違う" });
     const mq = await this.rpc0.call("sys.mail_query", { limit: 1 });
-    const wantMail = cp.manifest.observed.mailpit.mail_count;
+    const wantMail = cp.manifest.observed.mail_count;
     checks.push({ name: "起動後のメールの件数（Mailpit の API）", ok: mq.ok && Number(mq.result.total) === wantMail, detail: `${mq.ok ? mq.result.total : "取れない"} 通（取った時 ${wantMail} 通）` });
     const fl = await this.rpc0.call("sys.files_list", { dir: SHARED_DIR });
     const got = new Map(((fl.result?.files ?? []) as { path: string; size: number }[]).map((f) => [f.path, f.size]));
@@ -336,7 +381,7 @@ export class DockerEnvironment implements Environment {
     const si = infra.standIn;
     return {
       app_commit: rw.resolved.pleiad.commit,
-      app_image: infra.pleiadImage,
+      app_image: infra.appImages()[infra.pleiadId] ?? Object.entries(infra.appImages()).map(([svc, image]) => `${svc}=${image}`).join(" "),
       ai_stand_in: si ? { mode: si.mode, label: si.label, model: relayLlm && si.mode === "relay" ? si.model : null, provider: relayLlm?.name ?? null, ...this.ai } : null,
       infra: { ...infra.timings, teardown_ms: this.downMs },
       branch: restore ? ({ ...restore.branch, restore: this.restoreInfo } as any) : null,
@@ -348,7 +393,7 @@ export class DockerEnvironment implements Environment {
         dir: `checkpoints/${m.id}`,
         sizes: m.sizes,
         timings: m.timings,
-        mail_count: m.observed.mailpit.mail_count,
+        mail_count: m.observed.mail_count,
         fired_events: [...m.fired_events],
         pending_events: [...m.pending_events],
       })),
@@ -359,10 +404,11 @@ export class DockerEnvironment implements Environment {
     const { infra, store, keep, relayLlm } = this.o;
     this.relay?.stop();
     if (this.infraOk) {
-      try {
-        const pl = await infra.logs(infra.pleiadId, 400);
-        store.write("pleiad.log", pl.replace(/token=[A-Za-z0-9._~-]+/g, "token=***"));
-      } catch {}
+      for (const svc of Object.keys(infra.appImages())) {
+        try {
+          store.write(`${svc}.log`, (await infra.logs(svc, 400)).replace(/token=[A-Za-z0-9._~-]+/g, "token=***"));
+        } catch {}
+      }
     }
     if (!keep) {
       const t0 = Date.now();

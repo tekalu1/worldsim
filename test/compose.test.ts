@@ -6,10 +6,13 @@ import { loadWorld, resolveWorld } from "../src/load.ts";
 import { containerName, generateCompose, projectName } from "../src/infra/compose.ts";
 import { screenProblem } from "../src/infra/ready.ts";
 
-const make = (runId = "Run_01") => {
-  const { world, baseDir } = loadWorld(path.resolve("worlds/pleiad_team.yaml"));
+const make = (runId = "Run_01", file = "worlds/pleiad_team.yaml") => {
+  const { world, baseDir } = loadWorld(path.resolve(file));
   const rw = resolveWorld(world, baseDir, () => "deadbeef");
-  return generateCompose({ rw, runId, pleiadImage: "worldsim/pleiad:test", workstationImage: "worldsim/ws:test", seedDir: "D:/x/seed" });
+  const apps = Object.fromEntries(
+    Object.entries(rw.resolved.apps).map(([id, a]) => [id, { web: a.web.container, containers: a.containers, images: Object.fromEntries(Object.keys(a.containers).map((n) => [n, `worldsim/${id}:test`])) }]),
+  );
+  return generateCompose({ rw, runId, apps, workstationImage: "worldsim/ws:test", seedDir: "D:/x/seed" });
 };
 
 test("プロジェクト名は worldsim- で始まり、使えない文字は - にする", () => {
@@ -60,16 +63,12 @@ test("Pleiad は fake バックエンド・日本語・内部ネットワーク�
   }
 });
 
-test("web_app は別の Service として立ち、Workstation の対象 host に入る", () => {
-  const { world, baseDir } = loadWorld(path.resolve("worlds/control_office.yaml"));
-  const rw = resolveWorld(world, baseDir, () => "deadbeef");
-  const { compose } = generateCompose({ rw, runId: "Run_01", pleiadImage: "worldsim/pleiad:test", workstationImage: "worldsim/ws:test", seedDir: "D:/x/seed" });
+test("kind: app は別の Service として立ち、Workstation の対象 host に入る", () => {
+  const { compose } = make("Run_01", "worlds/control_office.yaml");
   const app = compose.services.control;
-  assert.equal(app.image, "worldsim/ws:test");
-  assert.deepEqual(app.command, ["node", "/opt/control-app/server.js"]);
+  assert.equal(app.image, "worldsim/control:test");
   assert.equal(app.environment.PORT, "8080");
-  assert.ok(app.volumes.some((v: string) => v.endsWith(":/opt/control-app:ro")), app.volumes.join(","));
-  assert.ok(app.volumes.includes("shared:/mnt/shared"));
+  assert.deepEqual(app.volumes, ["shared:/mnt/shared"]);
   assert.equal(app.depends_on["shared-init"].condition, "service_completed_successfully");
   assert.ok(!("ports" in app));
   for (const id of ["ws-endo", "ws-mori"]) {

@@ -18,9 +18,24 @@ infrastructure:
         model: haiku
         persona: 社内の業務を手伝う。社内のことは知らないので、分からないことは聞き返す。
     control:
-      kind: web_app
-      path: ../fixtures/control-app/app
-      port: 8080
+      kind: app
+      dir: ../fixtures/control-app/app
+      web:
+        port: 8080
+      containers:
+        web:
+          build: .
+          # 端末の利用者と同じ持ち主で、共有フォルダーに書く
+          user: "1001:1001"
+          environment:
+            PORT: "8080"
+          volumes:
+            - shared:/mnt/shared
+          healthcheck:
+            test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/').then(()=>process.exit(0),()=>process.exit(1))"]
+            interval: 1s
+            timeout: 3s
+            retries: 60
     mailpit:
       kind: mailpit
     shared:

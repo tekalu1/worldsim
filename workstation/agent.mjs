@@ -561,6 +561,12 @@ async function sysOp(op, a) {
       await probe.close();
     }
   }
+  // 世界の中からの呼び出し（アプリが立ち上がったかの確かめと、準備・権限の手）
+  if (op === "sys.http") {
+    // リダイレクトは追わない（ログインの画面へ移すアプリは、3xx が返れば立っている）
+    const r = await fetch(a.url, { method: a.method ?? "GET", headers: a.headers, body: a.body, redirect: "manual", signal: AbortSignal.timeout(a.timeoutMs ?? 10000) });
+    return { status: r.status, text: (await r.text()).slice(0, 2000) };
+  }
   if (op === "sys.files_list") {
     const out = [];
     const walk = (d) => {
