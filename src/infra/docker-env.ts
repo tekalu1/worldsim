@@ -202,10 +202,10 @@ export class DockerEnvironment implements Environment {
 
   /** AI の代役の返事が終わるのを待つ。待ったら true（予定が変わったかもしれない）。 */
   async settle(): Promise<boolean> {
-    if (!this.relay) return false;
     const since = Date.now() - this.lastPressWall;
-    if (since < 400) await sleep(400 - since); // 送信から依頼が中継に届くまでの間
-    if (!this.relay.busy) return false;
+    // 押してから、依頼が中継に届くまで・アプリが通知のメールを出すまでの間
+    if (since < 1000) await sleep(1000 - since);
+    if (!this.relay?.busy) return false;
     await this.relay.settle();
     await sleep(800); // 返事が画面に流れ終わるまで
     return true;
