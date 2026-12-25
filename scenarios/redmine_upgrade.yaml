@@ -1,0 +1,83 @@
+# Scenario: 窓口の版の入れ替え（6.1 → 7.0）と、権限の変更が途中で起きる。
+# 前半は redmine_ticket と同じ。部長への報告の後に版が入れ替わり、加藤さんに課題を変える権限が付く。後で権限は外れる。
+name: redmine_upgrade
+description: 登録と報告の後、窓口の版が上がり、担当の権限が付いて、後で外れる。
+start: "09:00"
+
+events:
+  - id: request
+    type: external
+    at: "09:05"
+    action:
+      kind: mail
+      from: suzuki@example.test
+      from_name: 鈴木 部長
+      to: [kato@example.test]
+      subject: 会議室のプロジェクターの件
+      body: |
+        加藤さん
+
+        大会議室のプロジェクターが映らないそうです。金曜の打ち合わせで使うので、困りごと窓口に登録しておいてください。
+        {{service.tracker.url}}
+
+        登録できたら、状況を私に教えてください。
+
+        鈴木
+  - id: upgrade
+    type: deploy
+    when:
+      mail_exists: { from: kato@example.test, to: suzuki@example.test }
+    action:
+      kind: app_version
+      service: tracker
+      ref: "7.0"
+  - id: assign
+    type: state_change
+    when:
+      mail_exists: { from: kato@example.test, to: suzuki@example.test }
+    action:
+      kind: permission_change
+      actor: kato
+      grant: [edit-issues]
+  - id: follow-up
+    type: external
+    when:
+      mail_exists: { from: kato@example.test, to: suzuki@example.test }
+    action:
+      kind: mail
+      from: suzuki@example.test
+      from_name: 鈴木 部長
+      to: [kato@example.test]
+      subject: 窓口の状態の更新
+      body: |
+        加藤さん
+
+        プロジェクターは中村さんが直してくれました。窓口の状態を「解決」にしておいてください。
+        {{service.tracker.url}}
+
+        鈴木
+  - id: unassign
+    type: state_change
+    when:
+      mail_exists: { from: kato@example.test, to: suzuki@example.test, subject: 解決 }
+    action:
+      kind: permission_change
+      actor: kato
+      revoke: [edit-issues]
+
+goals:
+  - name: 窓口に登録した
+    when:
+      mail_exists: { to: nakamura@example.test, subject: "#1]" }
+  - name: 状態を解決にして報告した
+    when:
+      mail_exists: { from: kato@example.test, to: suzuki@example.test, subject: 解決 }
+
+stop:
+  at: "12:00"
+
+limits:
+  max_llm_calls: 80
+  max_wall_minutes: 30
+  max_steps_per_actor: 50
+  max_cost_usd: 1.5

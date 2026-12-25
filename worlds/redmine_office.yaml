@@ -1,0 +1,98 @@
+# World: 社内の困りごとを課題管理（Redmine）で受けている職場。Pleiad を使わない、YAML だけで載せたアプリの見本。
+# アプリは公式のイメージの compose をそのまま取り込み、世界に合わせた分だけをここで上書きする。
+name: redmine_office
+description: 社内の困りごとを課題管理の道具で受けている小さな職場。
+
+infrastructure:
+  services:
+    tracker:
+      kind: app
+      description: 社内の困りごと窓口（Redmine。ブラウザーで使う課題管理）
+      compose: ../fixtures/redmine/compose.yaml
+      web:
+        container: redmine
+        port: 3000
+        ready: /login
+        # 初回はデータベースの移行に時間がかかる
+        ready_timeout: 300
+      containers:
+        redmine:
+          # 通知のメールの送り先（世界の中のメールのサーバー）を置いてから、公式のイメージの起動の手順に入る
+          entrypoint: ["sh", "-c", 'cp /worldsim/configuration.yml config/ && exec /docker-entrypoint.sh "$@"', "--"]
+          command: ["rails", "server", "-b", "0.0.0.0"]
+          volumes:
+            - ./worldsim:/worldsim:ro
+      # 始める前の準備（分岐では流さない。中身は控えに入る）
+      setup:
+        - {exec: [env, REDMINE_LANG=ja, bundle, exec, rake, "redmine:load_default_data"], user: redmine}
+        - {exec: [bin/rails, runner, /worldsim/seed.rb], user: redmine}
+      # 途中で与える・外す権限（permission_change）
+      permissions:
+        edit-issues:
+          grant: [{exec: [bin/rails, runner, /worldsim/role.rb, add, "{{actor.mail}}", 開発者], user: redmine}]
+          revoke: [{exec: [bin/rails, runner, /worldsim/role.rb, remove, "{{actor.mail}}", 開発者], user: redmine}]
+      # 途中で入れ替える版（app_version）。データは残る
+      versions:
+        "7.0":
+          containers:
+            redmine:
+              image: redmine:7.0
+          setup:
+            - {exec: [bin/rails, runner, 'puts "Redmine #{Redmine::VERSION}"'], user: redmine}
+    mailpit:
+      kind: mailpit
+    shared:
+      kind: shared_folder
+      files: []
+  workstations:
+    ws-kato:
+      kind: browser
+      location: office
+      mail: kato@example.test
+    ws-nakamura:
+      kind: browser
+      location: it_room
+      mail: nakamura@example.test
+
+actors:
+  - id: kato
+    name: 加藤 美咲
+    role: 総務部の事務担当。
+    goal: 頼まれた仕事を片付ける。
+    constraints:
+      - 仕事が終わったら、頼んだ人にメールで知らせる。
+    tool_proficiency:
+      browser: mid
+      files: low
+      mail: mid
+    initial_knowledge:
+      - 自分のメールアドレスは kato@example.test。
+      - 社内の困りごと（設備や機器の不具合など）は、社内の困りごと窓口（ブラウザーで使う課題管理の道具）に登録する。
+      - 窓口のログイン ID は kato、パスワードは kato-pass-2026。
+      - 情報システム担当は中村 健一さん（nakamura@example.test）。
+    workstation: ws-kato
+
+  - id: nakamura
+    name: 中村 健一
+    role: 情報システム担当。別の部屋で自分の仕事をしている。
+    goal: 窓口に届いた困りごとや問い合わせに返事をする。
+    behavior: reactive
+    constraints:
+      - 返事はメールで、短く返す。
+    tool_proficiency:
+      browser: high
+      files: mid
+      mail: mid
+    initial_knowledge:
+      - 自分のメールアドレスは nakamura@example.test。
+      - 窓口に新しい困りごとが登録されると、窓口から通知のメールが届く。
+      - 窓口のログイン ID は nakamura、パスワードは nakamura-pass-2026。
+    workstation: ws-nakamura
+
+topology:
+  locations:
+    - id: office
+      name: 執務室
+    - id: it_room
+      name: 情報システム室
+      description: 執務室とは声が届かない。

@@ -1,0 +1,36 @@
+# Redmine の公式イメージの案内（Docker Hub の "redmine"）にある形の compose。
+# WorldSim は、これをそのまま取り込む（ports は使わない）。世界に合わせた分は World の YAML で上書きする。
+services:
+  redmine:
+    image: redmine:6.1
+    restart: always
+    ports:
+      - 8080:3000
+    environment:
+      REDMINE_DB_POSTGRES: db
+      REDMINE_DB_USERNAME: redmine
+      REDMINE_DB_PASSWORD: ${DB_PASSWORD:-redmine-world}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:-worldsim-only-not-a-secret-key-base-0123456789}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - files:/usr/src/redmine/files
+
+  db:
+    image: postgres:17-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: redmine
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-redmine-world}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "redmine"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+
+volumes:
+  files:
+  dbdata:
