@@ -2,8 +2,8 @@
 // 原則: Checkpoint は「時刻 t の世界の状態 = ただの新しい初期状態」。分岐は「World@t を初期状態にして、Scenario の t 以降のイベントを流す」Run の指定。
 // World / Scenario の定義には何も足さない（Checkpoint は Run の成果物）。
 //
-// 取るもの: 名前付きボリューム全部（Pleiad のデータ・共有フォルダー・各自のホーム・Mailpit）/ Actor の記憶と状態 /
-//           エンジンの予定（未発火のイベント）と仮想時計 / ブラウザーの状態（cookie・localStorage・開いている URL）。
+// 取るもの: 名前付きボリューム全部（アプリのデータ・共有フォルダー・各自のホーム・Mailpit）/ アプリの今の版とトークン /
+//           Actor の記憶と状態 / エンジンの予定（未発火のイベント）と仮想時計 / ブラウザーの状態（cookie・localStorage・開いている URL）。
 // 一貫して取るため、取る間は動いているコンテナを docker pause で固める。
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -14,7 +14,7 @@ import { docker, dockerOk, exec } from "./infra/docker.ts";
 import { toSlash, type Infra } from "./infra/infra.ts";
 import { formatClock, parseClock, type Scenario, type ScenarioEvent } from "./core/schema.ts";
 
-export const CHECKPOINT_SCHEMA = 1;
+export const CHECKPOINT_SCHEMA = 2;
 
 export function runIdWithoutTrialSuffix(runId: string, trial: number | null, dir?: string | null): string {
   if (trial == null) return runId;
@@ -97,11 +97,6 @@ export class CheckpointPlan {
 
 // ---------------------------------------------------------------------------------------------
 // 世界の観測（ボリュームの中身を、動いているサービスを介さずに読む）。取った時と戻した直後に同じ関数で読み、突き合わせる。
-export interface TableDigest {
-  rows: number;
-  digest: string;
-  error?: string;
-}
 export interface FileDigest {
   path: string;
   size: number;
@@ -109,28 +104,23 @@ export interface FileDigest {
 }
 export interface Observation {
   shared: FileDigest[];
-  pleiad: { files: FileDigest[]; tables: Record<string, TableDigest> };
-  mailpit: { tables: Record<string, TableDigest>; mail_count: number | null };
+  /** ボリュームごとの、全部のファイル（パスと中身）をまとめた sha256。 */
+  volumes: Record<string, { files: number; sha256: string }>;
+  mail_count: number | null;
 }
 
-/** 観測の見方を安定させるため、起動のたびに書き換わるもの（pid・起動時刻・トークンを持つもの）は比べない。 */
-export const VOLATILE_PLEIAD_FILES = new Set(["/control.json", "/pleiad.lock"]);
-export const VOLATILE_PLEIAD_TABLES = new Set<string>(["mcp_processes", "mcp_tool_cache", "usage_meta"]);
-
-// Pleiad のイメージ（Node 22）の中で、読み取り専用で渡したボリュームを読む。SQLite は /tmp に写して開く（ボリュームには書かない）。
+// 端末のイメージの node で、読み取り専用で渡したボリュームを読む。SQLite は /tmp に写して開く（ボリュームには書かない）。
 const OBSERVE_SRC = [
   'import { DatabaseSync } from "node:sqlite";',
   'import fs from "node:fs";',
   'import path from "node:path";',
   'import { createHash } from "node:crypto";',
   "const sha = (b) => createHash('sha256').update(b).digest('hex');",
-  "const walk = (dir, base, out, skipDb) => {",
-  "  if (!fs.existsSync(dir)) return out;",
+  "const walk = (dir, base, out) => {",
   "  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {",
   "    const p = path.join(dir, e.name);",
-  "    if (e.isDirectory()) walk(p, base, out, skipDb);",
+  "    if (e.isDirectory()) walk(p, base, out);",
   "    else if (e.isFile()) {",
-  "      if (skipDb && /[.]db(-wal|-shm|-journal)?$/.test(e.name)) continue;",
   "      const b = fs.readFileSync(p);",
   "      out.push({ path: '/' + path.relative(base, p).split(path.sep).join('/'), size: b.length, sha256: sha(b) });",
   "    }",
@@ -138,49 +128,30 @@ const OBSERVE_SRC = [
   "  out.sort((a, b) => (a.path < b.path ? -1 : 1));",
   "  return out;",
   "};",
-  "const repl = (k, v) => (v instanceof Uint8Array ? 'b64:' + Buffer.from(v).toString('base64') : typeof v === 'bigint' ? 'n:' + v.toString() : v);",
-  "const tables = (dbPath, name) => {",
-  "  if (!fs.existsSync(dbPath)) return null;",
-  "  fs.mkdirSync('/tmp/obs', { recursive: true });",
-  "  fs.copyFileSync(dbPath, '/tmp/obs/' + name);",
-  "  if (fs.existsSync(dbPath + '-wal')) fs.copyFileSync(dbPath + '-wal', '/tmp/obs/' + name + '-wal');",
-  "  const db = new DatabaseSync('/tmp/obs/' + name);",
-  "  const out = {};",
-  "  const names = db.prepare(\"select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name\").all();",
-  "  for (const r of names) {",
-  "    try {",
-  "      let rows;",
-  "      try { rows = db.prepare('select * from \"' + r.name + '\" order by rowid').all(); } catch { rows = db.prepare('select * from \"' + r.name + '\"').all(); }",
-  "      const h = createHash('sha256');",
-  "      for (const row of rows) h.update(JSON.stringify(row, repl) + '\\n');",
-  "      out[r.name] = { rows: rows.length, digest: h.digest('hex').slice(0, 16) };",
-  "    } catch (e) { out[r.name] = { rows: -1, digest: '', error: String(e.message || e).slice(0, 120) }; }",
-  "  }",
-  "  db.close();",
-  "  return out;",
-  "};",
-  "const mp = tables('/obs/mailpit/mailpit.db', 'mailpit.db');",
-  "const result = {",
-  "  shared: walk('/obs/shared', '/obs/shared', [], false),",
-  "  pleiad: { files: walk('/obs/pleiad-data', '/obs/pleiad-data', [], true), tables: tables('/obs/pleiad-data/pleiad.db', 'pleiad.db') || {} },",
-  "  mailpit: { tables: mp || {}, mail_count: mp && mp.mailbox ? mp.mailbox.rows : null },",
-  "};",
+  "const result = { shared: [], volumes: {}, mail_count: null };",
+  "for (const key of fs.readdirSync('/obs')) {",
+  "  const files = walk('/obs/' + key, '/obs/' + key, []);",
+  "  if (key === 'shared') result.shared = files;",
+  "  result.volumes[key] = { files: files.length, sha256: sha(files.map((f) => f.path + ' ' + f.sha256).join('\\n')) };",
+  "}",
+  "const db = '/obs/mailpit-data/mailpit.db';",
+  "if (fs.existsSync(db)) {",
+  "  fs.copyFileSync(db, '/tmp/mailpit.db');",
+  "  if (fs.existsSync(db + '-wal')) fs.copyFileSync(db + '-wal', '/tmp/mailpit.db-wal');",
+  "  const d = new DatabaseSync('/tmp/mailpit.db');",
+  "  try { result.mail_count = d.prepare('select count(*) as n from mailbox').get().n; } catch {}",
+  "  d.close();",
+  "}",
   "console.log(JSON.stringify(result));",
 ].join("\n");
 
 export async function observeVolumes(infra: Infra): Promise<{ observation: Observation; ms: number }> {
   const t0 = Date.now();
-  const r = await exec(
-    "docker",
-    [
-      "run", "--rm", "-i", "--user", "0", "--network", "none", "--entrypoint", "node",
-      "-v", `${infra.volumeName("pleiad-data")}:/obs/pleiad-data:ro`,
-      "-v", `${infra.volumeName("mailpit-data")}:/obs/mailpit:ro`,
-      "-v", `${infra.volumeName("shared")}:/obs/shared:ro`,
-      infra.pleiadImage, "--no-warnings", "--input-type=module", "-",
-    ],
-    { timeoutMs: 120_000, input: OBSERVE_SRC },
-  );
+  const mounts = infra.volumeKeys().flatMap((k) => ["-v", `${infra.volumeName(k)}:/obs/${k}:ro`]);
+  const r = await exec("docker", ["run", "--rm", "-i", "--user", "0", "--network", "none", "--entrypoint", "node", ...mounts, infra.workstationImage, "--no-warnings", "--input-type=module", "-"], {
+    timeoutMs: 300_000,
+    input: OBSERVE_SRC,
+  });
   if (r.code !== 0) throw new Error(`世界の観測に失敗: ${(r.stderr || r.stdout).slice(-600)}`);
   const line = r.stdout.trim().split("\n").pop() ?? "{}";
   return { observation: JSON.parse(line) as Observation, ms: Date.now() - t0 };
@@ -192,9 +163,9 @@ export interface CheckItem {
   detail: string;
 }
 
-function diffFiles(a: FileDigest[], b: FileDigest[], skip: Set<string> = new Set()): string[] {
-  const ma = new Map(a.filter((f) => !skip.has(f.path)).map((f) => [f.path, f]));
-  const mb = new Map(b.filter((f) => !skip.has(f.path)).map((f) => [f.path, f]));
+function diffFiles(a: FileDigest[], b: FileDigest[]): string[] {
+  const ma = new Map(a.map((f) => [f.path, f]));
+  const mb = new Map(b.map((f) => [f.path, f]));
   const out: string[] = [];
   for (const [p, f] of ma) {
     const g = mb.get(p);
@@ -205,28 +176,17 @@ function diffFiles(a: FileDigest[], b: FileDigest[], skip: Set<string> = new Set
   return out;
 }
 
-function diffTables(a: Record<string, TableDigest>, b: Record<string, TableDigest>, skip: Set<string>): string[] {
-  const out: string[] = [];
-  for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
-    if (skip.has(name)) continue;
-    const x = a[name];
-    const y = b[name];
-    if (!x || !y) out.push(`${name}: 片方にしか無い`);
-    else if (x.rows !== y.rows || x.digest !== y.digest) out.push(`${name}: ${x.rows} 行 → ${y.rows} 行（中身 ${x.digest === y.digest ? "同じ" : "違う"}）`);
-  }
-  return out;
-}
-
 /** 取った時の観測 a と、戻した後の観測 b を、項目ごとに突き合わせる。 */
 export function compareObservations(a: Observation, b: Observation): CheckItem[] {
   const items: CheckItem[] = [];
   const add = (name: string, diffs: string[], okDetail: string) => items.push({ name, ok: diffs.length === 0, detail: diffs.length ? diffs.slice(0, 6).join(" / ") : okDetail });
   add("共有フォルダーのファイル（パス・sha256）", diffFiles(a.shared, b.shared), `${a.shared.length} 件が一致`);
-  add("メールの件数", a.mailpit.mail_count === b.mailpit.mail_count ? [] : [`${a.mailpit.mail_count} → ${b.mailpit.mail_count}`], `${a.mailpit.mail_count} 通`);
-  add("Mailpit の DB の全表（行の中身）", diffTables(a.mailpit.tables, b.mailpit.tables, new Set()), `${Object.keys(a.mailpit.tables).length} 表が一致`);
-  const conv = ["sessions", "session_fields", "conversations"].map((t) => `${t}=${a.pleiad.tables[t]?.rows ?? "-"}`).join(" ");
-  add("Pleiad の DB（会話ほか全表の行の中身）", diffTables(a.pleiad.tables, b.pleiad.tables, VOLATILE_PLEIAD_TABLES), `${Object.keys(a.pleiad.tables).length} 表が一致（${conv}）`);
-  add("Pleiad のデータフォルダーの JSON など", diffFiles(a.pleiad.files, b.pleiad.files, VOLATILE_PLEIAD_FILES), `${a.pleiad.files.length} 件が一致`);
+  add("メールの件数", a.mail_count === b.mail_count ? [] : [`${a.mail_count} → ${b.mail_count}`], `${a.mail_count} 通`);
+  for (const key of new Set([...Object.keys(a.volumes), ...Object.keys(b.volumes)])) {
+    const x = a.volumes[key];
+    const y = b.volumes[key];
+    add(`ボリュームの中身: ${key}`, x && y && x.sha256 === y.sha256 ? [] : [x && y ? `${x.files} ファイル → ${y.files} ファイル（中身が違う）` : "片方にしか無い"], `${x?.files ?? 0} ファイルが一致`);
+  }
   return items;
 }
 
@@ -272,7 +232,9 @@ export interface CheckpointManifest {
   engine: EngineSnapshot;
   fired_events: string[];
   pending_events: string[];
-  images: { pleiad: string; workstation: string; desktop: string | null };
+  images: { apps: Record<string, string>; workstation: string; desktop: string | null };
+  /** 取った時のアプリの版（始めの版でないものだけ）。戻すときはこの版で立てる。 */
+  app_versions: Record<string, string>;
   volumes: Record<string, { file: string; bytes: number; raw_kb: number | null; sha256: string }>;
   state_file: string;
   observed: Observation;
@@ -302,7 +264,7 @@ export interface CaptureInput {
   /** 親の resolved_world.json / scenario.json を Checkpoint の中に写す（--from で World を指定しなくてよい）。 */
   resolvedWorldJson: string;
   scenarioJson: string;
-  token: string;
+  tokens: Record<string, string>;
 }
 
 const sha256Text = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -368,11 +330,11 @@ export async function captureCheckpoint(i: CaptureInput): Promise<CheckpointMani
   }
 
   // 3) Actor・エンジン・ブラウザーの状態。
-  //    Pleiad のトークンは世界の中だけで通る使い捨て（Mailpit のメールの URL にも入っている）。戻すときに同じトークンで Pleiad を起こすので、別ファイルに分けて残す
+  //    アプリのトークンは世界の中だけで通る使い捨て（メールの URL にも入っている）。戻すときに同じトークンで起こすので、別ファイルに分けて残す
   const state: CheckpointState = { actors: i.actors, heard: i.heard, baseline_files: i.baselineFiles, shared_start: i.sharedStart, browsers, parent_counters: i.counters };
   const stateText = JSON.stringify(state);
   fs.writeFileSync(path.join(dir, "state.json"), stateText);
-  fs.writeFileSync(path.join(dir, "secret.json"), JSON.stringify({ pleiad_token: i.token }));
+  fs.writeFileSync(path.join(dir, "secret.json"), JSON.stringify({ tokens: i.tokens }));
   fs.writeFileSync(path.join(dir, "resolved_world.json"), i.resolvedWorldJson);
   fs.writeFileSync(path.join(dir, "scenario.json"), i.scenarioJson);
   const stateBytes = Buffer.byteLength(stateText);
@@ -389,7 +351,8 @@ export async function captureCheckpoint(i: CaptureInput): Promise<CheckpointMani
     engine: { ...i.engine, now: i.vnow },
     fired_events: [...i.firedEvents],
     pending_events: [...i.pendingEvents],
-    images: { pleiad: i.infra.pleiadImage, workstation: i.infra.workstationImage, desktop: i.infra.hasDesktopWorkstation() ? i.infra.desktopWorkstationImage : null },
+    images: { apps: i.infra.appImages(), workstation: i.infra.workstationImage, desktop: i.infra.hasDesktopWorkstation() ? i.infra.desktopWorkstationImage : null },
+    app_versions: { ...i.infra.appVersions },
     volumes,
     state_file: "state.json",
     observed,
@@ -409,8 +372,8 @@ export interface LoadedCheckpoint {
   stateText: string;
   resolvedWorldJson: string;
   scenarioJson: string;
-  /** 取った世界の Pleiad のトークン（使い捨て。戻す Pleiad に AGENT_HOST_TOKEN で渡す）。 */
-  pleiadToken: string;
+  /** 取った世界のアプリのトークン（使い捨て。戻すときに同じ値で起こす）。 */
+  tokens: Record<string, string>;
 }
 
 export function loadCheckpoint(dir: string): LoadedCheckpoint {
@@ -425,7 +388,7 @@ export function loadCheckpoint(dir: string): LoadedCheckpoint {
     stateText: fs.readFileSync(path.join(d, manifest.state_file), "utf8"),
     resolvedWorldJson: fs.readFileSync(path.join(d, "resolved_world.json"), "utf8"),
     scenarioJson: fs.readFileSync(path.join(d, "scenario.json"), "utf8"),
-    pleiadToken: (JSON.parse(fs.readFileSync(path.join(d, "secret.json"), "utf8")) as { pleiad_token: string }).pleiad_token,
+    tokens: (JSON.parse(fs.readFileSync(path.join(d, "secret.json"), "utf8")) as { tokens: Record<string, string> }).tokens,
   };
 }
 

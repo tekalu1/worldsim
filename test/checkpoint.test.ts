@@ -106,32 +106,22 @@ test("分岐: World@t を初期状態に、Scenario の t 以降のイベント�
 
 const obs = (): Observation => ({
   shared: [{ path: "/a.txt", size: 3, sha256: "aa" }],
-  pleiad: {
-    files: [
-      { path: "/api-keys.json", size: 10, sha256: "k1" },
-      { path: "/control.json", size: 10, sha256: "volatile1" },
-    ],
-    tables: { sessions: { rows: 2, digest: "d1" }, mcp_processes: { rows: 1, digest: "pid1" } },
-  },
-  mailpit: { tables: { mailbox: { rows: 3, digest: "m1" } }, mail_count: 3 },
+  volumes: { shared: { files: 1, sha256: "s1" }, "tracker-db": { files: 40, sha256: "d1" } },
+  mail_count: 3,
 });
 
-test("戻した世界の観測を取った時と突き合わせる（起動のたびに変わるものは除く）", () => {
+test("戻した世界の観測を取った時と突き合わせる", () => {
   const a = obs();
   const b = obs();
   assert.ok(compareObservations(a, b).every((c) => c.ok));
-  // 起動のたびに変わる表・ファイルは無視する
-  b.pleiad.tables.mcp_processes = { rows: 5, digest: "pid2" };
-  b.pleiad.files[1].sha256 = "volatile2";
-  assert.ok(compareObservations(a, b).every((c) => c.ok));
-  // 共有ファイルの中身・メールの件数・会話の表が違えば、その項目が落ちる
+  // 共有ファイルの中身・メールの件数・アプリのデータが違えば、その項目が落ちる
   b.shared[0].sha256 = "bb";
-  b.mailpit.mail_count = 4;
-  b.pleiad.tables.sessions = { rows: 3, digest: "d2" };
+  b.mail_count = 4;
+  b.volumes["tracker-db"] = { files: 41, sha256: "d2" };
   const bad = compareObservations(a, b).filter((c) => !c.ok);
   assert.deepEqual(
     bad.map((c) => c.name),
-    ["共有フォルダーのファイル（パス・sha256）", "メールの件数", "Pleiad の DB（会話ほか全表の行の中身）"],
+    ["共有フォルダーのファイル（パス・sha256）", "メールの件数", "ボリュームの中身: tracker-db"],
   );
   assert.match(bad[0].detail, /a\.txt: 中身が違う/);
 });

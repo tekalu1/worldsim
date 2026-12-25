@@ -1,18 +1,11 @@
-// どのアプリでも使う部品: メールのサーバー（mailpit）・小さな Web アプリ（web_app）・共有フォルダー（shared_folder）。
+// どの世界でも使う部品: メールのサーバー（mailpit）・共有フォルダー（shared_folder）。
+// 組み込みの入口（src/embed）もここを読むので、重いもの（コンテナの書き方など）は読み込まない。載せるアプリは app.ts。
 import { z } from "zod";
 import type { ServiceKind, WorldParts } from "../core/parts.ts";
 import type { World } from "../core/schema.ts";
 
 export const MailpitServiceSchema = z.object({ kind: z.literal("mailpit") });
 export type MailpitService = z.infer<typeof MailpitServiceSchema>;
-
-export const WebAppServiceSchema = z.object({
-  kind: z.literal("web_app"),
-  /** 小さな対象 Web アプリの置き場（World YAML からの相対パス可）。server.js を workstation イメージの node で動かす。 */
-  path: z.string(),
-  port: z.number().int().default(8080),
-});
-export type WebAppService = z.infer<typeof WebAppServiceSchema>;
 
 export const SharedFolderServiceSchema = z.object({
   kind: z.literal("shared_folder"),
@@ -28,7 +21,6 @@ export const SharedFolderServiceSchema = z.object({
 export type SharedFolderService = z.infer<typeof SharedFolderServiceSchema>;
 
 export const mailpitKind: ServiceKind<MailpitService> = { kind: "mailpit", schema: MailpitServiceSchema, tool: "メール" };
-export const webAppKind: ServiceKind<WebAppService> = { kind: "web_app", schema: WebAppServiceSchema, describe: (name) => `${name}（ブラウザーで使う業務アプリ）` };
 export const sharedFolderKind: ServiceKind<SharedFolderService> = { kind: "shared_folder", schema: SharedFolderServiceSchema, tool: "共有フォルダー" };
 
 /** 世界の中の、ある種類のサービス（id 付き）。 */
@@ -37,5 +29,5 @@ export function servicesOfKind<S>(world: World, kind: string): [string, S][] {
 }
 
 export function registerBasics(parts: WorldParts): WorldParts {
-  return parts.service(mailpitKind).service(webAppKind).service(sharedFolderKind);
+  return parts.service(mailpitKind).service(sharedFolderKind);
 }

@@ -3,11 +3,13 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { ResolvedWorld } from "../load.ts";
-import { containerName, generateCompose, projectName } from "./compose.ts";
+import { appServiceName, appVolumeKey, containerName, generateCompose, projectName, type ComposeApp } from "./compose.ts";
 import { docker, dockerOk, exec } from "./docker.ts";
 import { connectWorkstation, type RpcClient } from "./rpc.ts";
 import { applyStandIn, SETUP_FILE, standInHash, type AiStandIn } from "../standin.ts";
 import { workstationApps } from "../core/schema.ts";
+import { INITIAL_VERSION, type AppSpec, type Step } from "../parts/app.ts";
+import type { BuildSpec, ContainerSpec, Mount } from "../parts/containers.ts";
 import type { PleiadService } from "../parts/pleiad.ts";
 
 export function findRoot(from = process.cwd()): string {
@@ -34,41 +36,79 @@ export function gitResolveRef(repo: string, ref: string): string | null {
 }
 
 export interface Timings {
-  pleiad_build_ms: number | null;
-  pleiad_build_cached: boolean;
+  app_images_ms: number | null;
+  app_images_cached: boolean;
   workstation_build_ms: number | null;
   workstation_build_cached: boolean;
   desktop_workstation_build_ms: number | null;
   desktop_workstation_build_cached: boolean;
   compose_up_ms: number | null;
   workstations_ready_ms: number | null;
+  apps_ready_ms: number | null;
+  setup_ms: number | null;
   up_to_ready_ms: number | null;
   down_volumes_ms: number | null;
   reset_total_ms: number | null;
+}
+
+export interface StepResult {
+  step: string;
+  ok: boolean;
+  detail: string;
+}
+
+const sha = (s: string, n = 12) => createHash("sha256").update(s).digest("hex").slice(0, n);
+const tail = (s: string, n = 600) => s.trim().slice(-n);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** イメージの名前。取ってくるものはそのまま、作るものは作り方から決める。 */
+export function imageTag(appId: string, name: string, c: ContainerSpec, recipeHash = ""): string {
+  const b = c.build;
+  if (!b) return c.image!;
+  // WorldSim の Dockerfile で作るものは、Dockerfile を直したら作り直すように中身のハッシュも入れる
+  if (b.recipe) return `worldsim/${b.recipe}:${(b.ref ?? "").slice(0, 12)}${recipeHash ? `-d${recipeHash}` : ""}${b.stand_in ? `-si${standInHash(b.stand_in)}` : ""}`;
+  return `worldsim/app-${appId}-${name.toLowerCase()}:${sha(JSON.stringify(b))}`;
+}
+
+/** イメージが宣言している置き場のうち、書き忘れているものにも名前付きボリュームを当てる（版の入れ替えと分岐で消えないように）。 */
+export function coverImageVolumes(name: string, c: ContainerSpec, declared: string[]): ContainerSpec {
+  const covered = new Set([...c.volumes.map((m) => m.target), ...(c.tmpfs ?? [])]);
+  const extra: Mount[] = declared
+    .map((p) => p.replace(/(.)\/+$/, "$1"))
+    .filter((p) => !covered.has(p))
+    .sort()
+    .map((target) => ({ type: "volume", source: `${name}${target.replace(/[^A-Za-z0-9]+/g, "-")}`.toLowerCase(), target, read_only: false }));
+  return extra.length ? { ...c, volumes: [...c.volumes, ...extra] } : c;
 }
 
 export class Infra {
   readonly project: string;
   readonly composeFile: string;
   readonly timings: Timings = {
-    pleiad_build_ms: null,
-    pleiad_build_cached: false,
+    app_images_ms: null,
+    app_images_cached: false,
     workstation_build_ms: null,
     workstation_build_cached: false,
     desktop_workstation_build_ms: null,
     desktop_workstation_build_cached: false,
     compose_up_ms: null,
     workstations_ready_ms: null,
+    apps_ready_ms: null,
+    setup_ms: null,
     up_to_ready_ms: null,
     down_volumes_ms: null,
     reset_total_ms: null,
   };
-  pleiadImage = "";
   workstationImage = "";
   desktopWorkstationImage = "";
+  /** アプリごとの今の版（書かれていなければ始めの版）。分岐では控えの版にする。 */
+  appVersions: Record<string, string> = {};
+  /** URL に持つトークン（アプリごと）。分岐では控えの値に固定する。 */
+  tokens: Record<string, string> = {};
   private outDir: string;
   private rpcs = new Map<string, RpcClient>();
-  private pleiadToken: string | null = null;
+  private imageVolumes = new Map<string, string[]>();
+  private usedVolumes = new Set<string>();
 
   constructor(
     private rw: ResolvedWorld,
@@ -76,6 +116,7 @@ export class Infra {
     outDir: string,
     private root = findRoot(),
   ) {
+    if (!rw.resolved.apps) throw new Error("この記録の resolved_world.json は前の版の形で、世界を立て直せない。実走し直して記録を作る");
     this.outDir = path.resolve(outDir); // compose の bind mount は絶対パスが要る
     this.project = projectName(runId);
     this.composeFile = path.join(outDir, "compose.yaml");
@@ -84,24 +125,25 @@ export class Infra {
   private get services() {
     return this.rw.world.infrastructure.services;
   }
-  get pleiadId(): string {
-    return Object.keys(this.services).find((k) => this.services[k].kind === "pleiad")!;
+  get apps(): Record<string, AppSpec> {
+    return this.rw.resolved.apps;
   }
   get mailId(): string {
     return Object.keys(this.services).find((k) => this.services[k].kind === "mailpit")!;
   }
-  get pleiadPort(): number {
-    const s = this.services[this.pleiadId];
-    return s.kind === "pleiad" ? (s as unknown as PleiadService).port : 7420;
+  /** Pleiad のサービスの id（無い世界では undefined）。 */
+  get pleiadId(): string {
+    return Object.keys(this.services).find((k) => this.services[k].kind === "pleiad")!;
   }
   get standIn(): AiStandIn | undefined {
     const s = this.services[this.pleiadId];
-    return s.kind === "pleiad" ? (s as unknown as PleiadService).ai_stand_in : undefined;
+    return s?.kind === "pleiad" ? (s as unknown as PleiadService).ai_stand_in : undefined;
   }
   /** Pleiad のトークン（世界の中の管理者の設定にだけ使う。記録には残さない）。 */
   get token(): string {
-    if (!this.pleiadToken) throw new Error("Pleiad のトークンが未取得");
-    return this.pleiadToken;
+    const t = this.tokens[this.pleiadId];
+    if (!t) throw new Error("Pleiad のトークンが未取得");
+    return t;
   }
 
   /** 管理者が前もって済ませた設定を、Pleiad の中から置く（条件 B など）。 */
@@ -115,8 +157,43 @@ export class Infra {
   }
   container = (svc: string) => containerName(this.runId, svc);
 
-  /** イメージの名前だけを決める（ビルドしない）。 */
-  private imageNames(): { wsDir: string; short: string; siSuffix: string } {
+  private tag(appId: string, name: string, c: ContainerSpec): string {
+    const recipe = c.build?.recipe;
+    return imageTag(appId, name, c, recipe ? sha(fs.readFileSync(path.join(this.root, "docker", `${recipe}.Dockerfile`), "utf8"), 8) : "");
+  }
+
+  /** いまの版のコンテナ。 */
+  containersOf(appId: string, version = this.appVersions[appId] ?? INITIAL_VERSION): Record<string, ContainerSpec> {
+    const app = this.apps[appId];
+    if (version === INITIAL_VERSION) return app.containers;
+    const v = app.versions[version];
+    if (!v) throw new Error(`${appId} に版 ${version} が無い（${[INITIAL_VERSION, ...Object.keys(app.versions)].join(", ")}）`);
+    return v.containers;
+  }
+
+  /** いまの版の「アプリの id/コンテナ」→ イメージ。 */
+  appImages(): Record<string, string> {
+    return Object.fromEntries(
+      Object.keys(this.apps).flatMap((id) => Object.entries(this.containersOf(id)).map(([name, c]) => [appServiceName(id, name, this.apps[id].web.container), this.tag(id, name, c)])),
+    );
+  }
+
+  /** 世界に立てうる全部の版のコンテナ（イメージは始める前にそろえる）。 */
+  private allContainers(): { appId: string; name: string; c: ContainerSpec; tag: string }[] {
+    const out = new Map<string, { appId: string; name: string; c: ContainerSpec; tag: string }>();
+    for (const [appId, app] of Object.entries(this.apps)) {
+      for (const containers of [app.containers, ...Object.values(app.versions).map((v) => v.containers)]) {
+        for (const [name, c] of Object.entries(containers)) {
+          if (c.build?.recipe && !c.build.ref) throw new Error(`Pleiad の ref を解決できない: ${c.build.context}`);
+          const tag = this.tag(appId, name, c);
+          out.set(tag, { appId, name, c, tag });
+        }
+      }
+    }
+    return [...out.values()];
+  }
+
+  private workstationTags(): string {
     const wsDir = path.join(this.root, "workstation");
     const h = createHash("sha256");
     for (const f of ["Dockerfile", "package.json", "agent.mjs", "refs.mjs", "screen.mjs"]) h.update(fs.readFileSync(path.join(wsDir, f)));
@@ -128,43 +205,42 @@ export class Infra {
       if (fs.existsSync(fp)) dh.update(fs.readFileSync(fp));
     }
     this.desktopWorkstationImage = `worldsim/workstation-desktop:${dh.digest("hex").slice(0, 12)}`;
-    const { repo, commit } = this.rw.resolved.pleiad;
-    if (!commit) throw new Error(`Pleiad の ref を解決できない: ${repo} ${this.rw.resolved.pleiad.ref}`);
-    const short = commit.slice(0, 12);
-    const si = this.standIn;
-    // Dockerfile を直したら作り直すように、中身のハッシュをタグに入れる。
-    // 代役を当てる版は、差し替えの中身のハッシュもタグと展開先に入れる（素の版と混ざらない）
-    const df = createHash("sha256").update(fs.readFileSync(path.join(this.root, "docker", "pleiad.Dockerfile"))).digest("hex").slice(0, 8);
-    const siSuffix = si ? `-si${standInHash(si)}` : "";
-    this.pleiadImage = `worldsim/pleiad:${short}-d${df}${siSuffix}`;
-    return { wsDir, short, siSuffix };
+    return wsDir;
   }
 
   hasDesktopWorkstation(): boolean {
     return Object.values(this.rw.world.infrastructure.workstations).some((w) => w.kind === "desktop" || workstationApps(w).includes("libreoffice"));
   }
 
+  /** 控えに取るボリューム（compose の中の名前）。 */
   volumeKeys(): string[] {
-    return ["pleiad-data", "mailpit-data", "shared", ...Object.keys(this.rw.world.infrastructure.workstations).map((id) => `home-${id}`)];
+    return ["mailpit-data", "shared", ...Object.keys(this.rw.world.infrastructure.workstations).map((id) => `home-${id}`), ...[...this.usedVolumes].sort()];
+  }
+
+  private async exists(image: string): Promise<boolean> {
+    return (await docker(["image", "inspect", image])).code === 0;
+  }
+
+  private async readImageVolumes(tag: string): Promise<void> {
+    const r = await dockerOk(["image", "inspect", "--format", "{{json .Config.Volumes}}", tag]);
+    this.imageVolumes.set(tag, Object.keys(JSON.parse(r.stdout.trim()) ?? {}));
   }
 
   /** 別の Infra が用意したイメージを使う（並列の試行。ビルドを重ねない）。 */
   async useImages(): Promise<void> {
-    this.imageNames();
-    const need = [this.workstationImage, this.pleiadImage, ...(this.hasDesktopWorkstation() ? [this.desktopWorkstationImage] : [])];
-    for (const img of need) {
-      if ((await docker(["image", "inspect", img])).code !== 0) throw new Error(`イメージが無い: ${img}`);
-    }
+    this.workstationTags();
+    const need = [this.workstationImage, ...(this.hasDesktopWorkstation() ? [this.desktopWorkstationImage] : []), ...this.allContainers().map((x) => x.tag)];
+    for (const img of need) if (!(await this.exists(img))) throw new Error(`イメージが無い: ${img}`);
+    for (const { tag } of this.allContainers()) await this.readImageVolumes(tag);
     this.timings.workstation_build_cached = true;
     this.timings.desktop_workstation_build_cached = true;
-    this.timings.pleiad_build_cached = true;
+    this.timings.app_images_cached = true;
   }
 
-  /** イメージを用意する（Pleiad は版固定の git archive から、Workstation は内容ハッシュのタグで）。 */
+  /** イメージを用意する（アプリは取ってくるか作る。Workstation は内容ハッシュのタグで）。 */
   async prepareImages(log: (m: string) => void = () => {}): Promise<void> {
-    // --- Workstation ---
-    const { wsDir, short, siSuffix } = this.imageNames();
-    if ((await docker(["image", "inspect", this.workstationImage])).code === 0) {
+    const wsDir = this.workstationTags();
+    if (await this.exists(this.workstationImage)) {
       this.timings.workstation_build_cached = true;
     } else {
       log(`Workstation イメージをビルド: ${this.workstationImage}`);
@@ -172,7 +248,7 @@ export class Infra {
       this.timings.workstation_build_ms = r.ms;
     }
     if (this.hasDesktopWorkstation()) {
-      if ((await docker(["image", "inspect", this.desktopWorkstationImage])).code === 0) {
+      if (await this.exists(this.desktopWorkstationImage)) {
         this.timings.desktop_workstation_build_cached = true;
       } else {
         log(`desktop Workstation イメージをビルド: ${this.desktopWorkstationImage}`);
@@ -181,33 +257,68 @@ export class Infra {
       }
     }
 
-    // --- Pleiad（版固定） ---
-    const { repo, commit } = this.rw.resolved.pleiad;
-    const si = this.standIn;
-    if ((await docker(["image", "inspect", this.pleiadImage])).code === 0) {
-      this.timings.pleiad_build_cached = true;
-      return;
-    }
-    const ctxDir = path.join(this.root, ".cache", `pleiad-${short}${siSuffix}`);
     const t0 = Date.now();
-    // イメージが無いときは毎回取り出し直す（前の版の Dockerfile が取り出した分では足りないことがある）
-    fs.rmSync(ctxDir, { recursive: true, force: true });
-    fs.mkdirSync(ctxDir, { recursive: true });
-    log(`git archive ${short} → ${ctxDir}`);
-    await gitArchiveExtract(repo, commit!, ctxDir, PLEIAD_PATHS);
-    if (si) {
-      const applied = applyStandIn(ctxDir, si);
-      fs.writeFileSync(path.join(ctxDir, "WORLDSIM_STAND_IN.json"), JSON.stringify({ stand_in: si, applied }, null, 2));
-      log(`AI の代役を当てた（${applied.length} 箇所）: ${ctxDir}`);
+    let cached = true;
+    for (const { c, tag } of this.allContainers()) {
+      const b = c.build;
+      const has = await this.exists(tag);
+      // 作業中のファイルから作るものは、毎回ビルドする（変わっていなければ Docker の控えで済む）
+      if (!has || (b && !b.ref)) {
+        cached = false;
+        if (!b) {
+          log(`イメージを取得: ${tag}`);
+          await dockerOk(["pull", "-q", tag], { timeoutMs: 1_800_000 });
+        } else await this.build(b, tag, log);
+      }
+      await this.readImageVolumes(tag);
     }
-    log(`Pleiad イメージをビルド: ${this.pleiadImage}`);
-    await dockerOk(["build", "-f", path.join(this.root, "docker", "pleiad.Dockerfile"), "-t", this.pleiadImage, ctxDir], { timeoutMs: 900_000 });
-    this.timings.pleiad_build_ms = Date.now() - t0;
+    this.timings.app_images_cached = cached;
+    this.timings.app_images_ms = Date.now() - t0;
+  }
+
+  private async build(b: BuildSpec, tag: string, log: (m: string) => void): Promise<void> {
+    let context = b.context;
+    if (b.ref) {
+      // git の版から作るときは、その版のファイルだけを展開する
+      context = path.join(this.root, ".cache", tag.replace(/^worldsim\//, "").replace(/[^A-Za-z0-9._-]+/g, "-"));
+      // イメージが無いときは毎回取り出し直す（前の版の Dockerfile が取り出した分では足りないことがある）
+      fs.rmSync(context, { recursive: true, force: true });
+      fs.mkdirSync(context, { recursive: true });
+      log(`git archive ${b.ref.slice(0, 12)} → ${context}`);
+      await gitArchiveExtract(b.context, b.ref, context, b.paths ?? []);
+      if (b.stand_in) {
+        const applied = applyStandIn(context, b.stand_in);
+        fs.writeFileSync(path.join(context, "WORLDSIM_STAND_IN.json"), JSON.stringify({ stand_in: b.stand_in, applied }, null, 2));
+        log(`AI の代役を当てた（${applied.length} 箇所）: ${context}`);
+      }
+    }
+    const dockerfile = b.recipe ? path.join(this.root, "docker", `${b.recipe}.Dockerfile`) : path.resolve(context, b.dockerfile);
+    log(`イメージをビルド: ${tag}`);
+    const args = Object.entries(b.args).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
+    await dockerOk(["build", "-f", dockerfile, ...args, ...(b.target ? ["--target", b.target] : []), "-t", tag, context], { timeoutMs: 1_800_000 });
   }
 
   seedShared = true;
-  /** Checkpoint から戻すとき、元の世界の Pleiad のトークンに固定する（compose の AGENT_HOST_TOKEN）。 */
-  fixedPleiadToken: string | undefined = undefined;
+
+  /** いまの版のアプリを、compose に渡す形にする。 */
+  private composeApps(): Record<string, ComposeApp> {
+    return Object.fromEntries(
+      Object.entries(this.apps).map(([id, app]) => {
+        const raw = this.containersOf(id);
+        const containers = Object.fromEntries(Object.entries(raw).map(([name, c]) => [name, coverImageVolumes(name, c, this.imageVolumes.get(this.tag(id, name, c)) ?? [])]));
+        for (const c of Object.values(containers)) for (const m of c.volumes) if (m.type === "volume" && m.source !== "shared") this.usedVolumes.add(appVolumeKey(id, m.source));
+        return [
+          id,
+          {
+            web: app.web.container,
+            containers,
+            images: Object.fromEntries(Object.entries(raw).map(([name, c]) => [name, this.tag(id, name, c)])),
+            ...(app.token && this.tokens[id] ? { token: { env: app.token.env, value: this.tokens[id] } } : {}),
+          },
+        ];
+      }),
+    );
+  }
 
   /** 共有フォルダーの初期ファイルを seed フォルダーに書き、compose.yaml を書く。 */
   writeCompose(): void {
@@ -220,7 +331,12 @@ export class Infra {
       if (f.content_base64 !== undefined) fs.writeFileSync(p, Buffer.from(f.content_base64, "base64"));
       else fs.writeFileSync(p, f.content ?? "");
     }
-    const { yaml } = generateCompose({ rw: this.rw, runId: this.runId, pleiadImage: this.pleiadImage, workstationImage: this.workstationImage, desktopWorkstationImage: this.desktopWorkstationImage, seedDir: toSlash(seedDir), seedShared: this.seedShared, pleiadToken: this.fixedPleiadToken });
+    this.writeComposeFile();
+  }
+
+  private writeComposeFile(): void {
+    const seedDir = toSlash(path.join(this.outDir, "seed"));
+    const { yaml } = generateCompose({ rw: this.rw, runId: this.runId, apps: this.composeApps(), workstationImage: this.workstationImage, desktopWorkstationImage: this.desktopWorkstationImage, seedDir, seedShared: this.seedShared });
     fs.writeFileSync(this.composeFile, yaml);
   }
 
@@ -249,12 +365,28 @@ export class Infra {
     if (ids.length) await docker(["unpause", ...ids]);
   }
 
-  /** compose up → 全部が healthy → 各 Workstation の RPC が返る → Pleiad のトークンが取れる、までを測る。 */
+  private waitSeconds(): number {
+    return Math.max(180, ...Object.values(this.apps).map((a) => a.web.ready_timeout));
+  }
+
+  private async composeUp(args: string[]): Promise<void> {
+    const wait = this.waitSeconds();
+    const r = await this.compose(["up", "-d", "--wait", "--wait-timeout", String(wait), ...args], (wait + 120) * 1000);
+    if (r.code !== 0) throw new Error(`compose up が失敗: ${(r.stderr || r.stdout).slice(-1200)}${await this.appLogs()}`);
+  }
+
+  /** 立たないときに、どのコンテナが何を言っているかを添える。 */
+  private async appLogs(): Promise<string> {
+    let out = "";
+    for (const svc of Object.keys(this.appImages())) out += `\n--- ${svc} のログ（末尾） ---\n${tail(await this.logs(svc, 30).catch(() => ""), 800)}`;
+    return out.replace(/token=[A-Za-z0-9._~-]+/g, "token=***");
+  }
+
+  /** compose up → 全部が healthy → 各 Workstation の RPC が返る → トークンを取る → 画面が返る、までを測る。 */
   async up(): Promise<void> {
     const t0 = Date.now();
-    const r = await this.compose(["up", "-d", "--wait", "--wait-timeout", "180"]);
+    await this.composeUp([]);
     this.timings.compose_up_ms = Date.now() - t0;
-    if (r.code !== 0) throw new Error(`compose up が失敗: ${(r.stderr || r.stdout).slice(-1200)}`);
     const t1 = Date.now();
     for (const id of Object.keys(this.rw.world.infrastructure.workstations)) {
       const c = this.rpc(id);
@@ -262,8 +394,96 @@ export class Infra {
       if (!ready.ok) throw new Error(`Workstation ${id} の RPC が返らない: ${ready.error?.message}`);
     }
     this.timings.workstations_ready_ms = Date.now() - t1;
-    this.pleiadToken = await this.fetchToken();
+    const t2 = Date.now();
+    for (const id of Object.keys(this.apps)) await this.waitApp(id);
+    this.timings.apps_ready_ms = Date.now() - t2;
     this.timings.up_to_ready_ms = Date.now() - t0;
+  }
+
+  /** 世界の中の端末から、アプリの URL を呼ぶ。 */
+  private http(req: { url: string; method: string; headers?: Record<string, string>; body?: string }) {
+    const ws = Object.keys(this.rw.world.infrastructure.workstations)[0];
+    return this.rpc(ws).call<{ status: number; text: string }>("sys.http", { ...req, timeoutMs: 30_000 }, 45_000);
+  }
+
+  private async waitApp(appId: string): Promise<void> {
+    const app = this.apps[appId];
+    if (app.token) this.tokens[appId] = await this.fetchToken(appId, app.token.log);
+    if (app.web.ready === undefined) return;
+    const url = this.appUrl(appId, app.web.ready);
+    const deadline = Date.now() + app.web.ready_timeout * 1000;
+    let last = "";
+    for (;;) {
+      const r = await this.http({ url, method: "GET" });
+      if (r.ok && r.result!.status < 400) return;
+      last = r.ok ? `HTTP ${r.result!.status}` : (r.error?.message ?? "届かない");
+      if (Date.now() > deadline) throw new Error(`アプリ ${appId} の画面が返らない（web.ready = ${app.web.ready}、${app.web.ready_timeout} 秒待って ${last}）${await this.appLogs()}`);
+      await sleep(1000);
+    }
+  }
+
+  /** 準備・権限の手を順に流す。失敗したらそこで止める。vars は {{…}} に入れる値。 */
+  async runSteps(appId: string, steps: Step[], vars: Record<string, string> = {}): Promise<StepResult[]> {
+    const app = this.apps[appId];
+    const fill = (s: string, enc: (v: string) => string = (v) => v) => s.replace(/\{\{([^{}]*)\}\}/g, (m, k) => (k.trim() in vars ? enc(vars[k.trim()]) : m));
+    const deep = (v: unknown): unknown => (typeof v === "string" ? fill(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v);
+    const out: StepResult[] = [];
+    for (const s of steps) {
+      let result: StepResult;
+      if ("exec" in s) {
+        const svc = appServiceName(appId, s.in ?? app.web.container, app.web.container);
+        const argv = s.exec.map((a) => fill(a));
+        const r = await exec("docker", ["exec", ...(s.user ? ["-u", s.user] : []), this.container(svc), ...argv], { timeoutMs: 300_000 });
+        result = { step: `${svc}: ${argv.join(" ")}`.slice(0, 200), ok: r.code === 0, detail: tail(r.code === 0 ? r.stdout : r.stderr || r.stdout) };
+      } else {
+        const h = s.http;
+        const headers = Object.fromEntries(Object.entries(h.headers).map(([k, v]) => [k, fill(v)]));
+        let body: string | undefined;
+        if (h.json !== undefined) {
+          body = JSON.stringify(deep(h.json));
+          headers["content-type"] ??= "application/json";
+        } else if (h.form) {
+          body = new URLSearchParams(Object.entries(h.form).map(([k, v]) => [k, fill(v)])).toString();
+          headers["content-type"] ??= "application/x-www-form-urlencoded";
+        }
+        const url = `http://${appId}:${app.web.port}${fill(h.path, encodeURIComponent)}`;
+        const r = await this.http({ url, method: h.method, headers, body });
+        const ok = r.ok && (h.expect ? h.expect.includes(r.result!.status) : r.result!.status < 400);
+        result = { step: `${h.method} ${h.path}`, ok, detail: r.ok ? `HTTP ${r.result!.status} ${tail(r.result!.text, 300)}` : (r.error?.message ?? "届かない") };
+      }
+      out.push(result);
+      if (!result.ok) break;
+    }
+    return out;
+  }
+
+  /** 始める前の準備を流す（分岐では流さない。中身は控えに入っている）。 */
+  async setup(log: (m: string) => void = () => {}): Promise<void> {
+    const t0 = Date.now();
+    for (const [appId, app] of Object.entries(this.apps)) {
+      if (!app.setup.length) continue;
+      log(`${appId} の準備を流す（${app.setup.length} 手）`);
+      const failed = (await this.runSteps(appId, app.setup)).find((r) => !r.ok);
+      if (failed) throw new Error(`${appId} の準備が失敗: ${failed.step}\n${failed.detail}`);
+    }
+    this.timings.setup_ms = Date.now() - t0;
+  }
+
+  /** 版を入れ替える。ボリュームは残り、ほかのアプリと端末は触らない（開いていた画面はそのまま）。 */
+  async switchVersion(appId: string, version: string): Promise<{ from: string; to: string; ms: number; setup: StepResult[] }> {
+    const t0 = Date.now();
+    const from = this.appVersions[appId] ?? INITIAL_VERSION;
+    this.containersOf(appId, version); // 無い版はここで誤りにする
+    this.appVersions[appId] = version;
+    this.writeComposeFile();
+    const app = this.apps[appId];
+    const services = Object.keys(this.containersOf(appId)).map((n) => appServiceName(appId, n, app.web.container));
+    await this.composeUp(["--no-deps", "--remove-orphans", ...services]);
+    await this.waitApp(appId);
+    const steps = app.versions[version]?.setup ?? [];
+    const setup = await this.runSteps(appId, steps);
+    if (steps.length && setup.every((r) => r.ok)) await this.waitApp(appId);
+    return { from, to: version, ms: Date.now() - t0, setup };
   }
 
   rpc(wsId: string): RpcClient {
@@ -275,21 +495,28 @@ export class Infra {
     return c;
   }
 
-  private async fetchToken(): Promise<string> {
+  private async fetchToken(appId: string, pattern: string): Promise<string> {
+    if (this.tokens[appId]) return this.tokens[appId];
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      const r = await docker(["logs", this.container(this.pleiadId)]);
-      const m = /[?&]token=([A-Za-z0-9._~-]+)/.exec(r.stdout + r.stderr);
+      const r = await docker(["logs", this.container(appId)]);
+      const m = new RegExp(pattern).exec(r.stdout + r.stderr);
       if (m) return m[1];
-      await new Promise((r2) => setTimeout(r2, 500));
+      await sleep(500);
     }
-    throw new Error("Pleiad の起動ログからトークンを取れない");
+    throw new Error(`${appId} の起動ログからトークンを取れない`);
+  }
+
+  /** 世界の中から見えるアプリの URL。 */
+  appUrl(appId: string, p = this.apps[appId].web.path): string {
+    const app = this.apps[appId];
+    if (p.includes("{token}") && !this.tokens[appId]) throw new Error(`${appId} のトークンが未取得`);
+    return `http://${appId}:${app.web.port}${p.replace("{token}", this.tokens[appId] ?? "")}`;
   }
 
   /** 世界の中から見える Pleiad の URL（トークン付き）。 */
   pleiadUrl(): string {
-    if (!this.pleiadToken) throw new Error("Pleiad のトークンが未取得");
-    return `http://${this.pleiadId}:${this.pleiadPort}/?token=${this.pleiadToken}`;
+    return this.appUrl(this.pleiadId);
   }
 
   async closeRpcs(): Promise<void> {
@@ -301,6 +528,12 @@ export class Infra {
     await this.closeRpcs();
     const t0 = Date.now();
     await this.compose(["down", ...(volumes ? ["-v"] : []), "--remove-orphans", "-t", "2"], 180_000);
+    if (volumes) {
+      // 入れ替えた版が使わなくなったボリュームも消す
+      const left = await docker(["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${this.project}`]);
+      const names = left.stdout.split(/\s+/).filter(Boolean);
+      if (names.length) await docker(["volume", "rm", ...names]);
+    }
     return Date.now() - t0;
   }
 
@@ -312,14 +545,15 @@ export class Infra {
     this.timings.reset_total_ms = Date.now() - t0;
   }
 
-  /** ネットワークが外に出られないことの確認（Workstation と Pleiad から外部へ）。 */
-  async verifyIsolation(): Promise<{ workstation_egress_blocked: boolean; pleiad_egress_blocked: boolean; published_ports: string }> {
+  /** ネットワークが外に出られないことの確認（端末から外部へ試し、全部のネットワークが内部専用かを見る）。 */
+  async verifyIsolation(): Promise<{ workstation_egress_blocked: boolean; networks_internal: boolean; published_ports: string }> {
     const ws = Object.keys(this.rw.world.infrastructure.workstations)[0];
     const probe = `fetch('http://1.1.1.1/',{signal:AbortSignal.timeout(4000)}).then(()=>process.exit(0),()=>process.exit(1))`;
     const a = await exec("docker", ["exec", this.container(ws), "node", "-e", probe], { timeoutMs: 20_000 });
-    const b = await exec("docker", ["exec", this.container(this.pleiadId), "node", "-e", probe], { timeoutMs: 20_000 });
+    const nets = await docker(["network", "ls", "-q", "--filter", `label=com.docker.compose.project=${this.project}`]);
+    const inner = await docker(["network", "inspect", "--format", "{{.Internal}}", ...nets.stdout.split(/\s+/).filter(Boolean)]);
     const ps = await docker(["ps", "--filter", `label=com.docker.compose.project=${this.project}`, "--format", "{{.Names}} {{.Ports}}"]);
-    return { workstation_egress_blocked: a.code !== 0, pleiad_egress_blocked: b.code !== 0, published_ports: ps.stdout.trim() };
+    return { workstation_egress_blocked: a.code !== 0, networks_internal: inner.code === 0 && !inner.stdout.includes("false"), published_ports: ps.stdout.trim() };
   }
 
   async logs(svc: string, tail = 200): Promise<string> {
@@ -328,12 +562,7 @@ export class Infra {
   }
 }
 
-/**
- * Pleiad のイメージに要るもの（実行する分と、画面のビルドに要る分）。版に無いものは飛ばす。
- * 全体は取り出さない（リンクを含むフォルダーがあり、Windows では展開に失敗する）。
- */
-const PLEIAD_PATHS = ["package.json", "package-lock.json", "core", "web", "assets", "skills", "scripts", "vite.config.mjs"];
-
+/** 版から取り出す。版に無いパスは飛ばす。全体は取り出さない指定ができる（リンクを含むフォルダーは Windows で展開に失敗する）。 */
 function gitArchiveExtract(repo: string, commit: string, dir: string, wanted: string[]): Promise<void> {
   const top = spawnSync("git", ["-C", repo, "ls-tree", "--name-only", commit], { encoding: "utf8", windowsHide: true });
   if (top.status !== 0) return Promise.reject(new Error(`git ls-tree が失敗: ${top.stderr.slice(0, 400)}`));
@@ -341,11 +570,13 @@ function gitArchiveExtract(repo: string, commit: string, dir: string, wanted: st
   const paths = wanted.filter((p) => present.has(p));
   return new Promise((resolve, reject) => {
     const g = spawn("git", ["-C", repo, "archive", "--format=tar", commit, ...paths], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const t = spawn("tar", ["-x", "-C", dir], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    // tar には展開先を引数で渡さない（Git Bash の GNU tar は Windows のパスを読めない）
+    const t = spawn("tar", ["-x"], { cwd: dir, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let err = "";
     g.stderr.on("data", (d) => (err += d));
     t.stderr.on("data", (d) => (err += d));
     g.stdout.pipe(t.stdin);
+    t.stdin.on("error", () => {}); // tar が先に落ちたときは、終了の番号で伝える
     let codes = 0;
     const fin = (name: string) => (code: number | null) => {
       if (code !== 0) return reject(new Error(`${name} が失敗 (code=${code}): ${err.slice(0, 400)}`));

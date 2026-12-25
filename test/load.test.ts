@@ -49,17 +49,18 @@ test("同梱の World / Scenario を読める", () => {
   assert.equal(rw.resolved.actor_locations.tanaka, rw.resolved.actor_locations.sato);
 });
 
-test("陽性対照の World / Scenario を読め、web_app は絶対パスに解決する", () => {
+test("陽性対照の World / Scenario を読め、アプリの置き場は絶対パスに解決する", () => {
   const { world, baseDir } = loadWorld(path.resolve("worlds/control_office.yaml"));
   const sc = loadScenario(path.resolve("scenarios/control_supply_request.yaml"), world);
-  assert.equal(world.infrastructure.services.control.kind, "web_app");
+  assert.equal(world.infrastructure.services.control.kind, "app");
   assert.equal(sc.events.length, 1);
   const rw = resolveWorld(world, baseDir, () => "abc123");
-  assert.equal(rw.resolved.web_apps.control.port, 8080);
-  assert.ok(path.isAbsolute(rw.resolved.web_apps.control.path));
-  assert.ok(fs.existsSync(path.join(rw.resolved.web_apps.control.path, "server.js")));
-  // 採点用の答えは、アプリとして mount するフォルダーの外に置く（World から読ませない）
-  assert.ok(path.relative(rw.resolved.web_apps.control.path, path.resolve("fixtures/control-app/answers.md")).startsWith(".."));
+  assert.equal(rw.resolved.apps.control.web.port, 8080);
+  const context = rw.resolved.apps.control.containers.web.build!.context;
+  assert.ok(path.isAbsolute(context));
+  assert.ok(fs.existsSync(path.join(context, "server.js")));
+  // 採点用の答えは、アプリのイメージに渡すフォルダーの外に置く（World から読ませない）
+  assert.ok(path.relative(context, path.resolve("fixtures/control-app/answers.md")).startsWith(".."));
 });
 
 test("陽性対照の答えは World / Scenario / Actor に書かれていない", () => {
