@@ -143,3 +143,25 @@ test("compare.md は回数・原因の種類・pt の出し方を画面とそろ
   assert.match(md, /「入力内容が消える」（4 回中 1 回、3 回は場面まで進まず → 4 回中 0 回）/);
   assert.doesNotMatch(md, /app_ux|判定できた|場面まで進んだ回なし/);
 });
+
+test("Studio は、手を道具の返事の言葉で書き、読めない返事だけ記号のまま出す", () => {
+  const src = fs.readFileSync("studio/studio.js", "utf8");
+  const trunc = src.match(/^(?:const|function) trunc\b[^\n]+\n/m);
+  const body = src.match(/function actSummary\(a\) \{[\s\S]*?\n\}\n[\s\S]*?function actText\(o\) \{[\s\S]*?\n\}\n/);
+  assert.ok(trunc && body);
+  const actText = vm.runInNewContext(`${trunc[0]}${body[0]}(actText)`, {}) as (o: { action: object; result?: string }) => string;
+  const cases: [object, string, string][] = [
+    [{ type: "click", ref: "e1" }, "「申請一覧」を押しました。", "「申請一覧」を押した"],
+    [{ type: "fill", ref: "e2", text: "R-3123" }, "「領収書番号3」の欄に入れました。", "「領収書番号3」の欄に「R-3123」と入れた"],
+    [{ type: "fill", ref: "e2", text: "メモ" }, "薄い字で「例: 自由記述」と表示されている欄に入れました。", "薄い字で「例: 自由記述」と表示されている欄に「メモ」と入れた"],
+    [{ type: "select", ref: "e3", option: "交通費" }, "「区分」の一覧で「交通費」を選びました。", "「区分」の一覧で「交通費」を選んだ"],
+    [{ type: "select", ref: "e3", option: "交通費" }, "「交通費」を選びました。", "「交通費」を選んだ"],
+    [{ type: "press", key: "Enter" }, "薄い字で「検索」と表示されている欄で Enter を押しました。", "薄い字で「検索」と表示されている欄で Enter を押した"],
+    [{ type: "gui_click", ref: "g1" }, "「保存」を押しました。（押した所の窓: 表計算）", "「保存」を押した"],
+    [{ type: "gui_type", text: "120" }, "「表計算」の窓で文字を打ちました。", "「表計算」の窓で「120」と打った"],
+    [{ type: "gui_key", key: "ctrl+s" }, "「表計算」の窓で ctrl+s を押しました。", "「表計算」の窓で ctrl+s を押した"],
+    [{ type: "say", text: "お願いします" }, "", "みんなに声をかけた"],
+    [{ type: "click", ref: "e1" }, "押しました。", "click e1"],
+  ];
+  for (const [action, result, want] of cases) assert.equal(actText({ action, result }), want);
+});

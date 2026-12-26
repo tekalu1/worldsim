@@ -132,11 +132,20 @@ function actText(o) {
   if (!a) return actSummary(a);
   const r = String(o.result || ''), first = r.split('\n')[0].trim();
   const ng = /^失敗|^うまくいきませんでした|今の画面にありません/.test(first);
-  const el = (/^「([\s\S]*)」(?:を押しました|の欄に入れました)/.exec(first) || [])[1];
+  const el = (/^「([\s\S]*)」を押しました/.exec(first) || [])[1];
   const q = (s, n) => '「' + trunc(s, n || 28) + '」';
-  if (a.type === 'click') return ng ? 'ボタンを押せなかった' : el ? q(el) + 'を押した' : actSummary(a);
-  if (a.type === 'fill') return ng ? '欄に入れられなかった' : el ? q(el) + 'の欄に' + q(a.text) + 'と入れた' : actSummary(a);
-  if (a.type === 'press') { const m = /(\S+) を押しました/.exec(first); const at = /^(「[\s\S]*?」の(?:ボタン|欄))で/.exec(first); return m ? (at ? at[1] + 'で ' : '') + m[1] + ' を押した' : actSummary(a); }
+  if (a.type === 'click' || a.type === 'gui_click') return ng ? 'ボタンを押せなかった' : el ? q(el) + 'を押した' : actSummary(a);
+  if (a.type === 'fill' || a.type === 'select') {
+    // 名前の無い欄は、道具が「薄い字で「…」と表示されている欄」と呼ぶ
+    if (ng) return a.type === 'fill' ? '欄に入れられなかった' : '一覧から選べなかった';
+    const f = /^(薄い字で)?「([\s\S]*)」(の欄|と表示されている欄)に入れました/.exec(first);
+    if (f) return (f[1] || '') + q(f[2]) + f[3] + 'に' + q(a.text) + 'と入れた';
+    const s = /^(?:(薄い字で)?「([\s\S]*?)」(の一覧|と表示されている一覧)で)?「([\s\S]*?)」を選びました/.exec(first);
+    return s ? (s[2] == null ? '' : (s[1] || '') + q(s[2]) + s[3] + 'で') + q(s[4]) + 'を選んだ' : actSummary(a);
+  }
+  const at = /^((?:薄い字で)?「[\s\S]*?」(?:の(?:ボタン|欄|リンク|窓)|と表示されている欄))で/.exec(first);
+  if (a.type === 'gui_type') return ng || !/文字を打ちました/.test(first) ? actSummary(a) : (at ? at[1] + 'で' : '') + q(a.text) + 'と打った';
+  if (a.type === 'press' || a.type === 'gui_key') { const m = /(\S+) を押しました/.exec(first); return m ? (at ? at[1] + 'で ' : '') + m[1] + ' を押した' : actSummary(a); }
   if (a.type === 'goto') return trunc(a.url, 48) + (ng ? ' を開けなかった' : ' を開いた');
   if (a.type === 'look' || a.type === 'snapshot') return '画面を見た';
   if (a.type === 'wait') return /待つことにしました/.test(first) ? first.replace(/しました。?$/, 'した') : actSummary(a);
@@ -147,8 +156,9 @@ function actText(o) {
   if (a.type === 'read_file') return q(baseName(a.path)) + (ng ? 'を開けなかった' : 'を読んだ');
   if (a.type === 'write_file') return q(baseName(a.path)) + (ng ? 'に書けなかった' : 'に書いた');
   if (a.type === 'copy_file') return q(baseName(a.src)) + (ng ? 'を写せなかった' : 'を写した');
+  if (a.type === 'move_file') return q(baseName(a.src)) + (ng ? 'を移せなかった' : 'を移した');
   if (a.type === 'note') return 'メモに書いた';
-  if (a.type === 'say') return trunc(a.to, 20) + 'に声をかけた';
+  if (a.type === 'say') return (a.to ? trunc(a.to, 20) : 'みんな') + 'に声をかけた';
   if (a.type === 'finish') return '作業を終えた';
   return actSummary(a);
 }
