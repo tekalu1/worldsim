@@ -605,7 +605,10 @@ function marksHtml(tm, tr, pxOf) {
     const w = (a, b) => (a === b ? String(a) : a + '–' + b).length * 7 + 8;
     if (last && x < last.x + w(last.a, last.b) + 2) last.b = i + 1; else out.push({ x, a: i + 1, b: i + 1, k });
   });
-  return '<div class="marks">' + out.map((m) => '<button type="button" class="mk-n tnum" data-clip="' + esc(m.k) + '" aria-current="' + (p + 1 >= m.a && p + 1 <= m.b) + '" style="left:' + m.x.toFixed(1) + 'px" title="' + esc(clipTip(clipByKey(tm, m.k))) + '">' + (m.a === m.b ? m.a : m.a + '–' + m.b) + '</button>').join('') + '</div>';
+  return '<div class="marks">' + out.map((m) => {
+    const no = m.a === m.b ? String(m.a) : m.a + '–' + m.b;
+    return '<button type="button" class="mk-n tnum" data-clip="' + esc(m.k) + '" aria-label="関わる手 ' + no + '" aria-current="' + (p + 1 >= m.a && p + 1 <= m.b) + '" style="left:' + m.x.toFixed(1) + 'px" title="' + esc(clipTip(clipByKey(tm, m.k))) + '">' + no + '</button>';
+  }).join('') + '</div>';
 }
 
 function updatePlayhead(follow) {
@@ -1267,8 +1270,11 @@ function stepClip(dir) {
   const sel = state.sel.studio && state.sel.studio.kind === 'clip' && state.sel.studio.run === state.runId && state.sel.studio.trial === state.trial ? state.sel.studio : null;
   // 時間軸に見えている並び（閉じたまとまりは 1 つ）で前後へ動く
   const seq = visibleClips(tm, tm.clips, curPpm(tm), sel && sel.key);
+  // 時刻の線が選んだ手の所にあれば、その手の前後へ（同じ時刻の手も 1 つずつ）。
+  // 目盛りや再生で線がほかへ動いていれば、線の位置の前後へ
+  const i = sel ? seq.findIndex((c) => c.key === sel.key) : -1;
   let pos;
-  if (sel) pos = seq.findIndex((c) => c.key === sel.key) + dir;
+  if (i >= 0 && Math.abs(state.t - clamp(seq[i].t, tm.start, tm.end)) <= 1) pos = i + dir;
   else if (dir > 0) pos = seq.findIndex((c) => c.t > state.t + 1);
   else { pos = -1; seq.forEach((c, j) => { if (c.t < state.t - 1) pos = j; }); }
   if (pos < 0 || pos >= seq.length) return;

@@ -135,6 +135,9 @@ async function pass(theme) {
 
     const seg = page.locator("#trialSeg");
     eq("困りごとから開くと、回の切り替えに起きたかどうかが付き、読み上げの名前にも入る", await seg.getByRole("tab", { name: /^#\d 起きた$/ }).count(), 2);
+    const markNos = await page.locator("#tlBody .mk-n").allTextContents();
+    check("関わる手の番号がある", markNos.length > 0);
+    eq("関わる手の番号は、読み上げで何の番号か分かる", await Promise.all(markNos.map((n) => page.locator("#tlBody").getByRole("button", { name: `関わる手 ${n}`, exact: true }).count())), markNos.map(() => 1));
     await page.click('#trialSeg [data-trial="2"]');
     await page.waitForSelector('#trialSeg [data-trial="2"][aria-selected="true"]');
     await page.waitForSelector("#trace [data-trace='0']");
@@ -346,6 +349,64 @@ async function pass3d(theme) {
     await page.keyboard.press("ArrowRight");
     eq("→ キーで次のまとまりへ（閉じたまま 1 つ）", await sel(), "g6");
     await shot("3d-03-member");
+
+    // 時刻の線を動かした後の前後の手。手の並びは g1(10s)・s8(12s)・s5(30s)・g6(35s)・s9 と s10(どちらも 300s)
+    const clock = () => page.evaluate(() => window.__studio.state.t);
+    const t0 = await page.evaluate(() => window.__studio.state.t - 35000); // いま g6（35 秒の手）を選んでいる
+    const rulerPoint = async (sec) => {
+      const box = await page.locator("#tlBody .ruler").boundingBox();
+      const pxPerSec = (await page.locator('#tlBody [data-clip="s10"]').evaluate((e) => e.offsetLeft)) / 300;
+      return [box.x + sec * pxPerSec, box.y + box.height / 2];
+    };
+    const moveLine = async (sec) => page.mouse.click(...(await rulerPoint(sec)));
+    const stepFrom = async (key, button) => {
+      await page.click(`#tlBody [data-clip="${key}"]`);
+      await page.keyboard.press("Escape");
+      return async (act) => { await act(); await page.click(button); return sel(); };
+    };
+
+    let go = await stepFrom("s5", "#btnNext");
+    eq("線を前へ戻した後の「次」は、線の位置の次の手へ", await go(() => moveLine(1)), "g1");
+
+    go = await stepFrom("s5", "#btnPrev");
+    const drag = async () => {
+      await page.mouse.move(...(await rulerPoint(60)));
+      await page.mouse.down();
+      await page.mouse.move(...(await rulerPoint(150)), { steps: 5 });
+      await page.mouse.up();
+    };
+    eq("線をドラッグした後の「前」は、線の位置の前の手へ", await go(drag), "g6");
+
+    go = await stepFrom("s5", "#btnNext");
+    eq("線が最後の手の後ろなら、「次」はどこへも行かない", await go(() => moveLine(500)), "s5");
+    await page.click("#btnPrev");
+    eq("線が最後の手の後ろなら、「前」は最後の手へ", await sel(), "s10");
+    await page.click("#btnPrev");
+    eq("同じ時刻の手は「前」で 1 つずつ戻る", await sel(), "s9");
+    await page.click("#btnNext");
+    eq("同じ時刻の手は「次」で 1 つずつ進む", await sel(), "s10");
+    await moveLine(100);
+    await page.click("#btnNext");
+    eq("線の先が同じ時刻の 2 手なら、「次」は 1 つ目へ", await sel(), "s9");
+
+    // 閉じたまとまりの中の手を選んだまま線を動かす
+    await page.click('#tlBody [data-clip="g1"]');
+    await page.click('#drBody [data-pick="s2"]');
+    await page.waitForSelector('#tlBody [data-clip="s2"][aria-current="true"]');
+    await moveLine(32);
+    eq("線を動かしただけでは、選んだ手の印と開いた中身は変わらない", [await sel(), await page.locator('#tlBody [data-clip="s2"][aria-current="true"]').count(), await page.locator("#app.drawer-open").count()], ["s2", 1, 1]);
+    await page.click("#btnPrev");
+    eq("中の手を選んだまま線を先へ動かした後の「前」は、線の位置の前の手へ", await sel(), "s5");
+    await page.keyboard.press("Escape");
+
+    go = await stepFrom("s8", "#btnPrev");
+    const play = async () => {
+      await page.click("#btnPlay");
+      await page.waitForFunction((min) => window.__studio.state.t > min, t0 + 45000);
+      await page.click("#btnPlay");
+    };
+    eq("再生して止めた後の「前」は、線の位置の前の手へ", await go(play), "g6");
+    eq("手を移ると、線はその手の所へ戻る", await clock(), t0 + 35000);
   } catch (e) {
     check(`操作の途中で止まった（3d）: ${String(e.message).split("\n")[0]}`, false);
     if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-3d-FAILED.png`) }).catch(() => {});

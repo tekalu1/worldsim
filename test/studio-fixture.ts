@@ -365,6 +365,8 @@ export function addPhase3dFixture(fx: Fixture) {
       { t: T(30500), type: "screenshot", actor: "tanaka", step: 5, path: "screenshots/005-tanaka.png", kind: "browser" },
       ar(T(35000), 6, "tanaka", "wait"),
       ar(T(40000), 7, "tanaka", "wait"),
+      ar(T(300000), 9, "sato", "click"),
+      ar(T(300000), 10, "sato", "click"),
       { t: T(600000), type: "run_finished", stop_reason: "stop_condition" },
     ],
     steps: [
@@ -376,6 +378,9 @@ export function addPhase3dFixture(fx: Fixture) {
       step(5, T(30000), "tanaka", { type: "click", target: "送信" }, "押した", { screenshot: "screenshots/005-tanaka.png" }),
       step(6, T(35000), "tanaka", { type: "wait", minutes: 1 }, "待った"),
       step(7, T(40000), "tanaka", { type: "wait", minutes: 1 }, "待った"),
+      // 同じ時刻に 2 つの手（前後の手の移動を確かめる）
+      step(9, T(300000), "sato", { type: "click", target: "受付" }, "押した"),
+      step(10, T(300000), "sato", { type: "click", target: "確認" }, "押した"),
     ],
     meta: { scenario: "fx_scenario", stop_reason: "stop_condition", virtual_start_ms: T(0), virtual_end_ms: T(600000) },
     shots: ["004-tanaka.png", "005-tanaka.png"],
