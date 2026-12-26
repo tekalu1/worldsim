@@ -761,6 +761,8 @@ const sideCount = (f, side) => (f.counts ? { ...f.counts[side], n: f.counts[side
 const sideTxt = (f, side) => { const c = sideCount(f, side); return c ? rateTxt(c) : '—'; };
 const reachedAll = (c) => !!c && c.trials > 0 && c.reached === c.trials && !c.not_reached && !c.unknown;
 const canCompareRates = (f) => !!(f.counts && reachedAll(f.counts.a) && reachedAll(f.counts.b));
+/** 引き出しの「起きた割合の変化」。場面に来なくなった・初めて来た課題は、割合の代わりに説明の文を出す */
+const changeText = (f) => { const scene = f.scene_gone || f.scene_new; return scene ? scene.note : !canCompareRates(f) || f.rate_change == null ? '—' : sgn(Math.round(f.rate_change * 100)) + 'pt'; };
 const sideHtml = (f, side) => { const c = sideCount(f, side); return c ? rateHtml(c) : '<span class="rt">—</span>'; };
 /** 結論の文の回数も、同じ書き方にする */
 function decisionText(l, frictions) {
@@ -1115,7 +1117,7 @@ function currentDrawer() {
   }
   if (m === 'analyze') { const c = ((curRunView() && curRunView().analysis && curRunView().analysis.clusters) || []).find((x) => x.id === sel.id); return evidenceDrawer(ev || null, (c ? c.id + ' · ' + c.title : sel.id)); }
   const cmp = curCmp(), fr = cmp.compare.frictions[sel.i];
-  const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[stOf(fr)].label], ['A', (fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'a')], ['B', (fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'b')], ['起きた割合の変化', !canCompareRates(fr) || fr.rate_change == null ? '—' : sgn(Math.round(fr.rate_change * 100)) + 'pt']]);
+  const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[stOf(fr)].label], ['A', (fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'a')], ['B', (fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'b')], ['起きた割合の変化', changeText(fr)]]);
   return evidenceDrawer(ev || null, STATUS[stOf(fr)].label + ' · ' + rowTitle(fr), extra);
 }
 

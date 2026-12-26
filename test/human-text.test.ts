@@ -42,12 +42,15 @@ test("Studio の JavaScript と文書の TypeScript は、同じ入力で同じ�
     pick(/const CAUSE_LABEL[^\n]+\nconst causeText[^\n]+\n/),
     pick(/const rateParts =[\s\S]*?const rateTxt[^\n]+\n/),
     pick(/const reachedAll[^\n]+\nconst canCompareRates[^\n]+\n/),
-    "({ rateTxt, causeText, reachedAll, canCompareRates })",
+    pick(/const sgn =[^\n]+\n/),
+    pick(/const changeText =[^\n]+\n/),
+    "({ rateTxt, causeText, reachedAll, canCompareRates, changeText })",
   ].join("\n");
   const ui = vm.runInNewContext(code, {}) as {
     rateTxt: (c: { k: number; n: number; not_reached?: number; unknown?: number }) => string;
     causeText: (c: string) => string;
     canCompareRates: (f: { counts: { a: object; b: object } }) => boolean;
+    changeText: (f: object) => string;
   };
   const cases = [
     { k: 1, n: 1, not_reached: 3, unknown: 0 },
@@ -60,6 +63,9 @@ test("Studio の JavaScript と文書の TypeScript は、同じ入力で同じ�
   const counts = { a: { trials: 2, reached: 2, not_reached: 0, unknown: 0 }, b: { trials: 2, reached: 2, not_reached: 0, unknown: 0 } };
   assert.equal(ui.canCompareRates({ counts }), true);
   assert.equal(ui.canCompareRates({ counts: { ...counts, b: { ...counts.b, reached: 1, not_reached: 1 } } }), false);
+  assert.equal(ui.changeText({ counts, rate_change: -0.5 }), rateDeltaText(-0.5, counts));
+  // 場面に来なくなった・初めて来た課題は、説明の文を消さない
+  for (const key of ["scene_gone", "scene_new"]) assert.equal(ui.changeText({ counts, rate_change: 0, [key]: { note: "説明" } }), "説明");
 
   const uiDecision = vm.runInNewContext([
     pick(/const rateParts =[\s\S]*?const rateTxt[^\n]+\n/),
