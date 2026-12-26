@@ -35,6 +35,10 @@ async function pass(theme) {
   const { ctx, page, errs } = await newPage(browser, srv.url, { theme, run: "fx-a" });
   const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-${n}.png`) }); };
   const text = async (sel) => (await page.locator(sel).first().textContent()) ?? "";
+  const checkSelection = async (view) => {
+    const invalid = page.locator('[aria-selected]:not([role=tab], [role=option], [role=row], [role=gridcell], [role=treeitem], option)');
+    eq(`${view}: aria-selected は選択を伝えられる役割にだけ付く`, await invalid.count(), 0);
+  };
   try {
     // ---------- Studio ----------
     await page.waitForSelector("#tlBody .clip", { timeout: 10000 });
@@ -54,6 +58,7 @@ async function pass(theme) {
     const capW = await page.locator(".cap img").first().evaluate((e) => e.getBoundingClientRect().width);
     check("引き出しの写真は大きく出る（1600×900 で幅 640px 以上）", capW >= 640, `width ${Math.round(capW)}`);
     await shot("02-drawer-screen");
+    await checkSelection("Studio");
     await page.click(".cap img, [data-act='zoom']");
     await page.waitForSelector("#lbVeil.on");
     await imgLoaded(page, "#lbBody img");
@@ -74,10 +79,10 @@ async function pass(theme) {
 
     await page.click('#tlBody [data-clip="s3"]');
     await page.keyboard.press("ArrowRight");
-    const afterRight = await page.locator('#tlBody .clip[aria-selected="true"]').first().getAttribute("data-clip");
+    const afterRight = await page.locator('#tlBody .clip[aria-current="true"]').first().getAttribute("data-clip");
     check("→ で次のイベントへ移る", afterRight !== "s3", String(afterRight));
     await page.click("#btnPrev");
-    check("前へ（#btnPrev）で戻る", (await page.locator('#tlBody .clip[aria-selected="true"]').first().getAttribute("data-clip")) !== afterRight);
+    check("前へ（#btnPrev）で戻る", (await page.locator('#tlBody .clip[aria-current="true"]').first().getAttribute("data-clip")) !== afterRight);
 
     const ppm0 = await page.evaluate(() => window.__studio.state.ppm);
     await page.click("#btnZoomIn");
@@ -99,6 +104,7 @@ async function pass(theme) {
 
     await page.click('#trialSeg [data-trial="2"]');
     await page.waitForSelector('#trialSeg [data-trial="2"][aria-selected="true"]');
+    eq("選択中の試行をタブとして読める", await page.locator("#trialSeg").getByRole("tab", { selected: true }).allTextContents(), ["#2"]);
     await page.waitForSelector("#tlBody .lane");
     eq("試行 #2 に切り替えても 3 行", await page.locator("#tlBody .lane").count(), 3);
     await page.click('#trialSeg [data-trial="1"]');
@@ -116,6 +122,7 @@ async function pass(theme) {
     await imgLoaded(page, ".cap img");
     check("Analyze: 行を押すと根拠（写真）が引き出しに出る", true);
     await shot("04-analyze");
+    await checkSelection("Analyze");
     // 狭い窓でも題を読める（Phase 3f: 900px で題が「下書…」のように 2〜10 字で切れていた）
     await page.setViewportSize({ width: 900, height: 900 });
     const nmBox = await page.locator("#anBody .fr-row .nm").first().evaluate((e) => ({ w: e.getBoundingClientRect().width, clamp: getComputedStyle(e).webkitLineClamp, ws: getComputedStyle(e).whiteSpace }));
@@ -123,7 +130,7 @@ async function pass(theme) {
     check("Analyze: 引き出しの題は文字数で切らない（全文が出る）", (await text("#drTitle")).includes((await page.locator('#anBody [data-cl="c1"]').getAttribute("title")) ?? "\u0000"));
     await page.setViewportSize({ width: 1600, height: 900 });
     await page.click("#btnJump");
-    await page.waitForSelector('#viewStudio.on #tlBody [data-clip="s4"][aria-selected="true"]');
+    await page.waitForSelector('#viewStudio.on #tlBody [data-clip="s4"][aria-current="true"]');
     check("Analyze: 「Studio で開く」でその時刻・その手へ飛ぶ", (await page.evaluate(() => window.__studio.state.mode)) === "studio");
 
     // ---------- Compare ----------
@@ -147,6 +154,7 @@ async function pass(theme) {
     await imgLoaded(page, "#drBody .cap img");
     check("Compare: 行を押すと根拠（写真）が引き出しに出る", true);
     await shot("05-compare");
+    await checkSelection("Compare");
     await page.click('#cmpBody [data-jump-fr] >> nth=0');
     await page.waitForSelector("#viewStudio.on #tlBody .clip");
     check("Compare: 行の ⤴ で Studio のその時刻へ飛ぶ", (await page.evaluate(() => window.__studio.state.mode)) === "studio");
@@ -314,7 +322,7 @@ async function pass3d(theme) {
 
     await page.click('#drBody [data-pick="s3"]');
     await page.waitForFunction(() => window.__studio.state.sel.studio && window.__studio.state.sel.studio.key === "s3");
-    eq("中の手を選ぶと、まとまりが開いて手が並ぶ", [await page.locator('#tlBody [data-clip="g1"]').count(), await page.locator('#tlBody [data-clip="s3"][aria-selected="true"]').count()], [0, 1]);
+    eq("中の手を選ぶと、まとまりが開いて手が並ぶ", [await page.locator('#tlBody [data-clip="g1"]').count(), await page.locator('#tlBody [data-clip="s3"][aria-current="true"]').count()], [0, 1]);
     await page.click('#drTabs [data-tab="detail"]');
     const d = (await page.locator("#drBody").textContent()) || "";
     check("中の手の Detail に警告の事実が出る", d.includes("repeated_action"), d.slice(0, 200));

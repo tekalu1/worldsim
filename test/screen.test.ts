@@ -210,6 +210,23 @@ describe("ブラウザーで（ホストの Chrome）", { skip: EXE ? false : "C
     }
   };
 
+  test("押す対象は表示文字で呼び、文字がないときは説明を使う", async () => {
+    const row = "申請番号 42 " + "詳細".repeat(40);
+    await open(`
+      <button title="説明">保存</button>
+      <a href="#" title="説明">戻る</a>
+      <button role="tab" title="終了">#2</button>
+      <button title="閉じる"><svg width="16" height="16"></svg></button>
+      <button aria-label="次へ" title="説明">→</button>
+      <div role="button" title="開く"><span>${row}</span></div>
+      <select title="色"><option>青</option></select>`);
+    const names = [];
+    for (const target of await page.locator("button, a, [role=button], select").all()) {
+      names.push((await S.preflight(target, "click")).name);
+    }
+    assert.deepEqual(names, ["保存", "戻る", "#2", "閉じる", "次へ", row.slice(0, 60) + "…", "色"]);
+  });
+
   const snapshot = async (): Promise<string> => {
     const { text: raw, boxes } = S.splitBoxes(await page.ariaSnapshot({ mode: "ai", boxes: true }));
     assert.doesNotMatch(raw, /\[box=/);

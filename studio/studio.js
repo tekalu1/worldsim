@@ -400,15 +400,15 @@ function renderBrowser() {
   $('cntRuns').textContent = ix.runs.length;
   const defSel = state.sel[state.mode] && state.sel[state.mode].kind === 'def' ? state.sel[state.mode] : null;
   $('listWorlds').innerHTML = ix.worlds.map((w) =>
-    '<button type="button" class="item" data-world="' + esc(w.id) + '" aria-selected="' + (w.id === state.world) + '" title="' + esc(w.name + (w.description ? ' — ' + w.description : '')) + '"><span class="nm">' + esc(w.id) + '</span></button>').join('') || '<div class="grp-empty">worlds/ に無い</div>';
+    '<button type="button" class="item" data-world="' + esc(w.id) + '" aria-current="' + (w.id === state.world) + '" title="' + esc(w.name + (w.description ? ' — ' + w.description : '')) + '"><span class="nm">' + esc(w.id) + '</span></button>').join('') || '<div class="grp-empty">worlds/ に無い</div>';
   $('listScenarios').innerHTML = ix.scenarios.map((s) =>
-    '<button type="button" class="item" data-scenario="' + esc(s.id) + '" aria-selected="' + (s.id === state.scenario) + '" title="' + esc(s.name + (s.description ? ' — ' + s.description : '')) + '"><span class="nm">' + esc(s.id) + '</span></button>').join('') || '<div class="grp-empty">scenarios/ に無い</div>';
+    '<button type="button" class="item" data-scenario="' + esc(s.id) + '" aria-current="' + (s.id === state.scenario) + '" title="' + esc(s.name + (s.description ? ' — ' + s.description : '')) + '"><span class="nm">' + esc(s.id) + '</span></button>').join('') || '<div class="grp-empty">scenarios/ に無い</div>';
   $('listRuns').innerHTML = runOrder(ix.runs).map(({ r, depth }) => {
     const b = r.branch;
     const bTip = b ? '分岐: 親 ' + b.parent_run_id + (b.parent_trial != null ? ' #' + b.parent_trial : '') + ' · Checkpoint ' + (b.checkpoint_id || '?') + ' · ' + (b.virtual_t || '') : null;
     const tip = [bTip, r.world, r.scenario, r.kind === 'trial' ? '1 試行' : 'N=' + r.n, r.analyzed ? '分析済み' : '未分析', r.checkpoints ? 'Checkpoint ' + r.checkpoints + ' 個' : null,
       r.desktop_ops ? 'デスクトップ操作 ' + r.desktop_ops + ' 件' : null, r.cost_usd != null ? '$' + r.cost_usd : null].filter(Boolean).join(' · ');
-    return '<button type="button" class="item' + (depth ? ' child d' + depth : '') + '" data-run="' + esc(r.id) + '" aria-selected="' + (r.id === state.runId) + '" title="' + esc(tip) + '">' +
+    return '<button type="button" class="item' + (depth ? ' child d' + depth : '') + '" data-run="' + esc(r.id) + '" aria-current="' + (r.id === state.runId) + '" title="' + esc(tip) + '">' +
       (depth ? si('i-branch', 'c-keep br', '分岐') : '') + '<span class="nm">' + esc(r.id) + '</span>' +
       (b && b.virtual_t ? '<span class="at">@' + esc(b.virtual_t.slice(0, 5)) + '</span>' : '') + runMeta(r) + '</button>';
   }).join('') || '<div class="grp-empty">runs/ に無い</div>';
@@ -521,7 +521,7 @@ function renderStudio() {
 
   const tr = curTrace();
   heads.innerHTML = '<div class="tl-corner"></div>' + (tr ? '<div class="mk-h">関わる手</div>' : '') + tm.rows.map((r) =>
-    '<div class="th" aria-selected="' + !!(selClip && selClip.row === r.id) + '"' + (r.tip ? ' title="' + esc(r.tip) + '"' : '') + '><svg class="i ti" aria-hidden="true"><use href="#' + r.icon + '"/></svg><div><div class="nm">' + esc(r.name) + (r.dFail > 0 ? si('i-warn', 'c-hot', 'デスクトップの操作の失敗 ' + r.dFail + ' 件') : '') + '</div><div class="sub">' + esc(r.sub) + '</div></div></div>').join('');
+    '<div class="th" aria-current="' + !!(selClip && selClip.row === r.id) + '"' + (r.tip ? ' title="' + esc(r.tip) + '"' : '') + '><svg class="i ti" aria-hidden="true"><use href="#' + r.icon + '"/></svg><div><div class="nm">' + esc(r.name) + (r.dFail > 0 ? si('i-warn', 'c-hot', 'デスクトップの操作の失敗 ' + r.dFail + ' 件') : '') + '</div><div class="sub">' + esc(r.sub) + '</div></div></div>').join('');
   tl.style.width = W + 'px';
 
   const plan = tickPlan(ppm);
@@ -562,7 +562,7 @@ function renderStudio() {
       const grp = c.kind === 'group';
       const cls = 'clip' + (r.id === 'env' ? ' env' : '') + (c.idle ? ' idle' : '') + (grp ? ' grp' : '') + (c.sev ? ' has-sev' : '') + (tr && (grp ? c.members.some((m) => tr.keys.includes(m.key)) : tr.keys.includes(c.key)) ? ' mk' : '') + (c.variant ? ' ' + c.variant : '') + (w < 20 ? ' tiny' : w < 34 ? ' xs' : w < 66 ? ' sm' : '');
       const sev = sevIcon(c.sev);
-      return '<button type="button" class="' + cls + '" data-clip="' + esc(c.key) + '"' + (grp ? ' data-n="' + c.members.length + '"' : '') + ' aria-selected="' + !!(sel && sel.key === c.key) + '" style="left:' + left.toFixed(1) + 'px;width:' + w.toFixed(1) + 'px" title="' + esc(clipTip(c)) + '">' +
+      return '<button type="button" class="' + cls + '" data-clip="' + esc(c.key) + '"' + (grp ? ' data-n="' + c.members.length + '"' : '') + ' aria-current="' + !!(sel && sel.key === c.key) + '" style="left:' + left.toFixed(1) + 'px;width:' + w.toFixed(1) + 'px" title="' + esc(clipTip(c)) + '">' +
         sev + '<svg class="si k" aria-hidden="true"><use href="#' + c.icon + '"/></svg>' +
         (grp ? '<span class="lbl">待つ・見回り</span><span class="n">×' + c.members.length + '</span>' : '<span class="lbl">' + esc(c.label) + '</span>') + '</button>';
     }).join('');
@@ -631,7 +631,7 @@ function renderTransport() {
   $('trialSeg').innerHTML = nums.map((n) => {
     const t = r && r.trials.find((x) => x.trial === n);
     const stop = t && t.run_meta ? t.run_meta.stop_reason : '';
-    return '<button type="button" class="tnum" data-trial="' + n + '" aria-selected="' + (n === state.trial) + '" title="' + esc(stop ? '終わり方: ' + stop : '') + '">#' + n + '</button>';
+    return '<button type="button" class="tnum" role="tab" data-trial="' + n + '" aria-selected="' + (n === state.trial) + '" title="' + esc(stop ? '終わり方: ' + stop : '') + '">#' + n + '</button>';
   }).join('');
   $('btnSpeed').textContent = state.speed + 'x';
   $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
@@ -692,7 +692,7 @@ function renderAnalyze() {
   const specList = (an.specs && an.specs.specs) || (rv.specs.results && rv.specs.results.specs) || [];
   const specOf = (cid) => specList.find((s) => s.cluster === cid);
   const rows = clusters.map((c) =>
-    '<div class="fr-row an" role="button" tabindex="0" data-cl="' + esc(c.id) + '" aria-selected="' + (sel === c.id) + '" title="' + esc(c.title) + '">' +
+    '<div class="fr-row an" role="button" tabindex="0" data-cl="' + esc(c.id) + '" aria-current="' + (sel === c.id) + '" title="' + esc(c.title) + '">' +
     (sevIcon(clusterSev(c)) || '<span></span>') + '<span class="nm">' + esc(c.title) + '</span>' + '<span class="cause">' + esc(causeText(c.cause)) + '</span>' + specStatusHtml(specOf(c.id)) +
     '<span class="rr">' + rateHtml(c) + '</span>' +
     '<button type="button" class="ib" data-jump-cl="' + esc(c.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>').join('');
@@ -844,7 +844,7 @@ function renderCompare() {
     const rr = sideHtml(f, 'a') + '<span class="ar">→</span>' + sideHtml(f, 'b') + '<span class="rc">' + ch + (more(f.more_runs) ? '<small>' + more(f.more_runs) + '</small>' : '') + '</span>';
     const sev = r.st === 'resolved' || r.st === 'fixed' ? '' : sevIcon(clusterSev(f.b || f.a));
     const tip = STATUS[r.st].label + (f.a ? ' · A: ' + f.a.title : '') + (f.b ? ' · B: ' + f.b.title : '');
-    return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-selected="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="sv">' + sev + '</span><span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc(causeText(rowCause(f))) + '</span>' +
+    return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-current="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="sv">' + sev + '</span><span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc(causeText(rowCause(f))) + '</span>' +
       '<span class="rr">' + rr + '</span><button type="button" class="ib" data-jump-fr="' + r.i + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>';
   }).join('');
   body.innerHTML = decision + recheck + goals + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">Friction</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">課題は挙がりませんでした</div>') + '</div>';
@@ -924,7 +924,7 @@ function screenHtml(shots, emptyText, extraKv, side) {
   lastShot = { url: s.url, title: s.title || s.label };
   // デスクトップの画面はブラウザーの画面と同じ並びに出し、窓のアイコンと窓の題で見分ける
   const isDesk = (x) => !!(x.desktop || (x.info && x.info.kind === 'desktop'));
-  const apps = shots.map((x, j) => '<button type="button" class="item" data-shot="' + j + '" aria-selected="' + (j === state.shotIdx) + '">' + (isDesk(x) ? si('i-window', 'c-keep', 'デスクトップ') : '') + '<span class="nm">' + esc(x.label) + '</span></button>').join('');
+  const apps = shots.map((x, j) => '<button type="button" class="item" data-shot="' + j + '" aria-current="' + (j === state.shotIdx) + '">' + (isDesk(x) ? si('i-window', 'c-keep', 'デスクトップ') : '') + '<span class="nm">' + esc(x.label) + '</span></button>').join('');
   const wins = s.info && Array.isArray(s.info.windows) ? s.info.windows.join(' / ') : '';
   const kv = [['file', s.name]].concat(s.info ? [['shot at', s.info.tc], isDesk(s) ? ['screen', 'desktop'] : ['url', s.info.url], ['windows', wins]] : []).concat(extraKv || []);
   return '<div class="pane flush"><div class="apps">' + apps + '</div>' +

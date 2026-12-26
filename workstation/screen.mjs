@@ -90,6 +90,11 @@ export function screenProbe(a, b) {
     const input = textField(el) || el.matches?.("select");
     const tableName = input ? tableLabel(el) : "";
     if (tableName) return tableName;
+    // 中の字で呼ぶ部品では、説明（title）はアイコンだけのときなどに使う。
+    if (!input && el.matches?.("button,a[href],summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=radio],[role=switch]")) {
+      const text = cut(el.innerText ?? el.textContent);
+      if (text) return text;
+    }
     const h = el.querySelector?.("h1,h2,h3,h4,[role=heading]");
     if (h && norm(h.textContent)) return cut(h.textContent);
     const title = el.getAttribute?.("title");
