@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { runIdWithoutTrialSuffix } from "./checkpoint.ts";
+import { decide, displayOrder, type CompareResult } from "./core/compare.ts";
 import { maskSecrets } from "./core/records.ts";
 import { listRuns } from "./mcp.ts";
 
@@ -260,8 +261,11 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     const names = match === "title" ? [`compare-${a}-vs-${b}-title`] : match === "cause" ? [`compare-${a}-vs-${b}-cause`] : match === "llm" ? [`compare-${a}-vs-${b}`] : [`compare-${a}-vs-${b}`, `compare-${a}-vs-${b}-cause`, `compare-${a}-vs-${b}-title`];
     for (const name of names) {
       const f = path.join(runsDir, name, "compare.json");
-      const compare = readJson(f);
-      if (compare) return { found: true, id: name, compare, md: readText(path.join(runsDir, name, "compare.md")) };
+      const compare = readJson<CompareResult>(f);
+      if (!compare) continue;
+      // 結論の文は、前に作った比較でも今の書き方で出す
+      if (compare.decision) compare.decision = decide(compare);
+      return { found: true, id: name, compare, order: displayOrder(compare.frictions ?? []), md: readText(path.join(runsDir, name, "compare.md")) };
     }
     return { found: false };
   }

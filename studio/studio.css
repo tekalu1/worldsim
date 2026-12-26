@@ -454,3 +454,31 @@ body{font-family:var(--font)}
   .apps{width:auto}
   .cap-wrap,.cap-meta{flex:none}
 }
+/* 比較の結論: 行ごとに見出しと中身をそろえる */
+#cmpBody .kv .v{word-break:normal;overflow-wrap:anywhere}
+#cmpBody .kv{column-gap:28px}
+#cmpBody .kv .ct{display:inline-block}
+#cmpBody .kv .si{margin:0 4px 0 -20px;vertical-align:-3px}
+@media (max-width: 719px){
+  #cmpBody .kv{grid-template-columns:minmax(0,1fr);row-gap:0}
+  #cmpBody .kv .v{margin-bottom:var(--space-2)}
+  #cmpBody .kv .si{margin-left:0}
+}
+/* 起きた回の番号は、回数のすぐ後に普通の太さで出す */
+.fr-row.an{grid-template-columns:20px minmax(0,1fr) 96px 88px 172px 28px}
+.fr-row .no{margin-left:6px;font-size:var(--fs-small);font-weight:var(--fw-regular)}
+@container (max-width: 719px){
+  .fr-row.an{grid-template-columns:20px max-content max-content minmax(0,1fr) 28px}
+}
+/* 試行の切り替えに添える、その回で起きたか */
+.seg .oc{margin-left:2px}
+#trialSeg{flex-wrap:wrap}
+#trialSeg button{white-space:nowrap}
+@media (max-width: 899px){
+  .app:has(#trialSeg .oc){grid-template-rows:40px minmax(0,1fr) auto auto}
+  .bottom:has(#trialSeg .oc){grid-template-columns:auto 1fr;padding-top:var(--space-1);padding-bottom:var(--space-1);gap:var(--space-1) var(--space-2)}
+  .bottom:has(#trialSeg .oc) .bt-c{grid-column:1/3;grid-row:2}
+}
+@media (max-width: 719px){
+  .app:has(#trialSeg .oc){grid-template-rows:auto minmax(0,1fr) auto auto}
+}

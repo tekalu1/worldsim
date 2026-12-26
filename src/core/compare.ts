@@ -10,7 +10,7 @@ import { requireJudged, trialStores, type Cluster, type Finding, type RunJudgeme
 import type { LlmProvider } from "./llm.ts";
 import { createParts, type WorldParts } from "./parts.ts";
 import { describeIssue, countChecks, recheckTrial, type IssueCounts, type TrialRecheck } from "./recheck.ts";
-import { causeText, decisionText, occurrenceText, rateDeltaText } from "./human.ts";
+import { causeText, occurrenceText, rateDeltaText } from "./human.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { RunAggregate, RunAnalysis } from "./run-analysis.ts";
 import { readJson, readJsonl, writeJson, type RecordStore } from "./store.ts";
@@ -74,14 +74,28 @@ export interface MetricDiff {
   note?: string;
 }
 
+/** 結論の行に並べる 1 件。count（直した後に起きた回数）と severity は「まだ残っている所」にだけ付く。 */
+export interface DecisionItem {
+  text: string;
+  count?: string;
+  severity?: string;
+}
+
+/** 結論の 1 行。items が空なら「なし」。more は、並べきれなかった件数。 */
+export interface DecisionRow {
+  label: string;
+  items: DecisionItem[];
+  more: number;
+}
+
 export interface CompareResult {
   /** 事前に指定した A の課題 id。 */
   target?: string;
   a: string;
   b: string;
   trials: { a: number; b: number };
-  /** 入れ替えてよいか。lines は compare.md の最初の 3 行。 */
-  decision: { result: "yes" | "no" | "check" | "unknown"; lines: [string, string, string] };
+  /** 入れ替えてよいか。text は判定の文、rows はその下に並べる行。ほかの値だけから decide() で作り直せる。 */
+  decision: { result: "yes" | "no" | "check" | "unknown"; text: string; rows: DecisionRow[] };
   metrics: (MetricDiff & { verdict: Better; p: number; more_runs?: number | null })[];
   goals: GoalRow[];
   frictions: IssueRow[];
@@ -540,7 +554,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     b: B.aggregate.run_id,
     trials: { a: trialsA.length, b: trialsB.length },
     ...(o.target ? { target: o.target } : {}),
-    decision: decide(frictions, goalRows, metrics, recheck?.unknown === 0 || !listed.length, { a: trialsA.length, b: trialsB.length }, selected),
+    decision: decide({ frictions, goals: goalRows, metrics, recheck, target: o.target }),
     metrics,
     goals: goalRows,
     frictions,
@@ -576,24 +590,68 @@ const changeSize = (f: IssueRow) => f.counts && newlyReached(f.counts)
 const looksWorse = (f: IssueRow) => f.status === "unclear" && !!f.counts && (newlyReached(f.counts) || f.rate_change > 0);
 const statusOrder = (f: IssueRow) => (looksWorse(f) ? 2 : { new: 0, increased: 1, scene_new: 1, scene_gone: 3, resolved: 3, reduced: 4, unclear: 5, unchecked: 6 }[f.status]);
 const titleOf = (f: IssueRow) => (f.a ?? f.b)!.title;
-const occurred = (c: IssueCounts) => (c.reached ? `${c.reached} 回中 ${c.k} 回` : "場面まで進んだ回なし");
 const moreText = (more: number | null | undefined) => (more === undefined ? "" : more === null ? "100 回ずつでも言えない見込み" : `あと ${more} 回ずつ流すと言える見込み`);
-const list = (items: string[]) => (items.length > 3 ? `${items.slice(0, 3).join("、")} ほか ${items.length - 3} 件` : items.join("、"));
+/** 直した後（B）に起きた回数。見直していなければ、評価役の一覧の回数。 */
+const afterCount = (f: IssueRow) => {
+  const c = f.counts?.b ?? f.b;
+  return c && { k: c.k, total: f.counts ? f.counts.b.trials : f.b!.n, text: occurrenceText(c) };
+};
 
-/** 入れ替えてよいかを 3 行にする。 */
-function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult["metrics"], checked: boolean, trials: { a: number; b: number }, selected?: IssueRow): CompareResult["decision"] {
-  const issue = (f: IssueRow) => `「${titleOf(f)}」（${occurred(f.counts!.a)} → ${occurred(f.counts!.b)}）`;
-  const goal = (g: GoalRow) => `目標「${g.name}」の達成（${g.a.n} 回中 ${g.a.k} 回 → ${g.b.n} 回中 ${g.b.k} 回）`;
+/** 課題を画面に並べる順（frictions の添字）。直ったもの → 直っていないもの（重さ → 直した後に起きた割合）→ 比べられないもの（重さ）。 */
+export function displayOrder(frictions: IssueRow[]): number[] {
+  const rank = (f: IssueRow, i: number) => {
+    const neverReached = f.status === "unclear" && !!f.counts && !(f.counts.a.reached && f.counts.b.reached);
+    const group = f.status === "resolved" ? 0 : neverReached || f.status === "scene_gone" ? 2 : 1;
+    const after = afterCount(f);
+    const severity = ({ high: 0, medium: 1, low: 2 } as Record<string, number>)[(f.b ?? f.a)!.severity] ?? 3;
+    return group ? [group, severity, after?.total ? -after.k / after.total : 0, i] : [group, i];
+  };
+  const ranks = frictions.map(rank);
+  const compare = (x: number[], y: number[]) => {
+    const at = x.findIndex((v, i) => v !== y[i]);
+    return at < 0 ? 0 : x[at] - y[at];
+  };
+  return frictions.map((_, i) => i).sort((x, y) => compare(ranks[x], ranks[y]));
+}
+
+const decisionRow = (label: string, items: DecisionItem[]): DecisionRow => ({ label, items: items.slice(0, 3), more: Math.max(0, items.length - 3) });
+const joined = ({ items, more }: Pick<DecisionRow, "items" | "more">) =>
+  items.length ? items.map((x) => x.text + (x.count ? `（${x.count}）` : "")).join("、") + (more ? ` ほか ${more} 件` : "") : "なし";
+
+/**
+ * 直した後もまだ残っている課題。画面の一覧と同じ順のうち、重いものと毎回起きているものを先に出す（無ければ一覧の先頭から）。
+ * 新しく起きた・増えたものは「悪くなったと言える所」に出る。
+ */
+function remaining(frictions: IssueRow[]): DecisionRow {
+  const left = displayOrder(frictions).map((i) => frictions[i]).filter((f) => afterCount(f)?.k && !["new", "increased", "scene_new"].includes(f.status));
+  const first = left.filter((f) => (f.b ?? f.a)!.severity === "high" || afterCount(f)!.k === afterCount(f)!.total);
+  const shown = (first.length ? first : left).slice(0, 3).map((f) => {
+    const { title, severity } = (f.b ?? f.a)!;
+    return { text: `「${title}」`, count: afterCount(f)!.text.replace(/（(.+)）$/, "、$1"), severity };
+  });
+  return { label: "まだ残っている所", items: shown, more: left.length - shown.length };
+}
+
+/**
+ * 入れ替えてよいかの結論。compare.json のほかの値だけから作るので、前に作った比較も読むたびに今の書き方で出せる。
+ * 流した回数と、言い切るのに要る回数は、すぐ下の表にあるので書かない。
+ */
+export function decide({ frictions, goals, metrics, recheck, target }: Pick<CompareResult, "frictions" | "goals" | "metrics" | "recheck" | "target">): CompareResult["decision"] {
+  const checked = recheck?.unknown === 0 || !frictions.length;
+  const selected = target === undefined ? undefined : frictions.find((f) => f.a?.id === target);
+  const issue = (f: IssueRow) => `「${titleOf(f)}」`;
+  const goal = (g: GoalRow) => `目標「${g.name}」の達成`;
   const number = (m: CompareResult["metrics"][number]) => `${METRIC_LABEL[m.name] ?? m.name}（${m.a} → ${m.b}）`;
-  const good = [...frictions.filter((f) => f.status === "resolved" || f.status === "reduced").map((f) => `${STATUS_LABEL[f.status]}: ${issue(f)}`), ...goals.filter((g) => g.verdict === "better").map(goal), ...metrics.filter((m) => m.verdict === "better").map(number)];
+  // 直った・減ったものが続くときは、判定の言葉を先頭にだけ付ける
+  const good = [...frictions.filter((f) => f.status === "resolved" || f.status === "reduced").map((f, i, all) => `${all[i - 1]?.status === f.status ? "" : `${STATUS_LABEL[f.status]}: `}${issue(f)}`), ...goals.filter((g) => g.verdict === "better").map(goal), ...metrics.filter((m) => m.verdict === "better").map(number)];
   const badMain = [...frictions.filter((f) => f.status === "new" || f.status === "increased").map((f) => `${STATUS_LABEL[f.status]}: ${issue(f)}`), ...goals.filter((g) => g.verdict === "worse").map(goal)];
   if (metrics.some((m) => m.name === "completion_rate" && m.verdict === "worse") && !badMain.length) badMain.push("完了した割合");
   const badNumbers = metrics.filter((m) => m.verdict === "worse" && m.name !== "completion_rate").map(number);
   const appeared = frictions.filter(f => f.scene_new);
   const gone = frictions.filter(f => f.scene_gone);
   const suspects = [
-    ...frictions.filter(looksWorse).sort((a, b) => changeSize(b) - changeSize(a)).map((f) => `${issue(f)}${f.more_runs !== undefined ? `、${moreText(f.more_runs)}` : ""}`),
-    ...goals.filter((g) => g.verdict === "unclear" && g.b.k / g.b.n < g.a.k / g.a.n).map((g) => `${goal(g)}${g.more_runs !== undefined ? `、${moreText(g.more_runs)}` : ""}`),
+    ...frictions.filter(looksWorse).sort((a, b) => changeSize(b) - changeSize(a)).map(issue),
+    ...goals.filter((g) => g.verdict === "unclear" && g.b.k / g.b.n < g.a.k / g.a.n).map(goal),
   ];
   const result: CompareResult["decision"]["result"] = badMain.length ? "no" : appeared.length || gone.length || badNumbers.length || !checked || suspects.length ? "check" : good.length ? "yes" : "unknown";
   const head = {
@@ -603,12 +661,19 @@ function decide(frictions: IssueRow[], goals: GoalRow[], metrics: CompareResult[
     unknown: "差があるとは言えません。良くなったとも悪くなったとも言えません。",
   }[result] + (result === "check" ? appeared[0]?.scene_new?.note ?? "" : "");
   const bad = [...badMain, ...appeared.map(f => `${STATUS_LABEL.scene_new}: ${issue(f)}`), ...badNumbers];
+  const row = (label: string, texts: string[]) => decisionRow(label, texts.map((text) => ({ text })));
   return {
     result,
-    lines: [
-      `${selected ? `指定課題${issue(selected)}は「${STATUS_LABEL[selected.status]}」。${moreText(selected.more_runs) ? moreText(selected.more_runs) + "。" : ""}` : ""}判定（A ${trials.a} 回・B ${trials.b} 回）: ${head}${gone.length ? STATUS_LABEL.scene_gone + " " + list(gone.map(titleOf)) + "。" + gone[0].scene_gone!.note : ""}`,
-      `良くなったと言える所: ${good.length ? list(good) : "なし"}`,
-      `悪くなったと言える所: ${bad.length ? list(bad) : "なし"}${suspects.length ? `。言い切れないが確かめたい所: ${list(suspects)}` : ""}`,
+    text: [
+      selected ? `指定課題${issue(selected)}は「${STATUS_LABEL[selected.status]}」。` : "",
+      head,
+      gone.length ? `${STATUS_LABEL.scene_gone} ${joined(row("", gone.map(titleOf)))}。${gone[0].scene_gone!.note}` : "",
+    ].join(""),
+    rows: [
+      remaining(frictions),
+      row("良くなったと言える所", good),
+      row("悪くなったと言える所", bad),
+      ...(suspects.length ? [row("言い切れないが確かめたい所", suspects)] : []),
     ],
   };
 }
@@ -617,9 +682,9 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   const L: string[] = [];
   const fmt = (x: number | null) => (x === null ? "-" : String(x));
   const cell = (s: string) => s.replace(/\|/g, "｜").replace(/\s+/g, " ");
-  // 最初の 3 行だけで、入れ替えてよいかが分かるようにする（行末の空白 2 つは改行）
-  const [first, good, bad] = r.decision.lines.map((l) => decisionText(l, r.frictions));
-  L.push(`**${first}**  `, `${good}  `, bad);
+  // 最初の数行だけで、入れ替えてよいかと、まだ残っている所が分かるようにする（行末の空白 2 つは改行）
+  const decision = decide(r);
+  L.push([`**${decision.text}**`, ...decision.rows.map((row) => `${row.label}: ${joined(row)}`)].join("  \n"));
   L.push("");
   L.push(`# 比較 — A: ${r.a}（${a.scenario}、${r.trials.a} 回） → B: ${r.b}（${b.scenario}、${r.trials.b} 回）`);
   L.push("");

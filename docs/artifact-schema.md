@@ -196,7 +196,7 @@ CompareResult {
   target?: string,                        // 事前に指定した A の課題番号。単独で判定し、先頭に表示する
   a, b,                                   // run_id
   trials: {a, b},                         // 試行の数
-  decision: { result: "yes"|"no"|"check"|"unknown", lines: [string, string, string] },  // 入れ替えてよいか。compare.md の最初の 3 行
+  decision: { result: "yes"|"no"|"check"|"unknown", text, rows: {label, items: {text, count?, severity?}[], more}[] },  // 入れ替えてよいか。ほかの値だけから作る。compare.md と画面は読むたびに作り直す
   metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, verdict: "better"|"worse"|"unclear", p, more_runs?, note}[],
   goals: {name, a: {k, n}, b: {k, n}, p, verdict: "better"|"worse"|"unclear", more_runs?: number|null}[],
   frictions: {

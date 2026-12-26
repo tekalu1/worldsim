@@ -47,30 +47,6 @@ export const WORK_KIND_TEXT: Record<string, string> = {
   duplicate_or_rework: "二重作業とやり直し",
 };
 
-type DecisionFriction = { a?: { title: string }; b?: { title: string }; counts?: { a: HumanCount; b: HumanCount } };
-
-/**
- * 比較の結論の文（compare.json の decision.lines）の回数を、人が読む書き方にする。JSON の文は変えない。
- * 場面まで進まない回がある課題の「（A の回数 → B の回数）」だけを書き換える。
- */
-export function decisionText(line: string, frictions: DecisionFriction[]): string {
-  const old = /^（(?:\d+ 回中 \d+ 回|場面まで進んだ回なし) → (?:\d+ 回中 \d+ 回|場面まで進んだ回なし)）/;
-  for (const f of frictions) {
-    const counts = f.counts;
-    if (!counts || ![counts.a, counts.b].some((c) => c.not_reached || c.unknown)) continue;
-    for (const title of new Set([f.a, f.b].flatMap((x) => (x ? [x.title] : [])))) {
-      const at = line.indexOf(`「${title}」（`);
-      if (at < 0) continue;
-      const head = at + title.length + 2;
-      const m = old.exec(line.slice(head));
-      if (!m) continue;
-      const text = [counts.a, counts.b].map((c) => occurrenceParts(c).map((x) => x.replace(/^（|）$/g, "")).filter(Boolean).join("、")).join(" → ");
-      line = `${line.slice(0, head)}（${text}）${line.slice(head + m[0].length)}`;
-    }
-  }
-  return line;
-}
-
 /** 流した全部の回が場面まで進んだときだけ true。 */
 export const reachedAll = (c: { trials: number; reached: number; not_reached: number; unknown: number } | null | undefined) =>
   !!c && c.trials > 0 && c.reached === c.trials && c.not_reached === 0 && c.unknown === 0;

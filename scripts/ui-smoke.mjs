@@ -133,6 +133,17 @@ async function pass(theme) {
     await page.waitForSelector('#viewStudio.on #tlBody [data-clip="s4"][aria-current="true"]');
     check("Analyze: 「Studio で開く」でその時刻・その手へ飛ぶ", (await page.evaluate(() => window.__studio.state.mode)) === "studio");
 
+    const seg = page.locator("#trialSeg");
+    eq("困りごとから開くと、回の切り替えに起きたかどうかが付き、読み上げの名前にも入る", await seg.getByRole("tab", { name: /^#\d 起きた$/ }).count(), 2);
+    await page.click('#trialSeg [data-trial="2"]');
+    await page.waitForSelector('#trialSeg [data-trial="2"][aria-selected="true"]');
+    await page.waitForSelector("#trace [data-trace='0']");
+    check("「起きた」の回を押すと、その回で起きた所の手が開く", (await page.locator('#tlBody .clip[aria-current="true"]').count()) === 1);
+    await page.click("#trace [data-trace='0']");
+    eq("× で番号だけに戻る", await seg.locator("[data-trial]").allTextContents(), ["#1", "#2"]);
+    await page.click('#modeSeg [data-mode="analyze"]');
+    check("Analyze: 一部の回だけで起きたものに、起きた回の番号が付く", (await text('#anBody [data-cl="c2"] .rr')) === "2 回中 1 回#1" && (await text('#anBody [data-cl="c1"] .rr')) === "2 回中 2 回");
+
     // ---------- Compare ----------
     await page.click('#modeSeg [data-mode="compare"]');
     await page.waitForSelector("#selA option", { state: "attached" }); // <option> は閉じた select の中では「見えない」扱い
@@ -144,6 +155,7 @@ async function pass(theme) {
     const chips = await page.locator("#cmpBody [data-chip]").allTextContents();
     check("Compare: 見直す前は 3 件とも「見直していない」", ["すべて 3", "見直していない 3"].every((s) => chips.some((c) => c.includes(s))), chips.join("|"));
     const cmpText = await text("#cmpBody");
+    check("Compare: 結論に、毎回か重い課題が「まだ残っている所」として出る", (await page.locator("#cmpBody .kv .k").first().textContent()) === "まだ残っている所" && (await page.locator("#cmpBody .kv .v").first().locator("div").count()) >= 1);
     const rows = (await page.locator("#cmpBody [data-fr] .rr").allTextContents()).join("|");
     check("Compare: 起きた回数が出て、場面まで進んだか分からない課題に差（pt）を出さない", ["2 回中 2 回", "2 回中 1 回", "—"].every((s) => rows.includes(s)) && !rows.includes("pt"), rows);
     await page.click('#cmpBody [data-chip="unchecked"]');

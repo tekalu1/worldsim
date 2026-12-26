@@ -3,10 +3,24 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { renderCompare, type CompareResult } from "../src/core/compare.ts";
-import { causeText, decisionText, occurrenceText, rateDeltaText } from "../src/core/human.ts";
+import { decide, renderCompare, type CompareResult } from "../src/core/compare.ts";
+import { causeText, occurrenceText, rateDeltaText } from "../src/core/human.ts";
 import { renderRunDigest } from "../src/core/run-analysis.ts";
 import type { RunAggregate } from "../src/core/run-analysis.ts";
+
+/** 画面の JavaScript から、文を作る関数だけを抜き出して動かす。 */
+function studioFunctions<T>(want: string): T {
+  const src = fs.readFileSync("studio/studio.js", "utf8");
+  const from = ["const esc0 =", "const esc =", "const si =", "const sevIcon =", "function clusterSev(", "const rateParts =", "const OUTCOME =", "const outcomeOf =", "function rateNoHtml(", "function decisionHtml("];
+  const code = from.map((head) => {
+    const at = src.indexOf(`\n${head}`) + 1;
+    assert.ok(at, head);
+    const line = src.slice(at, src.indexOf("\n", at));
+    // 1 行で閉じないものは、行の頭の } まで
+    return /[;}]\s*$/.test(line) ? line : src.slice(at, src.indexOf("\n}", at) + 2) + ";";
+  });
+  return vm.runInNewContext([...code, want].join("\n"), {}) as T;
+}
 
 test("回数は、分母を流した全部の回にして書く", () => {
   assert.equal(occurrenceText({ k: 1, n: 1, not_reached: 3, unknown: 0 }), "4 回中 1 回（3 回は場面まで進まず）");
@@ -66,30 +80,53 @@ test("Studio の JavaScript と文書の TypeScript は、同じ入力で同じ�
   assert.equal(ui.changeText({ counts, rate_change: -0.5 }), rateDeltaText(-0.5, counts));
   // 場面に来なくなった・初めて来た課題は、説明の文を消さない
   for (const key of ["scene_gone", "scene_new"]) assert.equal(ui.changeText({ counts, rate_change: 0, [key]: { note: "説明" } }), "説明");
-
-  const uiDecision = vm.runInNewContext([
-    pick(/const rateParts =[\s\S]*?const rateTxt[^\n]+\n/),
-    pick(/const sideCount =[^\n]+\n/),
-    pick(/function decisionText\([\s\S]*?\n}\r?\n/),
-    "decisionText",
-  ].join("\n"), {}) as typeof decisionText;
-  for (const [line, frictions] of DECISIONS) assert.equal(uiDecision(line, frictions), decisionText(line, frictions));
 });
 
-const counted = (k: number, reached: number, not_reached = 0, unknown = 0) => ({ trials: reached + not_reached + unknown, k, reached, not_reached, unknown });
-const friction = (title: string, a: ReturnType<typeof counted>, b: ReturnType<typeof counted>) => ({ a: { title }, counts: { a, b } });
-const DECISIONS: [string, Parameters<typeof decisionText>[1]][] = [
-  ["直った: 「送信」（1 回中 1 回 → 4 回中 0 回）", [friction("送信", counted(1, 1, 3), counted(0, 4))]],
-  ["新しく起きた（前は場面に来ていない）: 「戻る」（場面まで進んだ回なし → 3 回中 2 回）", [friction("戻る", counted(0, 0, 4), counted(2, 3, 0, 1))]],
-  ["直った: 「保存」（4 回中 4 回 → 4 回中 0 回）", [friction("保存", counted(4, 4), counted(0, 4))]],
-];
+test("比較の結論は、画面と compare.md で同じ中身になる", () => {
+  const ui = studioFunctions<(d: CompareResult["decision"]) => string>("decisionHtml");
+  const counts = (k: number, reached = 4) => ({ trials: 4, k, reached, not_reached: 4 - reached, unknown: 0 });
+  const row = (status: string, title: string, severity: string, a: object, b: object) => ({ status, a: { id: title, title, k: 0, n: 4, rate: 0, cause: "app_ux", severity }, rate_change: 0, counts: { a, b } });
+  const goal = { name: "届く", a: { k: 4, n: 4 }, b: { k: 3, n: 4 }, p: 1, verdict: "unclear", more_runs: 9 };
+  const metric = { name: "retries_total", a: 12, b: 8, delta: -4, better: "b", p: 0.01, verdict: "better" };
+  const recheck = { model: "m", provider: "p", calls: 1, cost_usd: 0, unknown: 0 };
+  const gone = { ...row("scene_gone", "消えた画面", "medium", counts(4), counts(0, 0)), scene_gone: { a: 4, b: 4, p: 0.01, note: "確かめてください。" } };
+  const cases = [
+    { frictions: [row("resolved", "直る 1", "high", counts(4), counts(0)), row("resolved", "直る 2", "low", counts(4), counts(0)), row("unclear", "残る <b>", "high", counts(4), counts(2, 3)), row("new", "新しい", "low", counts(0), counts(4))], goals: [goal], metrics: [metric], recheck },
+    { frictions: ["一", "二", "三", "四"].map((t) => row("unclear", t, "medium", counts(4), counts(4))), goals: [], metrics: [], recheck },
+    { frictions: [gone], goals: [], metrics: [], recheck, target: "消えた画面" },
+    { frictions: [], goals: [], metrics: [], recheck: null },
+  ];
+  for (const c of cases) {
+    const res = { a: "a", b: "b", trials: { a: 4, b: 4 }, match: { method: "llm", cost_usd: 0 }, ...c } as unknown as CompareResult;
+    const md = renderCompare(res, { scenario: "s" } as RunAggregate, { scenario: "s" } as RunAggregate).split("\n\n")[0];
+    const html = ui(decide(res))
+      .replace(/<\/div><div class="kv">/, "\n").replace(/<\/span><span class="k">/g, "\n").replace(/<\/span><span class="v">/g, ": ")
+      .replace(/<\/div><div>/g, "、").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+    assert.equal(html, md.replace(/\*\*/g, "").replace(/  \n/g, "\n"));
+    // 回数は「まだ残っている所」にだけ書き、あと何回要るかは表に任せる
+    assert.doesNotMatch(html, /あと \d+ 回|回ずつ| → \d+ 回中/);
+  }
+});
 
-test("比較の結論の文は、場面まで進まない回がある課題の回数だけを書き換える", () => {
-  assert.deepEqual(DECISIONS.map(([line, f]) => decisionText(line, f)), [
-    "直った: 「送信」（4 回中 1 回、3 回は場面まで進まず → 4 回中 0 回）",
-    "新しく起きた（前は場面に来ていない）: 「戻る」（4 回中 0 回、4 回は場面まで進まず → 4 回中 2 回、1 回は不明）",
-    "直った: 「保存」（4 回中 4 回 → 4 回中 0 回）",
-  ]);
+test("Analyze の回数には、起きた回と場面まで進まなかった回の番号を添え、回の切り替えの言葉と合わせる", () => {
+  const { rateNoHtml, outcomeOf, OUTCOME } = studioFunctions<{ rateNoHtml: (c: object) => string; outcomeOf: (c: object, n: number) => string; OUTCOME: Record<string, string> }>("({ rateNoHtml, outcomeOf, OUTCOME })");
+  const re = (trial: number, result: string) => ({ trial, result, facts: [] });
+  const cases: [object, string, string[]][] = [
+    // 全部の回で起きた: 番号は要らない
+    [{ k: 3, n: 3, not_reached: 0, unknown: 0, trials: [1, 2, 3], rechecks: [] }, "3 回中 3 回", ["起きた", "起きた", "起きた"]],
+    // 一部の回で起きた
+    [{ k: 2, n: 3, not_reached: 0, unknown: 0, trials: [1, 3], rechecks: [re(2, "not_occurred"), re(3, "occurred")] }, "3 回中 2 回#1 #3", ["起きた", "起きず", "起きた"]],
+    // 場面まで進まない回・不明の回がある
+    [{ k: 1, n: 1, not_reached: 2, unknown: 1, trials: [2], rechecks: [re(1, "not_reached"), re(3, "not_reached"), re(4, "unknown")] }, "4 回中 1 回#2（#1 #3 は場面まで進まず、1 回は不明）", ["進まず", "起きた", "進まず", "不明"]],
+    // 見直しをしていない: 起きなかった回が「起きず」か「進まず」かは分からないので、言葉を添えない
+    [{ k: 1, n: 2, trials: [2] }, "2 回中 1 回#2", ["", "起きた"]],
+    // 進まなかった回の番号が記録に無ければ、回数で書く
+    [{ k: 1, n: 1, not_reached: 3, trials: [1] }, "4 回中 1 回#1（3 回は場面まで進まず）", ["起きた", "", "", ""]],
+  ];
+  for (const [c, want, seg] of cases) {
+    assert.equal(rateNoHtml(c).replace(/<[^>]+>/g, ""), want);
+    assert.deepEqual(seg.map((_, i) => OUTCOME[outcomeOf(c, i + 1)] ?? ""), seg);
+  }
 });
 
 test("digest.md は回数と原因の種類を人が読む書き方にする", () => {
@@ -133,14 +170,10 @@ test("compare.md は回数・原因の種類・pt の出し方を画面とそろ
   };
   const res = {
     a: "a", b: "b", trials: { a: 4, b: 4 },
-    decision: { result: "unknown", lines: ["直った: 「入力内容が消える」（1 回中 1 回 → 4 回中 0 回）", "2", "3"] },
     metrics: [], goals: [], frictions: [row], match: { method: "cause", cost_usd: 0 }, recheck: null,
   } as unknown as CompareResult;
   const md = renderCompare(res, { scenario: "s" } as RunAggregate, { scenario: "s" } as RunAggregate);
   assert.match(md, /\| 画面 \| 4 回中 1 回（3 回は場面まで進まず） \| 4 回中 0 回 \| — \|/);
-  // compare.json の結論の文は変えず、compare.md に書くときだけ書き換える
-  assert.deepEqual(res.decision.lines, ["直った: 「入力内容が消える」（1 回中 1 回 → 4 回中 0 回）", "2", "3"]);
-  assert.match(md, /「入力内容が消える」（4 回中 1 回、3 回は場面まで進まず → 4 回中 0 回）/);
   assert.doesNotMatch(md, /app_ux|判定できた|場面まで進んだ回なし/);
 });
 

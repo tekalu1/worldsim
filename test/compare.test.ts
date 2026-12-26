@@ -1,7 +1,7 @@
 // 比較の数え方・判定・見直し。AI は使わない（見直し役は、記録に書いた印を読むだけの代役）。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compareStores, type CompareResult } from "../src/core/compare.ts";
+import { compareStores, decide, displayOrder, type CompareResult } from "../src/core/compare.ts";
 import { recheckMissing, trialStores, type Cluster, type TrialJudgement, type RunJudgement } from "../src/core/judge.ts";
 import { askJson } from "../src/core/judge-json.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
@@ -148,6 +148,7 @@ async function compare(a: MemoryStore, b: MemoryStore, seen?: string[], target?:
   return { res, out };
 }
 const rowOf = (r: CompareResult, x: string) => r.frictions.find((f) => (f.a ?? f.b)!.title === `課題 ${x}`)!;
+const itemsOf = (r: CompareResult, label: string) => r.decision.rows.find((x) => x.label === label)!.items.map((x) => x.text);
 const times = (n: number, f: (i: number) => TrialSpec) => Array.from({ length: n }, (_, i) => f(i));
 
 test("評価役が片方で挙げ忘れただけの課題は、直ったことにしない。新しく起きた課題は分かる", async () => {
@@ -165,11 +166,14 @@ test("評価役が片方で挙げ忘れただけの課題は、直ったこと�
   const lists = seen.filter((p) => p.includes("## 確かめる課題")).map((p) => p.slice(p.indexOf("## 確かめる課題")));
   assert.equal(lists.length, 12);
   assert.equal(new Set(lists).size, 1);
-  // 文書の最初の 3 行で、入れ替えてよいかが分かる
-  const md = out.readText("compare.md")!.split("\n").slice(0, 3);
-  assert.match(md[0], /入れ替えないでください/);
-  assert.match(md[1], /直った: 「課題 送信」（6 回中 6 回 → 6 回中 0 回）/);
-  assert.match(md[2], /新しく起きた: 「課題 新画面」/);
+  // 文書の最初の数行で、入れ替えてよいかと、まだ残っている所が分かる
+  assert.deepEqual(out.readText("compare.md")!.split("\n").slice(0, 5), [
+    "**入れ替えないでください。悪くなった所があります。**  ",
+    "まだ残っている所: 「課題 忘れ」（6 回中 3 回）  ",
+    "良くなったと言える所: 直った: 「課題 送信」  ",
+    "悪くなったと言える所: 新しく起きた: 「課題 新画面」",
+    "",
+  ]);
   assert.equal(readJson<any>(out, "recheck.json").b.length, 6);
 });
 
@@ -256,7 +260,7 @@ test("場面が消えたら完了と目標を添え、完了が減った場合�
     assert.equal(row.status, "scene_gone");
     assert.equal(row.scene_gone?.p, 0.0079);
     assert.equal(res.decision.result, "check");
-    assert.doesNotMatch(res.decision.lines[1], /確認/);
+    assert.deepEqual(itemsOf(res, "良くなったと言える所"), []);
     assert.match(out.readText("compare.md")!, /完了 5\/5 → 3\/4（割合が低下）。目標「届く」/);
     assert.match(row.scene_gone!.note, /途中で止まって/);
   }
@@ -274,7 +278,9 @@ test("前は未到達 4 回で、今は 5 回とも発生したら、逆向き�
   assert.equal(res.decision.result, "check");
   const lines = out.readText("compare.md")!.split("\n");
   assert.match(lines[0], /確かめてください.*以前から/);
-  assert.match(lines[2], /悪くなったと言える所.*新しく起きた（前は場面に来ていない）.*確認.*5 回中 5 回/);
+  // 新しく起きたものは「悪くなったと言える所」だけに出し、「まだ残っている所」に重ねない
+  assert.equal(lines[1], "まだ残っている所: なし  ");
+  assert.equal(lines[3], "悪くなったと言える所: 新しく起きた（前は場面に来ていない）: 「課題 確認」");
   const reverse = rowOf((await compare(after, before)).res, "確認");
   assert.equal(reverse.status, "scene_gone");
   assert.equal(reverse.scene_gone?.p, row.scene_new?.p);
@@ -287,8 +293,8 @@ test("未到達 1 回から 5 回中 1 回でも確認候補に残し、冒頭�
   const { res, out } = await compare(before, after);
   assert.equal(rowOf(res, "一").status, "unclear");
   assert.equal(res.decision.result, "check");
-  assert.match(res.decision.lines[2], /言い切れないが確かめたい所.*課題 四.*課題 三.*課題 二.*ほか 1 件$/);
-  assert.doesNotMatch(res.decision.lines[2], /課題 一/);
+  const suspects = res.decision.rows.find((r) => r.label === "言い切れないが確かめたい所")!;
+  assert.deepEqual([suspects.items.map((x) => x.text), suspects.more], [["「課題 四」", "「課題 三」", "「課題 二」"], 1]);
   const table = out.readText("compare.md")!.split("## 課題")[1].split("## 目標")[0];
   for (const name of names) assert.ok(table.includes(`| 課題 ${name} |`));
 });
@@ -302,8 +308,51 @@ test("新規の悪化と前は未到達だった課題が混在するときは�
   assert.equal(rowOf(res, "新規").status, "new");
   for (const name of scenes) assert.equal(rowOf(res, name).status, "scene_new");
   assert.equal(res.decision.result, "no");
-  assert.doesNotMatch(res.decision.lines[0], /以前から/);
-  assert.match(res.decision.lines[2], /課題 新規.*前は場面に来ていない.*ほか 1 件$/);
+  assert.doesNotMatch(res.decision.text, /以前から/);
+  assert.match(itemsOf(res, "悪くなったと言える所")[0], /課題 新規/);
+  assert.match(itemsOf(res, "悪くなったと言える所")[1], /前は場面に来ていない/);
+  assert.equal(res.decision.rows[2].more, 1);
+});
+
+test("毎回起きている課題が残っていれば、直ったものが多くても結論の「まだ残っている所」に出す", async () => {
+  const fixed = ["甲", "乙", "丙", "丁"];
+  // 「毎回」は 5 回とも起き続け、「時々」は前も後も 5 回中 2 回
+  const before = run("a", times(5, (i) => ({ occurred: [...fixed, "毎回", ...(i < 2 ? ["時々"] : [])] })), [...fixed, "時々", "毎回"]);
+  const after = run("b", times(5, (i) => ({ occurred: ["毎回", ...(i < 2 ? ["時々"] : [])] })), ["時々", "毎回"]);
+  const { res, out } = await compare(before, after);
+  const left = res.decision.rows[0];
+  assert.deepEqual(left, { label: "まだ残っている所", items: [{ text: "「課題 毎回」", count: "5 回中 5 回", severity: "mid" }], more: 1 });
+  assert.equal(out.readText("compare.md")!.split("\n")[1], "まだ残っている所: 「課題 毎回」（5 回中 5 回） ほか 1 件  ");
+});
+
+test("「まだ残っている所」は画面の一覧と同じ順に 3 件まで出し、残りは件数にする", async () => {
+  const names = ["一", "二", "三", "四", "五"];
+  const store = (id: string) => run(id, times(4, () => ({ occurred: names })), names);
+  const after = store("b");
+  const analysis = readJson<any>(after, "analysis.json");
+  for (const [i, severity] of ["low", "medium", "low", "high", "medium"].entries()) analysis.clusters[i].severity = severity;
+  writeJson(after, "analysis.json", analysis);
+  const { res } = await compare(store("a"), after);
+  const listed = displayOrder(res.frictions).map((i) => `「${res.frictions[i].b!.title}」`);
+  assert.deepEqual(listed, ["「課題 四」", "「課題 二」", "「課題 五」", "「課題 一」", "「課題 三」"]);
+  assert.deepEqual([itemsOf(res, "まだ残っている所"), res.decision.rows[0].more], [listed.slice(0, 3), 2]);
+});
+
+test("一覧の順は、直ったもの・直っていないもの（重さ、直した後の割合）・比べられないもの", () => {
+  const counts = (k: number, reached = 4) => ({ trials: 4, k, reached, not_reached: 4 - reached, unknown: 0 });
+  const row = (status: string, severity: string, k: number, reachedA = 4) => ({ status, a: { id: "c", title: "t", severity }, counts: { a: counts(1, reachedA), b: counts(k) } });
+  const rows = [row("unclear", "high", 4, 0), row("unclear", "medium", 1), row("unclear", "medium", 3), row("scene_gone", "low", 0), row("reduced", "high", 1), row("resolved", "low", 0), row("resolved", "high", 0)];
+  assert.deepEqual(displayOrder(rows as never), [5, 6, 4, 2, 1, 0, 3]);
+});
+
+test("結論は、compare.json のほかの値だけから作り直せる", async () => {
+  const before = run("a", times(6, (i) => ({ occurred: ["直る", ...(i < 3 ? ["残る"] : [])] })), ["直る", "残る"]);
+  const after = run("b", times(6, (i) => ({ occurred: ["新規", ...(i < 4 ? ["残る"] : [])] })), ["新規", "残る"]);
+  for (const target of [undefined, "c1"]) {
+    const saved = readJson<CompareResult>((await compare(before, after, [], target)).out, "compare.json")!;
+    const { decision, ...rest } = saved;
+    assert.deepEqual(decide(rest), decision);
+  }
 });
 
 // ---- 合格の線 ----

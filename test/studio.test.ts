@@ -190,6 +190,14 @@ describe("compare を作って読む", () => {
     assert.equal(rows.filter((f) => !f.a && f.b).length, 1);
     assert.equal(r.compare.recheck, null);
     assert.equal(r.compare.decision.result, "check");
+    assert.deepEqual([...r.order].sort(), [0, 1, 2]);
+    assert.equal(r.compare.decision.rows[0].label, "まだ残っている所");
+    // 前の形で書かれた比較も、読むときに今の形の結論になる
+    const file = path.join(fx.root, "runs", r.id, "compare.json");
+    const saved = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), decision: { result: "check", lines: ["1", "2", "3"] } }));
+    assert.deepEqual((await json(await get("/api/compare/fx-a/fx-b"))).compare.decision, r.compare.decision);
+    fs.writeFileSync(file, saved);
     const cr = r.compare.metrics.find((m: any) => m.name === "completion_rate");
     assert.equal(cr.better, "b"); // 完了率は大きいほど良い
     assert.match(r.md, /fx-a/);
