@@ -341,3 +341,116 @@ body{font-family:var(--font)}
 .lb-body img{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:contain}
 .lb .mo-head{margin-bottom:var(--space-2)}
 .lb-hint{font-size:var(--fs-caption);color:var(--ink-body)}
+
+/* ===== 一覧の列・次の Run・写真の名前・関わる手・狭い幅 ===== */
+/* 一覧の右の列。前 → 後 → 差 をそれぞれの列にそろえ、2 行になる行は 1 行目の高さをそろえる */
+.fr-row.an,.fr-row.cp{align-items:start;padding-top:11px;padding-bottom:11px}
+.fr-row.cp{grid-template-columns:20px 20px minmax(0,1fr) 76px 454px 28px}
+.fr-row.an{grid-template-columns:20px minmax(0,1fr) 96px 88px 132px 28px}
+.fr-row.an>:first-child,.fr-row.cp>:first-child,.fr-row .sv{margin-top:3px}
+.fr-row .sv{display:inline-flex}
+.fr-row.an>.ib,.fr-row.cp>.ib{margin-top:-3px}
+.fr-row.an>.cause,.fr-row.cp>.cause,.fr-row.an>.sp-res{line-height:22px}
+.fr-row .rt{display:flex;flex-direction:column;align-items:flex-start;text-align:left}
+.fr-row .rr small{display:block;font-size:var(--fs-caption);font-weight:var(--fw-regular);color:var(--ink-body);line-height:1.45;text-indent:-.4em}
+.fr-row.cp .rr{display:grid;grid-template-columns:130px 14px 130px minmax(0,1fr);column-gap:var(--space-2);align-items:start;text-align:left;white-space:nowrap}
+.fr-row.cp .rc{margin-left:0;line-height:22px;white-space:normal}
+@container (max-width: 959px){
+  .fr-row.cp{grid-template-columns:20px 20px minmax(0,1fr) 76px 400px 28px}
+}
+@container (max-width: 719px){
+  .fr-row.an,.fr-row.cp{padding-top:var(--space-2);padding-bottom:var(--space-2)}
+  .fr-row.cp{column-gap:var(--space-2)}
+  .fr-row.cp .rc{padding-left:6px}
+  .fr-row.an{grid-template-columns:20px max-content max-content minmax(0,1fr) 28px}
+  .fr-row.cp{grid-template-columns:20px 20px max-content minmax(0,1fr) 28px}
+  .fr-row.cp>.sv{grid-column:2;grid-row:1}
+  .fr-row.cp>.nm{grid-column:3/5;grid-row:1}
+  .fr-row.cp>.cause{grid-column:3;grid-row:2;min-width:72px}
+  .fr-row.cp>.rr{grid-column:4;grid-row:2;grid-template-columns:120px 14px 120px minmax(0,1fr);column-gap:var(--space-1)}
+  .fr-row.an>.ib,.fr-row.cp>.ib{grid-column:5;grid-row:1/3;align-self:center;margin-top:0}
+}
+@container (max-width: 539px){
+  .fr-row.cp>.cause{grid-column:3/5}
+  .fr-row.cp>.rr{grid-column:3/5;grid-row:3;grid-template-columns:14px minmax(0,1fr);row-gap:2px}
+  .fr-row.cp>.rr>:first-child{grid-column:1/3}
+  .fr-row.cp>.rr>.rc{grid-column:1/3;padding-left:0}
+  .fr-row.an,.fr-row.cp{column-gap:6px;padding-left:0;padding-right:0}
+  .fr-row .nm{-webkit-line-clamp:3}
+}
+@container (max-width: 379px){
+  .fr-row.an>.rr{grid-column:2/5;grid-row:3}
+}
+/* 次の Run の設定を、Run と 1 つのまとまりにする */
+.next-run{display:flex;align-items:center;gap:var(--space-1);padding:0 0 0 10px;background:var(--surface-1);border-radius:var(--radius-s)}
+.nr-l{font-size:var(--fs-caption);color:var(--ink-body);white-space:nowrap;margin-right:var(--space-1)}
+.next-run .btn-primary{margin-left:var(--space-1)}
+.ctx .ctx-t{min-width:0}
+.ctx .ctx-n{flex:none}
+.ctx{gap:var(--space-1)}
+/* 写真の名前は 2 行まで折り返す */
+.apps{width:200px;overflow:auto}
+.apps .item{height:auto;min-height:28px;padding-top:5px;padding-bottom:5px;white-space:normal;line-height:1.4;flex:none}
+.apps .item .nm{font-feature-settings:"tnum";overflow-wrap:anywhere}
+/* 困りごとの題と、関わる手 */
+.view.on.tracing{display:flex;flex-direction:column}
+.view.tracing .tl-scroll{position:relative;inset:auto;flex:1;min-height:0}
+.trace{flex:none;display:flex;align-items:center;gap:var(--space-2);min-height:40px;padding:var(--space-1) var(--space-2) var(--space-1) var(--space-4)}
+.tr-t{min-width:0;font-size:var(--fs-body);font-weight:var(--fw-semibold);color:var(--ink-strong);line-height:1.4}
+.tr-n{flex:none;font-size:var(--fs-small);color:var(--ink-strong)}
+.trace .tbtn{flex:none}
+.tbtn:disabled{visibility:hidden}
+.mk-h{height:18px;flex:none;display:flex;align-items:center;justify-content:flex-end;padding-right:var(--space-2);font-size:var(--fs-caption);color:var(--ink-mark)}
+.marks{position:relative;height:18px;flex:none}
+.mk-n{position:absolute;top:0;height:18px;min-width:15px;padding:0 var(--space-1);border-radius:var(--radius-clip);font-size:var(--fs-caption);font-weight:var(--fw-semibold);line-height:18px;color:var(--ink-mark);white-space:nowrap}
+.mk-n:hover{background:var(--surface-3)}
+.mk-n[aria-current="true"]{background:var(--ink-mark);color:var(--ink-on-track)}
+.clip.mk{background:var(--ink-mark);color:var(--ink-on-track);outline:1px solid var(--surface-2);outline-offset:-1px}
+.clip.mk svg.si,.clip.mk svg.si.k{color:inherit}
+.clip.mk[aria-selected="true"]{background:var(--ink-mark);color:var(--ink-on-track);outline:2px solid var(--ink-strong);outline-offset:-2px}
+/* 狭い幅。並びはそのまま、入り切らない所を次の行へ送る */
+@media (max-width: 899px){
+  .apps{width:168px}
+  .cap-wrap{flex:1 1 0}
+  .cap{width:100%;height:auto;align-self:flex-start}
+  .cap-meta{flex:0 0 184px;padding:var(--space-3) var(--space-3) var(--space-3) var(--space-2)}
+}
+@media (max-width: 719px){
+  .app{grid-template-rows:auto minmax(0,1fr) auto auto;grid-template-columns:40px 0 minmax(0,1fr)}
+  .top{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-2);padding-top:6px;padding-bottom:6px}
+  .top-l{flex:1 0 100%}
+  .top-r{margin-left:auto}
+  .browser{grid-area:main;justify-self:start;z-index:6;width:240px;padding-left:var(--space-2);margin:0 6px 6px 0;border-radius:var(--radius-s);box-shadow:var(--float-shadow)}
+  .cmp{padding:var(--space-4) var(--space-3)}
+  .cmp-head{flex-wrap:wrap}
+  .cmp-head .sp{display:none}
+  .sel-wrap,.sel-wrap select{max-width:100%}
+  .sel-wrap select{text-overflow:ellipsis}
+  .fr-head{flex-wrap:wrap;gap:var(--space-2)}
+  .chips{flex-wrap:wrap}
+  .kpi{padding-left:var(--space-4);padding-right:var(--space-3)}
+  .bottom{grid-template-columns:auto 1fr;padding-top:var(--space-1);padding-bottom:var(--space-1);gap:var(--space-1) var(--space-2)}
+  .bt-c{grid-column:1/3;grid-row:2;flex-wrap:wrap;gap:var(--space-1) var(--space-2)}
+  .dr-head .seg,.dr-head .btn{flex:none;white-space:nowrap}
+  .drawer{height:clamp(300px,calc(58vh - 36px),820px)}
+  .bt-c[style*="hidden"]{display:none}
+}
+@media (max-width: 559px){
+  .dr-head{flex-wrap:wrap;gap:var(--space-1) var(--space-3);padding-bottom:var(--space-1)}
+  .drawer{height:clamp(300px,calc(58vh - 120px),820px)}
+  .fact-list:not(.chk) .fl{grid-template-columns:52px minmax(0,1fr)}
+  .fact-list:not(.chk) .fl .sm{grid-column:2;white-space:normal;overflow-wrap:anywhere}
+  .trace{flex-wrap:wrap;gap:0 var(--space-2);padding-top:6px}
+  .tr-t{flex:1 1 calc(100% - 72px)}
+  .trace .ib{order:1}
+  .trace .dr-sp{order:2;flex:1 0 100%;height:0}
+  .trace .tbtn,.trace .tr-n{order:3}
+  .trace .tbtn:first-of-type{margin-left:16px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mo-head{flex-wrap:wrap;height:auto;row-gap:var(--space-1);padding-top:var(--space-2);padding-bottom:var(--space-2)}
+  .dr-body{flex-direction:column;overflow:auto}
+  .pane{flex:none}
+  .pane.flush{display:flex;flex-direction:column}
+  .apps{width:auto}
+  .cap-wrap,.cap-meta{flex:none}
+}

@@ -9,6 +9,7 @@ import { withBudget, type CostBudget } from "./core/budget.ts";
 import type { RunHandle } from "./core/environment.ts";
 import type { Cluster, Finding, RunJudgement, TrialJudgement } from "./core/judge.ts";
 import type { LlmProvider, LlmResult } from "./core/llm.ts";
+import { occurrenceText } from "./core/human.ts";
 import type { WorldParts } from "./core/parts.ts";
 import type { ActorStepRecord, FactBase } from "./core/records.ts";
 import { maskSecrets, RunLog } from "./core/records.ts";
@@ -345,9 +346,9 @@ export function parsePwJson(file: string, fallback = ""): PwResult {
   return { status: last.status, duration_ms: last.duration ?? 0, error: err ? maskSecrets(err.replace(/\u001b\[[0-9;]*m/g, "")).slice(0, 2000) : undefined };
 }
 
-function header(res: SpecResult): string {
+function header(res: SpecResult, c: Cluster): string {
   return [
-    `// ${res.cluster}: ${oneLine(res.title)}（${res.n} 回中 ${res.k} 回で起きた）`,
+    `// ${res.cluster}: ${oneLine(res.title)} — ${occurrenceText(c)}で起きた`,
     "// 直ったら成功し、直る前は失敗するテスト。",
     `// 流し方: APP_URL=<${res.app} の入口の URL> npx playwright test ${res.cluster}.spec.ts`,
     ...res.setup.map((s) => `// 前提: ${oneLine(s)}`),
@@ -437,7 +438,7 @@ export async function generateAndRunSpecs(runDir: string, j: RunJudgement, opts:
         messages = `${prompt}\n\n（前の答えは使えませんでした。${res.reason}）`;
         continue;
       }
-      const code = header(res) + written.code;
+      const code = header(res, c) + written.code;
       if (opts.run === false) {
         fs.writeFileSync(adopted, code);
         res.status = "written";

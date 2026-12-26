@@ -89,7 +89,7 @@ test("台本どおりに 1 つの世界を最後まで流し、記録と目標�
   const judge = new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }] });
   const a = await analyzeRunStore(store, { parts, judge: () => ({ llm: judge, model: "scripted" }) });
   assert.deepEqual(a.aggregate.goals.map((g) => [g.name, g.reached, g.n]), [["依頼を出した", 1, 1], ["承認まで済んだ", 1, 1], ["経理に送った", 0, 1]]);
-  assert.match(store.readText("digest.md")!, /目標に達した試行: 依頼を出した 1\/1/);
+  assert.match(store.readText("digest.md")!, /目標に達した試行: 依頼を出した 1 回中 1 回/);
 });
 
 test("アプリが自分で送ったメールが届くと、宛先の人が起きる", async () => {

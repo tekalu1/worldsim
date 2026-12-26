@@ -1,0 +1,139 @@
+// 人が読む回数・原因の種類の書き方。画面（素の JavaScript）と文書（TypeScript）が食い違わないことを確かめる。
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import { renderCompare, type CompareResult } from "../src/core/compare.ts";
+import { causeText, decisionText, occurrenceText, rateDeltaText } from "../src/core/human.ts";
+import { renderRunDigest } from "../src/core/run-analysis.ts";
+import type { RunAggregate } from "../src/core/run-analysis.ts";
+
+test("回数は、分母を流した全部の回にして書く", () => {
+  assert.equal(occurrenceText({ k: 1, n: 1, not_reached: 3, unknown: 0 }), "4 回中 1 回（3 回は場面まで進まず）");
+  assert.equal(occurrenceText({ k: 0, n: 0, trials: 4, reached: 0, not_reached: 4, unknown: 0 }), "4 回中 0 回（4 回は場面まで進まず）");
+  assert.equal(occurrenceText({ k: 2, n: 4 }), "4 回中 2 回");
+  assert.equal(occurrenceText({ k: 1, n: 2, not_reached: 1, unknown: 1 }), "4 回中 1 回（1 回は場面まで進まず、1 回は不明）");
+});
+
+test("原因の種類は、人が読む文では日本語にする", () => {
+  assert.equal(causeText("app_ux"), "画面");
+  assert.equal(causeText("system_error"), "不具合");
+  assert.equal(causeText("work_process"), "仕事の進め方");
+  assert.equal(causeText("simulation_artifact"), "模擬の都合");
+});
+
+test("起きた割合の差は、前も後も全部の回が場面まで進んだときだけ出す", () => {
+  const all = { trials: 4, k: 1, reached: 4, not_reached: 0, unknown: 0 };
+  const part = { trials: 4, k: 1, reached: 3, not_reached: 1, unknown: 0 };
+  assert.equal(rateDeltaText(-0.5, { a: all, b: all }), "−50pt");
+  assert.equal(rateDeltaText(-0.5, { a: part, b: all }), "—");
+  assert.equal(rateDeltaText(-0.5, { a: all, b: part }), "—");
+  assert.equal(rateDeltaText(null, { a: all, b: all }), "—");
+});
+
+test("Studio の JavaScript と文書の TypeScript は、同じ入力で同じ回数の文になる", () => {
+  const src = fs.readFileSync("studio/studio.js", "utf8");
+  const pick = (re: RegExp) => {
+    const m = src.match(re);
+    assert.ok(m, String(re));
+    return m[0];
+  };
+  const code = [
+    pick(/const CAUSE_LABEL[^\n]+\nconst causeText[^\n]+\n/),
+    pick(/const rateParts =[\s\S]*?const rateTxt[^\n]+\n/),
+    pick(/const reachedAll[^\n]+\nconst canCompareRates[^\n]+\n/),
+    "({ rateTxt, causeText, reachedAll, canCompareRates })",
+  ].join("\n");
+  const ui = vm.runInNewContext(code, {}) as {
+    rateTxt: (c: { k: number; n: number; not_reached?: number; unknown?: number }) => string;
+    causeText: (c: string) => string;
+    canCompareRates: (f: { counts: { a: object; b: object } }) => boolean;
+  };
+  const cases = [
+    { k: 1, n: 1, not_reached: 3, unknown: 0 },
+    { k: 0, n: 0, not_reached: 4, unknown: 0 },
+    { k: 2, n: 4 },
+    { k: 1, n: 2, not_reached: 1, unknown: 1 },
+  ];
+  for (const c of cases) assert.equal(ui.rateTxt(c), occurrenceText(c));
+  for (const c of ["app_ux", "system_error", "work_process", "simulation_artifact"]) assert.equal(ui.causeText(c), causeText(c));
+  const counts = { a: { trials: 2, reached: 2, not_reached: 0, unknown: 0 }, b: { trials: 2, reached: 2, not_reached: 0, unknown: 0 } };
+  assert.equal(ui.canCompareRates({ counts }), true);
+  assert.equal(ui.canCompareRates({ counts: { ...counts, b: { ...counts.b, reached: 1, not_reached: 1 } } }), false);
+
+  const uiDecision = vm.runInNewContext([
+    pick(/const rateParts =[\s\S]*?const rateTxt[^\n]+\n/),
+    pick(/const sideCount =[^\n]+\n/),
+    pick(/function decisionText\([\s\S]*?\n}\r?\n/),
+    "decisionText",
+  ].join("\n"), {}) as typeof decisionText;
+  for (const [line, frictions] of DECISIONS) assert.equal(uiDecision(line, frictions), decisionText(line, frictions));
+});
+
+const counted = (k: number, reached: number, not_reached = 0, unknown = 0) => ({ trials: reached + not_reached + unknown, k, reached, not_reached, unknown });
+const friction = (title: string, a: ReturnType<typeof counted>, b: ReturnType<typeof counted>) => ({ a: { title }, counts: { a, b } });
+const DECISIONS: [string, Parameters<typeof decisionText>[1]][] = [
+  ["直った: 「送信」（1 回中 1 回 → 4 回中 0 回）", [friction("送信", counted(1, 1, 3), counted(0, 4))]],
+  ["新しく起きた（前は場面に来ていない）: 「戻る」（場面まで進んだ回なし → 3 回中 2 回）", [friction("戻る", counted(0, 0, 4), counted(2, 3, 0, 1))]],
+  ["直った: 「保存」（4 回中 4 回 → 4 回中 0 回）", [friction("保存", counted(4, 4), counted(0, 4))]],
+];
+
+test("比較の結論の文は、場面まで進まない回がある課題の回数だけを書き換える", () => {
+  assert.deepEqual(DECISIONS.map(([line, f]) => decisionText(line, f)), [
+    "直った: 「送信」（4 回中 1 回、3 回は場面まで進まず → 4 回中 0 回）",
+    "新しく起きた（前は場面に来ていない）: 「戻る」（4 回中 0 回、4 回は場面まで進まず → 4 回中 2 回、1 回は不明）",
+    "直った: 「保存」（4 回中 4 回 → 4 回中 0 回）",
+  ]);
+});
+
+test("digest.md は回数と原因の種類を人が読む書き方にする", () => {
+  const aggregate = {
+    run_id: "r", world: "w", scenario: "s", n: 4, completed: 0, completion_rate: 0,
+    completion_min_median: null, completion_min: [], app_error_rate: null, app_errors: 0, browser_ops: 0,
+    outside_target_rate: null, retries_total: 0, retries_per_trial: [], actor_blocked_rate: null,
+    goals: [], notes_total: 0, reread_ratio: null, alternation_loops: 0, alternation_reads: 0,
+    cost: { actor_usd: 0, ai_stand_in_usd: 0, judge_usd: 0, spec_usd: 0, total_usd: 0, per_trial_usd: [] },
+    tokens: { actor_input: 0, actor_output: 0, actor_cache_creation: 0, actor_cache_read: 0 },
+    llm_calls: { actor: 0, ai_stand_in: 0, judge: 0, spec: 0 },
+  } as unknown as RunAggregate;
+  const cluster = { id: "c1", title: "送信ボタンが押せない", cause: "app_ux", severity: "medium", members: [], trials: [], k: 1, n: 1, not_reached: 3, unknown: 0, rate: 1 };
+  const md = renderRunDigest("r", { aggregate, clusters: [cluster], specs: null } as never, { model: "m", trials: [] } as never);
+  assert.match(md, /送信ボタンが押せない — 4 回中 1 回（3 回は場面まで進まず） （画面 \/ medium）/);
+  assert.doesNotMatch(md, /app_ux|場面未到達 3/);
+});
+
+test("digest.md は work_process の種類と、自動テストを作らなかった理由も人が読む書き方にする", () => {
+  const cluster = { id: "c1", title: "承認待ちで止まる", cause: "work_process", severity: "low", members: [{ trial: 1, index: 0 }], trials: [1], k: 1, n: 4, rate: 0.25 };
+  const judged = { model: "m", trials: [{ trial: 1, dir: "r/trial-01", rejected: [], findings: [{ work_process_kind: "waiting_for_confirmation", actor: "a", steps: [], evidence: { facts: [], screenshots: [] }, observed: "o" }] }] };
+  const specs = { convention: "c", min_k: 2, specs: [], skipped_clusters: [{ cluster: "c1", title: "承認待ちで止まる", reason: "work_process（ソフトの側の摩擦ではない）" }, { cluster: "c1", title: "承認待ちで止まる", reason: "再現 1/4 が 2 未満" }] };
+  const aggregate = { run_id: "r", n: 4, completed: 2, completion_min: [], goals: [{ name: "依頼を出した", reached: 3, n: 4 }], cost: {}, retries_per_trial: [] } as unknown as RunAggregate;
+  const md = renderRunDigest("r", { aggregate, clusters: [cluster], specs } as never, judged as never);
+  assert.match(md, /完了: 4 回中 2 回/);
+  assert.match(md, /依頼を出した 4 回中 3 回/);
+  assert.match(md, /（仕事の進め方: 確認待ち \/ low）/);
+  assert.match(md, /仕事の進め方（ソフトの側の摩擦ではない）/);
+  assert.match(md, /起きたのは 4 回中 1 回で、2 回に届かない/);
+  assert.doesNotMatch(md, /work_process|waiting_for_confirmation|k ≥/);
+});
+
+test("compare.md は回数・原因の種類・pt の出し方を画面とそろえる", () => {
+  const row = {
+    status: "unclear", rate_change: -0.5,
+    a: { id: "c1", title: "入力内容が消える", k: 1, n: 1, rate: 1, cause: "app_ux", severity: "medium" },
+    counts: {
+      a: { trials: 4, k: 1, reached: 1, not_reached: 3, unknown: 0 },
+      b: { trials: 4, k: 0, reached: 4, not_reached: 0, unknown: 0 },
+    },
+  };
+  const res = {
+    a: "a", b: "b", trials: { a: 4, b: 4 },
+    decision: { result: "unknown", lines: ["直った: 「入力内容が消える」（1 回中 1 回 → 4 回中 0 回）", "2", "3"] },
+    metrics: [], goals: [], frictions: [row], match: { method: "cause", cost_usd: 0 }, recheck: null,
+  } as unknown as CompareResult;
+  const md = renderCompare(res, { scenario: "s" } as RunAggregate, { scenario: "s" } as RunAggregate);
+  assert.match(md, /\| 画面 \| 4 回中 1 回（3 回は場面まで進まず） \| 4 回中 0 回 \| — \|/);
+  // compare.json の結論の文は変えず、compare.md に書くときだけ書き換える
+  assert.deepEqual(res.decision.lines, ["直った: 「入力内容が消える」（1 回中 1 回 → 4 回中 0 回）", "2", "3"]);
+  assert.match(md, /「入力内容が消える」（4 回中 1 回、3 回は場面まで進まず → 4 回中 0 回）/);
+  assert.doesNotMatch(md, /app_ux|判定できた|場面まで進んだ回なし/);
+});

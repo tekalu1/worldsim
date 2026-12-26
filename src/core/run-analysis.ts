@@ -1,6 +1,7 @@
 // Run（N 試行）の分析: 試行ごとの分析 → 評価役 → 再現の手順（渡されれば）→ 数の集計。置き場の口だけで読み書きする。
 import { analyzeStore, type Metrics } from "./analyze.ts";
 import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
+import { CAUSE_TEXT, causeText, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
 import type { LlmProvider } from "./llm.ts";
 import { readJson, writeJson, type RecordStore } from "./store.ts";
 
@@ -155,9 +156,9 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   L.push(`# Friction Digest — ${g.run_id}（${g.n} 試行）`);
   L.push("");
   L.push(`- World: ${g.world} / Scenario: ${g.scenario}`);
-  L.push(`- 完了: ${g.completed}/${g.n}（完了時間の中央値 ${g.completion_min_median ?? "-"} 分。各試行: ${g.completion_min.map((x) => x ?? "未完").join(", ")}）`);
+  L.push(`- 完了: ${g.n} 回中 ${g.completed} 回（完了時間の中央値 ${g.completion_min_median ?? "-"} 分。各試行: ${g.completion_min.map((x) => x ?? "未完").join(", ")}）`);
   L.push(`- HTTP/JS エラー率: ${pct(g.app_error_rate)}（${g.app_errors}/${g.browser_ops}）/ 対象外への逸脱率: ${pct(g.outside_target_rate)} / やり直し: ${g.retries_total}（${g.retries_per_trial.join(", ")}）/ actor_blocked: ${pct(g.actor_blocked_rate)}`);
-  if (g.goals.length) L.push(`- 目標に達した試行: ${g.goals.map((x) => `${x.name} ${x.reached}/${x.n}`).join(" / ")}`);
+  if (g.goals.length) L.push(`- 目標に達した試行: ${g.goals.map((x) => `${x.name} ${x.n} 回中 ${x.reached} 回`).join(" / ")}`);
   L.push(`- 読み直し: ${pct(g.reread_ratio)}（読む手のうち、読んだことのあるものをもう一度読んだ割合）/ 往復して読み直したループ: ${g.alternation_loops}（その中の読み直し ${g.alternation_reads}）`);
   L.push(`- 費用: 計 $${g.cost.total_usd}（Actor $${g.cost.actor_usd} / AI の代役 $${g.cost.ai_stand_in_usd} / Judge $${g.cost.judge_usd} / spec $${g.cost.spec_usd}）`);
   L.push(`- Judge: ${j.model}。根拠（facts の id）を確かめられなかった判定は採っていない（${j.trials.reduce((s, t) => s + t.rejected.length, 0)} 件）。`);
@@ -167,13 +168,13 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   const issues = a.clusters.filter((c) => c.cause !== "simulation_artifact");
   const kindOf = (c: Cluster) => {
     const kind = c.members.map((m) => j.trials.find((t) => t.trial === m.trial)?.findings[m.index]?.work_process_kind).find(Boolean);
-    return kind ? `: ${kind}` : "";
+    return kind ? `: ${WORK_KIND_TEXT[kind] ?? kind}` : "";
   };
   L.push(`## 摩擦（再現率の高い順、${issues.length} まとまり）`);
   if (!issues.length) L.push("\nJudge が摩擦を見つけませんでした。");
   for (const c of issues) {
     L.push("");
-    L.push(`### ${c.id}. ${c.title} — ${c.k}/${c.n}（場面未到達 ${c.not_reached ?? 0}、不明 ${c.unknown ?? 0}） （${c.cause}${kindOf(c)} / ${c.severity}）`);
+    L.push(`### ${c.id}. ${c.title} — ${occurrenceText(c)} （${causeText(c.cause)}${kindOf(c)} / ${c.severity}）`);
     for (const m of c.members) {
       const t = j.trials.find((x) => x.trial === m.trial);
       const f = t?.findings[m.index];
@@ -196,20 +197,27 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     L.push("");
     L.push(`## 模擬の都合で起きたもの（課題の数に入れない、${artifacts.length} まとまり）`);
     L.push("");
-    for (const c of artifacts) L.push(`- ${c.id}. ${c.title} — ${c.k}/${c.n}`);
+    for (const c of artifacts) L.push(`- ${c.id}. ${c.title} — ${occurrenceText(c)}`);
   }
   if (a.specs) {
+    // specs の理由は JSON の値なので、ここで読む書き方にする
+    const skipText = (s: { cluster: string; reason: string }) => {
+      const c = a.clusters.find((x) => x.id === s.cluster);
+      return s.reason
+        .replace(/^再現 \d+\/\d+ が (\d+) 未満$/, (all, need) => (c ? `起きたのは ${occurrenceText(c)}で、${need} 回に届かない` : all))
+        .replace(new RegExp(Object.keys(CAUSE_TEXT).join("|"), "g"), causeText);
+    };
     L.push("");
     L.push("## 自動テスト");
     L.push("");
-    L.push(`> ${a.specs.convention}（テストにする基準: ソフトの側の課題で k ≥ ${a.specs.min_k}）`);
+    L.push(`> ${a.specs.convention}（テストにする基準: ソフトの側の課題で、起きた回が ${a.specs.min_k} 回以上）`);
     L.push("");
     if (!a.specs.specs.length) L.push("基準に合う摩擦がありませんでした。");
     for (const s of a.specs.specs) {
       const why = s.reason ?? (s.status === "adopted" ? undefined : s.error);
       L.push(`- ${s.cluster} ${s.title}: **${testLabel(s.status)}**${why ? ` — ${why.split("\n")[0].slice(0, 200)}` : ""}`);
     }
-    for (const s of a.specs.skipped_clusters) L.push(`- （作らなかった）${s.cluster} ${s.title}: ${s.reason}`);
+    for (const s of a.specs.skipped_clusters) L.push(`- （作らなかった）${s.cluster} ${s.title}: ${skipText(s)}`);
   }
   L.push("");
   return L.join("\n");

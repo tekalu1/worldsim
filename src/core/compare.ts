@@ -10,6 +10,7 @@ import { requireJudged, trialStores, type Cluster, type Finding, type RunJudgeme
 import type { LlmProvider } from "./llm.ts";
 import { createParts, type WorldParts } from "./parts.ts";
 import { describeIssue, countChecks, recheckTrial, type IssueCounts, type TrialRecheck } from "./recheck.ts";
+import { causeText, decisionText, occurrenceText, rateDeltaText } from "./human.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { RunAggregate, RunAnalysis } from "./run-analysis.ts";
 import { readJson, readJsonl, writeJson, type RecordStore } from "./store.ts";
@@ -617,21 +618,20 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   const fmt = (x: number | null) => (x === null ? "-" : String(x));
   const cell = (s: string) => s.replace(/\|/g, "｜").replace(/\s+/g, " ");
   // 最初の 3 行だけで、入れ替えてよいかが分かるようにする（行末の空白 2 つは改行）
-  L.push(`**${r.decision.lines[0]}**  `, `${r.decision.lines[1]}  `, r.decision.lines[2]);
+  const [first, good, bad] = r.decision.lines.map((l) => decisionText(l, r.frictions));
+  L.push(`**${first}**  `, `${good}  `, bad);
   L.push("");
   L.push(`# 比較 — A: ${r.a}（${a.scenario}、${r.trials.a} 回） → B: ${r.b}（${b.scenario}、${r.trials.b} 回）`);
   L.push("");
   L.push("## 課題");
   L.push("");
-  L.push("| 判定 | 課題 | 分類 | A で起きた回 | B で起きた回 | 場面まで進まなかった回（A・B） | 言い切るには |");
+  L.push("| 判定 | 課題 | 分類 | A で起きた回 | B で起きた回 | 起きた割合の変化 | 言い切るには |");
   L.push("|---|---|---|---|---|---|---|");
   for (const f of r.frictions) {
     const c = f.counts;
-    const skipped = c ? `${c.a.not_reached}・${c.b.not_reached}${c.a.unknown + c.b.unknown ? `（確かめられなかった回 ${c.a.unknown}・${c.b.unknown}）` : ""}` : "-";
-    const scene = f.scene_gone ?? f.scene_new;
-    const count = (side: "a" | "b") => scene && c ? `判定できた ${scene[side]} 回中 ${c[side].k} 回` : (c ? occurred(c[side]) : f[side] ? `評価役の一覧: ${f[side]!.n} 回中 ${f[side]!.k} 回` : "評価役の一覧に無い");
+    const count = (side: "a" | "b") => (c ? occurrenceText(c[side]) : f[side] ? `評価役の一覧: ${occurrenceText(f[side]!)}` : "評価役の一覧に無い");
     const never = c && !c.a.k && !c.b.k ? "（見直しでは一度も確かめられなかった）" : "";
-    L.push(`| ${STATUS_LABEL[f.status]}${never} | ${cell(titleOf(f))} | ${(f.a ?? f.b)!.cause} | ${count("a")} | ${count("b")} | ${skipped} | ${moreText(f.more_runs) || "-"} |`);
+    L.push(`| ${STATUS_LABEL[f.status]}${never} | ${cell(titleOf(f))} | ${causeText((f.a ?? f.b)!.cause)} | ${count("a")} | ${count("b")} | ${rateDeltaText(f.rate_change, f.counts)} | ${moreText(f.more_runs) || "-"} |`);
   }
   if (!r.frictions.length) L.push("| - | 課題は挙がらなかった | - | - | - | - | - |");
   L.push("");
@@ -652,7 +652,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   L.push("");
   L.push(
     r.recheck
-      ? `- 課題は、A か B で挙がったものを 1 件ずつ、各試行の判定を使い、足りない分を見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。通常は場面到達数が分母。B が未到達だけなら不明を除く全回でも検定する。分母が異なる検定は補正に含める。`
+      ? `- 課題は、A か B で挙がったものを 1 件ずつ、各試行の判定を使い、足りない分を見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。判定の計算では、通常は場面まで進んだ回数を分母にする（表の回数は、流した全部の回が分母）。B が未到達だけなら不明を除く全回でも検定する。分母が異なる検定は補正に含める。`
       : "- 課題は見直していない（AI を使わない指定）。評価役の一覧の突き合わせだけでは、挙げ忘れと解消を区別できないので、判定を出さない。",
   );
   if (r.target) L.push(`- 指定課題 ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);

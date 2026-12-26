@@ -108,9 +108,9 @@ async function pass(theme) {
     await page.waitForSelector("#anBody [data-cl]");
     eq("Analyze: 摩擦のまとまり 2 件", await page.locator("#anBody [data-cl]").count(), 2);
     eq("Analyze: 4 つの数", await page.locator("#anBody .kpi").count(), 4);
-    check("Analyze: 再現率 k/N が出る", (await text('#anBody [data-cl="c1"]')).includes("2/2"));
+    check("Analyze: 起きた回数が出る", (await text('#anBody [data-cl="c1"]')).includes("2 回中 2 回"));
     const an = await text("#anBody");
-    check("Analyze: digest と spec の本文・結果", an.includes("Friction Digest") && an.includes('test("c1') && an.includes("再現した"), an.slice(0, 160));
+    check("Analyze: digest と spec の本文・結果", an.includes("Friction Digest") && an.includes('test("c1') && an.includes("テストあり"), an.slice(0, 160));
     await page.click('#anBody [data-cl="c1"]');
     await page.waitForSelector("#app.drawer-open");
     await imgLoaded(page, ".cap img");
@@ -133,13 +133,14 @@ async function pass(theme) {
     await page.selectOption("#selB", "fx-b");
     await page.waitForSelector("#cmpBody [data-fr]", { timeout: 25000 });
     eq("Compare: 摩擦 3 件（継続・解消・新規）", await page.locator("#cmpBody [data-fr]").count(), 3);
-    eq("Compare: 4 つの指標", await page.locator("#cmpBody .kpi").count(), 4);
+    eq("Compare: 指標 5 つ", await page.locator("#cmpBody .kpi").count(), 5);
     const chips = await page.locator("#cmpBody [data-chip]").allTextContents();
-    check("Compare: 解消 1・新規 1・継続 1 の絞り込み", ["解消 1", "新規 1", "継続 1"].every((s) => chips.some((c) => c.includes(s))), chips.join("|"));
+    check("Compare: 見直す前は 3 件とも「見直していない」", ["すべて 3", "見直していない 3"].every((s) => chips.some((c) => c.includes(s))), chips.join("|"));
     const cmpText = await text("#cmpBody");
-    check("Compare: 再現率の変化（2/2 → 1/2・−50pt）", cmpText.includes("2/2") && cmpText.includes("1/2") && cmpText.includes("−50pt"), cmpText.slice(0, 200));
-    await page.click('#cmpBody [data-chip="resolved"]');
-    eq("Compare: 「解消」で 1 件に絞る", await page.locator("#cmpBody [data-fr]").count(), 1);
+    const rows = (await page.locator("#cmpBody [data-fr] .rr").allTextContents()).join("|");
+    check("Compare: 起きた回数が出て、場面まで進んだか分からない課題に差（pt）を出さない", ["2 回中 2 回", "2 回中 1 回", "—"].every((s) => rows.includes(s)) && !rows.includes("pt"), rows);
+    await page.click('#cmpBody [data-chip="unchecked"]');
+    eq("Compare: 「見直していない」で絞る", await page.locator("#cmpBody [data-fr]").count(), 3);
     await page.click('#cmpBody [data-chip="all"]');
     await page.click('#cmpBody [data-fr] >> nth=0');
     await page.waitForSelector("#app.drawer-open");
@@ -212,7 +213,7 @@ async function pass2b(theme) {
     check("Runs: 分岐の Run（fx-br）は親（fx-cp）の直後に 1 段下げて並ぶ", ib === ip + 1 && order[ib].child && !order[ip].child, JSON.stringify(order));
     const brItem = page.locator('#listRuns [data-run="fx-br"]');
     check("Runs: 分岐の印（線画アイコン）と分岐の時刻 @09:05 が付く", (await brItem.locator('svg use[href="#i-branch"]').count()) === 1 && (await brItem.textContent()).includes("@09:05"), await brItem.textContent());
-    check("ヘッダーに「← 親の Run @時刻」が出る", (await text("#ctxName")).includes("fx-br ← fx-cp @09:05"), await text("#ctxName"));
+    check("ヘッダーに「← 親の Run @時刻」が出る", /fx-br（1 回）← fx-cp @09:05/.test(await text("#ctxName")), await text("#ctxName"));
 
     // タイムライン: Environment の行に分岐の印（軸の始まり＝分岐の時刻）
     const brClip = page.locator('#tlBody .lane >> nth=0').locator(".clip.branch");

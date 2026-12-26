@@ -394,8 +394,8 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 **画面**（上のタブ Studio / Analyze / Compare。右下の Inspector は Screen・Detail・JSONL）
 
 - Studio: 横軸は仮想時刻。行は Environment（Scenario の Event）と Actor ごと。クリップは 1 手か 1 つの Event。エラー・警告は丸い点ではなく線画アイコンの色で出す（`facts.jsonl` の `ok:false`・`http_error`・`limit_exceeded` と、Judge の所見の重さ）。試行 #1..#N の切り替え・再生・前後の手への移動
-- Analyze: 摩擦のまとまり（原因・重さ・k/N）、digest、`.spec.ts` とその結果。行を押すと根拠（写真・Detail・JSONL）を引き出しに出し、「Studio で開く」でその時刻へ飛ぶ
-- Compare: Run A・B を選ぶ。目標と指標 5 つ、課題ごとの回数と判定を表示する。比較が無ければ `--match cause` で作り、課題の判定には「課題を見直して判定する」から AI を使う。
+- Analyze: 摩擦のまとまり（原因・重さ・起きた回数）、digest、`.spec.ts` とその結果。行を押すと根拠（写真・Detail・JSONL）を引き出しに出し、「Studio で開く」でその時刻へ飛ぶ
+- Compare: Run A・B を選ぶ。目標と指標 5 つ、課題ごとの回数と判定を表示する。回数は「4 回中 1 回（3 回は場面まで進まず）」と書き、起きた割合の差（pt）は前も後も全部の回がその場面まで進んだときだけ出す（`compare.md`・`digest.md` も同じ）。比較が無ければ `--match cause` で作り、課題の判定には「課題を見直して判定する」から AI を使う。
 - Run: World × Scenario × N（1〜5）× `scripted` / `claude`（鍵があれば API）で `worldsim run` を起動し、進み具合を出す。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
 
 **分岐・Checkpoint・デスクトップ（Phase 2b、[`artifact-schema.md`](artifact-schema.md) §8）**
