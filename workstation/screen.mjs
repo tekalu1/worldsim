@@ -644,7 +644,8 @@ function fitting(lines, chars, count) {
 /** 座標は優先順位にだけ使い、操作対象の照合や記録には渡さない。 */
 export function splitBoxes(snapshot) {
   const boxes = new Map();
-  const text = snapshot.replace(/^([^\n]*?) \[box=(-?\d+,-?\d+,\d+,\d+)\](?=:|$)/gm, (_, line, box) => {
+  // 名前に「: 」を含む行は全体が '…' で囲まれるので、box の後ろに ' が付く
+  const text = snapshot.replace(/^([^\n]*?) \[box=(-?\d+,-?\d+,\d+,\d+)\](?='?(?::|$))/gm, (_, line, box) => {
     const ref = LINE_REF.exec(line)?.[1];
     if (ref) boxes.set(ref, box.split(",").map(Number));
     return line;
@@ -652,9 +653,23 @@ export function splitBoxes(snapshot) {
   return { text, boxes };
 }
 
+/** 行の役割。名前に「: 」を含む行は全体が '…' で囲まれる。 */
+const roleOf = (l) => /^\s*- '?([a-z]+)/.exec(l)?.[1];
+const FRONT_ROLES = new Set(["dialog", "alertdialog", "menu", "listbox", "tooltip"]);
+const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
+/** 似た行を間引くとき、見出し・タブ・選ばれている項目・入力の途中の欄は、この件数ぶん後まで残す。 */
+const KEPT_LONGER = 30;
+/** 本文を抱えた長い行は、この字数ごとに似た行 1 件ぶん後に回す。1 行で短い行の並びを押し出さないため。 */
+const LONG_LINE = 200;
+
+/**
+ * 行ごとの残す順。rank は場所（手前の窓か、画面の中か外か）、level は同じ親の下に並ぶ同じ役割の行の何番目か
+ * （両端から数え、長い行は後に回す）。同じ rank なら level の小さい行から残すので、似た行の多い所から先に間引かれる。
+ */
 function priorities(lines, { boxes, viewport, popups = [] }) {
   const stack = [];
-  return lines.map((line) => {
+  const counts = new Map();
+  const rows = lines.map((line, i) => {
     const indent = indentOf(line);
     while (stack.length && stack.at(-1).indent >= indent) stack.pop();
     const parent = stack.at(-1);
@@ -663,21 +678,36 @@ function priorities(lines, { boxes, viewport, popups = [] }) {
     const visible = box && viewport
       ? w > 0 && h > 0 && x < viewport.width && y < viewport.height && x + w > 0 && y + h > 0
       : parent?.visible;
-    const front = parent?.front || /^\s*- (?:dialog|alertdialog|menu|listbox|tooltip)\b/.test(line)
-      || (/^\s*- (?:option|menuitem)\b/.test(line) && LINE_REF.test(line))
+    const role = roleOf(line);
+    const front = parent?.front || FRONT_ROLES.has(role)
+      || ((role === "option" || role === "menuitem") && LINE_REF.test(line))
       || (box && popups.includes(box.join(",")));
-    stack.push({ indent, visible, front });
-    if (line.startsWith("［") || / \[active\]/.test(line)) return 0;
-    return front ? (visible ? 0 : 1) : visible ? 2 : 3;
+    const rank = line.startsWith("［") || / \[active\]/.test(line) ? 0 : front ? (visible ? 0 : 1) : visible ? 2 : 3;
+    const group = `${parent?.i} ${role} ${!!visible}`;
+    const nth = counts.get(group) ?? 0;
+    counts.set(group, nth + 1);
+    const row = { i, indent, visible, front, parent, rank, group, nth, role, line };
+    stack.push(row);
+    return row;
   });
+  // 親は子より先に並ぶ。間引かれる親の下の行は、親より先には残さない
+  for (const r of rows) {
+    const nth = Math.min(2 * r.nth, 2 * (counts.get(r.group) - 1 - r.nth) + 1) + Math.floor(r.line.length / LONG_LINE);
+    r.base = Math.max(nth, r.parent?.base ?? 0);
+    const keptLonger = r.role === "heading" || r.role === "tab" || / \[(?:selected|checked|pressed)\]/.test(r.line)
+      || (FIELD_ROLES.has(r.role) && /\]'?: \S/.test(r.line));
+    r.level = keptLonger ? r.base - KEPT_LONGER : r.base;
+  }
+  return rows.map(({ rank, level }) => ({ rank, level }));
 }
 
 /** 元の順で読み返せるよう、残す行だけを優先順に選ぶ。省略区間を分けるたびに案内の分も確保する。 */
-function selectLines(lines, rank) {
+function selectLines(lines, order) {
   const keep = new Set();
   const hintSize = 96;
   let chars = hintSize, count = 1;
   const take = (i) => {
+    if (keep.has(i)) return;
     const gaps = 1 - Number(i === 0 || keep.has(i - 1)) - Number(i === lines.length - 1 || keep.has(i + 1));
     const cost = lines[i].length + 1 + gaps * hintSize;
     if (chars + cost > SNAPSHOT_CHARS || count + 1 + gaps > SNAPSHOT_LINES) return;
@@ -685,10 +715,15 @@ function selectLines(lines, rank) {
     chars += cost;
     count += 1 + gaps;
   };
-  for (let p = 0; p < 3; p++) rank.forEach((r, i) => { if (r === p) take(i); });
+  const shown = [...order.keys()]
+    .filter((i) => order[i].rank < 3)
+    .sort((a, b) => order[a].rank - order[b].rank || order[a].level - order[b].level || a - b);
+  shown.forEach(take);
+  // 選んでいる途中は省略区間が細切れになり、案内の分を多く見積もる。区間がつながった後で入る行を拾う
+  shown.forEach(take);
   const tail = fitting([...lines].reverse(), TAIL_CHARS, 80);
-  for (let i = lines.length - 1; i >= lines.length - tail; i--) if (rank[i] === 3) take(i);
-  for (let i = 0; i < lines.length - tail; i++) if (rank[i] === 3) take(i);
+  for (let i = lines.length - 1; i >= lines.length - tail; i--) if (order[i].rank === 3) take(i);
+  for (let i = 0; i < lines.length - tail; i++) if (order[i].rank === 3) take(i);
 
   const out = [];
   for (let i = 0; i < lines.length;) {
@@ -711,10 +746,10 @@ export function trimSnapshot(raw, view = {}) {
   let lines = foldOptions(String(raw).split("\n").filter((l) => !/^\s*- \/url:/.test(l)));
   const plain = (l) => l.replace(/ \[cursor=pointer\]/g, "");
   if (fitting(lines.map(plain), SNAPSHOT_CHARS, SNAPSHOT_LINES) === lines.length) return lines.map(plain).join("\n");
-  const rank = priorities(lines, view).filter((_, i) => !BARE_LINE.test(lines[i]));
+  const order = priorities(lines, view).filter((_, i) => !BARE_LINE.test(lines[i]));
   lines = lines.filter((l) => !BARE_LINE.test(l)).map(plain);
   if (fitting(lines, SNAPSHOT_CHARS, SNAPSHOT_LINES) === lines.length) return lines.join("\n");
-  return selectLines(lines, rank);
+  return selectLines(lines, order);
 }
 
 // ---------- ブラウザーに触る部分 ----------

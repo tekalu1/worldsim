@@ -167,6 +167,113 @@ describe("選択の一覧と日付の欄（文字だけ）", () => {
     assert.ok(long.includes("…(中ほどは省略)"));
     assert.ok(long.length <= 9100 && long.split("\n").length <= 451, String(long.length));
   });
+
+  test("位置の印: 引用符で包まれた行でも位置を読み、box の字は画面の文に残さない", () => {
+    const leaf = `- 'button "09:06:13 · 「例: 2027-01-05」の欄に「2027-01-06」と入れた" [ref=e20] [cursor=pointer] [box=-4276,211,19,34]'`;
+    const container = `- 'button "警告 件名: あり" [ref=e21] [box=1,2,30,40]':`;
+    const { text, boxes } = S.splitBoxes([leaf, container].join("\n"));
+    assert.deepEqual(boxes.get("e20"), [-4276, 211, 19, 34]);
+    assert.deepEqual(boxes.get("e21"), [1, 2, 30, 40]);
+    assert.equal(text, [
+      `- 'button "09:06:13 · 「例: 2027-01-05」の欄に「2027-01-06」と入れた" [ref=e20] [cursor=pointer]'`,
+      `- 'button "警告 件名: あり" [ref=e21]':`,
+    ].join("\n"));
+  });
+
+  test("上限を超えるとき: 画面外を先に落とし、同じ親の似た行の多い所を間引いて下の帯を残す", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => `    - button "装飾の道具（色と太さを切り替える） ${i}" [ref=e${100 + i}] [cursor=pointer] [box=${20 + i * 4},120,20,24]`);
+    const outside = Array.from({ length: 8 }, (_, i) => `    - button "画面外の道具（色と太さと形を切り替える） ${i}" [ref=e${700 + i}] [cursor=pointer] [box=${-500 - i * 120},120,100,24]`);
+    const snapshot = [
+      "- generic [ref=e1] [box=0,0,1280,800]:",
+      "  - generic [ref=e2] [box=0,40,1280,700]:",
+      ...rows,
+      ...outside,
+      '  - textbox "件名" [ref=e800] [box=20,700,200,24]: 入力途中',
+      '  - tab "申請" [ref=e801] [box=230,700,100,24]',
+      '  - option "選ばれた項目" [selected] [ref=e802] [box=340,700,160,24]',
+      "  - contentinfo [ref=e900] [box=0,760,1280,40]:",
+      '    - button "前のイベント" [ref=e901] [cursor=pointer] [box=8,766,28,28]',
+      '    - button "再生 / 停止" [ref=e902] [cursor=pointer] [box=38,766,70,28]',
+      '    - tablist "試行" [ref=e903] [box=488,766,160,28]:',
+      '      - tab "#1" [selected] [ref=e904] [cursor=pointer] [box=490,768,38,24]',
+    ].join("\n");
+    const { text, boxes } = S.splitBoxes(snapshot);
+    const out: string = S.trimSnapshot(text, { boxes, viewport: { width: 1280, height: 800 } });
+    assert.ok(out.length <= 9000 && out.split("\n").length <= 450, `${out.length} chars / ${out.split("\n").length} lines`);
+    // 省略の知らせには先頭の行の名前が出るので、操作の番号で見る
+    assert.ok(!/\[ref=e70\d\]/.test(out), "画面の外の部品が先に残っている");
+    assert.ok((out.match(/装飾の道具/g) ?? []).length < 200, "似た行が間引かれていない");
+    assert.ok(out.includes("…(中ほどは省略)"), out);
+    assert.ok(out.includes('textbox "件名" [ref=e800]: 入力途中'), "入力途中の欄が落ちた");
+    assert.ok(out.includes('tab "申請" [ref=e801]'), "タブが落ちた");
+    assert.ok(out.includes('option "選ばれた項目" [selected] [ref=e802]'), "選ばれている項目が落ちた");
+    assert.ok(out.includes('button "再生 / 停止" [ref=e902]'), "下の帯の再生ボタンが落ちた");
+    assert.ok(out.includes('tab "#1" [selected] [ref=e904]'), "下の帯の回の切り替えが落ちた");
+  });
+
+  test("上限を超えるとき: 手前に開いた窓は、似た行を間引くより先に残す", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => `    - button "装飾の道具（色と太さを切り替える） ${i}" [ref=e${100 + i}] [cursor=pointer] [box=${20 + i * 4},120,20,24]`);
+    const snapshot = [
+      "- generic [ref=e1] [box=0,0,1280,800]:",
+      "  - generic [ref=e2] [box=0,40,1280,700]:",
+      ...rows,
+      '  - dialog "確認" [ref=e850] [box=400,200,300,200]:',
+      '    - button "はい" [ref=e851] [cursor=pointer] [box=500,300,80,28]',
+      "  - contentinfo [ref=e900] [box=0,760,1280,40]:",
+      '    - button "再生 / 停止" [ref=e902] [cursor=pointer] [box=38,766,70,28]',
+    ].join("\n");
+    const { text, boxes } = S.splitBoxes(snapshot);
+    const out: string = S.trimSnapshot(text, { boxes, viewport: { width: 1280, height: 800 } });
+    assert.ok(out.includes('dialog "確認" [ref=e850]'), "手前の窓が落ちた");
+    assert.ok(out.includes('button "はい" [ref=e851]'), "手前の窓の操作が落ちた");
+    assert.ok(out.includes('button "再生 / 停止" [ref=e902]'), "下の帯が落ちた");
+  });
+
+  test("上限を超えるとき: 名前に「: 」がある窓も手前の窓として残す。似た行の入れ物ごと間引く", () => {
+    const rows = Array.from({ length: 150 }, (_, i) => [
+      `    - listitem [ref=e${100 + i * 2}] [box=20,120,600,20]:`,
+      `      - button "記録 ${i} の行" [ref=e${101 + i * 2}] [cursor=pointer] [box=20,120,200,20]`,
+    ].join("\n"));
+    const snapshot = [
+      "- generic [ref=e1] [box=0,0,1280,800]:",
+      "  - list [ref=e2] [box=0,40,1280,700]:",
+      ...rows,
+      `  - 'dialog "確認: 削除" [ref=e850] [box=400,200,300,200]':`,
+      '    - button "はい" [ref=e851] [cursor=pointer] [box=500,300,80,28]',
+    ].join("\n");
+    const { text, boxes } = S.splitBoxes(snapshot);
+    const out: string = S.trimSnapshot(text, { boxes, viewport: { width: 1280, height: 800 } });
+    assert.ok(out.includes('button "はい" [ref=e851]'), "手前の窓の操作が落ちた");
+    assert.ok(out.includes("記録 0 の行") && out.includes("記録 149 の行"), "並びの両端が残っていない");
+    assert.ok(!out.includes("記録 75 の行"), "中ほどが間引かれていない");
+    assert.equal((out.match(/^ *- listitem/gm) ?? []).length, (out.match(/の行"/g) ?? []).length, "行の入れ物と中身が揃っていない");
+  });
+
+  test("上限を超えるとき: 本文を抱えた長い 1 行は、短い行の並びを押し出さない", () => {
+    const rows = Array.from({ length: 20 }, (_, i) => `    - button "課題 ${i}" [ref=e${100 + i}] [cursor=pointer] [box=20,120,200,20]`);
+    const snapshot = [
+      "- generic [ref=e1] [box=0,0,1280,800]:",
+      `  - generic [ref=e2] [box=0,40,1280,300]: ${"長い本文。".repeat(1780)}`,
+      "  - list [ref=e3] [box=0,340,1280,400]:",
+      ...rows,
+    ].join("\n");
+    const { text, boxes } = S.splitBoxes(snapshot);
+    const out: string = S.trimSnapshot(text, { boxes, viewport: { width: 1280, height: 800 } });
+    assert.equal((out.match(/button "課題/g) ?? []).length, 20, out);
+    assert.ok(out.length < 2000, "長い行が残っている"); // 省略の知らせには先頭の数十字だけ出る
+  });
+
+  test("上限に収まる画面は、位置の印が消えるほかは変わらない", () => {
+    const lines = [
+      "- generic [ref=e1] [box=0,0,1280,800]:",
+      `  - 'button "件名: あり" [ref=e2] [box=1,2,30,40]'`,
+      '  - textbox "件名" [ref=e3] [box=20,700,200,24]: 入力途中',
+      '  - button "画面外" [ref=e4] [box=-500,0,30,40]',
+    ];
+    const { text, boxes } = S.splitBoxes(lines.join("\n"));
+    const out = S.trimSnapshot(text, { boxes, viewport: { width: 1280, height: 800 } });
+    assert.equal(out, lines.join("\n").replace(/ \[box=[^\]]*\]/g, ""));
+  });
 });
 
 const EXE = [
