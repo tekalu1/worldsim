@@ -38,6 +38,9 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
       「この課題が直ったか」を確かめる（自動テスト → 同じシナリオの流し直し → 直す前との比較）。直っていれば終了コード 0
   worldsim compare <runs/A> <runs/B> [--out <dir>] [--target <課題>] [--match cause|llm|title] [--max-run-cost-usd x]
       2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、目標達成率、課題を見直した判定と回数）
+  worldsim doubts <決まりの文書…> [--out <dir>] [--top 10] [--llm api|cli] [--concurrency 3] [--max-run-cost-usd x]
+      決まりの文書（UTF-8 の Markdown・テキスト）から、人が判断に迷いそうな文を上から並べ、上位に理由・割れる場面・聞く相手と聞くことを付ける
+      → doubts.json・doubts.md（--out を省くと runs/doubts-<文書の名前>/）
   worldsim list                                       runs/ の下の Run・比較の一覧
   worldsim mcp                                        stdio の MCP サーバー（道具: run / analyze / handoff / verify / compare / list）
   worldsim studio [--port p] [--runs-dir <dir>]       Run Artifact を読んで描く Web UI（127.0.0.1 だけ。URL のトークンは起動ごとに変わる）
@@ -77,6 +80,7 @@ async function main(): Promise<number> {
       rejudge: { type: "boolean", default: false },
       "min-k": { type: "string" },
       target: { type: "string" },
+      top: { type: "string" },
       match: { type: "string" },
       world: { type: "string" },
       scenario: { type: "string" },
@@ -184,6 +188,30 @@ async function main(): Promise<number> {
       return 0;
     } catch (e) {
       if (e instanceof CompareError) return (console.error(e.message), 2);
+      throw e;
+    }
+  }
+  if (cmd === "doubts") {
+    if (!positionals.length) return (console.error("決まりの文書が要る\n" + USAGE), 2);
+    const top = values.top === undefined ? undefined : Number(values.top);
+    const concurrency = values.concurrency === undefined ? undefined : Number(values.concurrency);
+    if (top !== undefined && (!Number.isInteger(top) || top < 0)) return (console.error("--top は 0 以上の整数"), 2);
+    if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1)) return (console.error("--concurrency は 1 以上の整数"), 2);
+    const { doubtsInFiles, DoubtsInputError } = await import("./doubts.ts");
+    try {
+      const r = await doubtsInFiles(positionals, {
+        llm: values.llm as RunOptions["llm"],
+        outDir: values.out,
+        top,
+        concurrency,
+        maxCostUsd: values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined,
+        log: (m) => console.error(m),
+      });
+      for (const d of r.rules.filter((d) => d.doubt !== undefined)) console.log(`${d.rank}. ${d.path}:${d.line} ${d.heading}${d.doubt ? `「${d.doubt.quote.replace(/\s+/g, " ")}」` : ""}`);
+      console.log(`OK: ${r.out_dir}/doubts.json, doubts.md（AI ${r.llm.calls} 回、$${r.llm.cost_usd.toFixed(2)}）`);
+      return 0;
+    } catch (e) {
+      if (e instanceof DoubtsInputError) return (console.error(e.message), 2);
       throw e;
     }
   }

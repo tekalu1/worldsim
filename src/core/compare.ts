@@ -3,6 +3,7 @@
 // - 目標・完了した割合・時間・やり直しなど: 試行ごとの記録の数で比べる
 // - 差があると言うかは、回数のばらつきを踏まえて決める（verdict.ts）
 import { askJson } from "./judge-json.ts";
+import { pool } from "./pool.ts";
 import { extractJson } from "./actions.ts";
 import { computeMetrics, readRunMeta, type Metrics } from "./analyze.ts";
 import { burdenLines, compareBurden, hasPace, readWork, type BurdenResult } from "./burden.ts";
@@ -324,17 +325,6 @@ export interface CompareOptions {
 /** 試行 1 回分の、比べる数。 */
 function trialNumbers(store: RecordStore): Metrics {
   return readJson<Metrics>(store, "metrics.json") ?? computeMetrics(readJsonl<FactBase>(store, "facts.jsonl"), readJsonl<ActorStepRecord>(store, "actors.jsonl"), readRunMeta(store));
-}
-
-async function pool<T, R>(items: T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.max(1, Math.min(size, items.length)) }, async () => {
-      for (let i = next++; i < items.length; i = next++) out[i] = await run(items[i]);
-    }),
-  );
-  return out;
 }
 
 const differs = (k1: number, n1: number, k2: number, n2: number) => n1 > 0 && n2 > 0 && k1 / n1 !== k2 / n2;
