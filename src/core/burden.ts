@@ -383,6 +383,79 @@ function disturbed(w: Work, day: Day, s: Setting) {
   return out;
 }
 
+const duesOf = (w: Work, slots: Slot[]) => [...new Set(slots.flatMap((x) => w.cases.get(x.case)?.due ?? []))];
+
+/** 働いた 5 分までの 1 こま。 */
+interface Moment {
+  t: number;
+  ms: number;
+  /** 疲れで増えた長さ（ミリ秒）と、その内訳。 */
+  more: number;
+  up: Record<Factor, number>;
+  /** このこまの終わりまで、続けて働いた長さ（ミリ秒）。 */
+  since: number;
+  late: boolean;
+  /** 締め切りまでの時間を、残りの仕事が埋めている割合。 */
+  press: number;
+}
+
+/** 1 日を頭からたどり、疲れで増えた分をこまごとに出す。after は、割り込みの後の効いている割合。 */
+function* walk(w: Work, slots: Slot[], after: (from: number, to: number) => number, s: Setting): Generator<Moment> {
+  if (!slots.length) return;
+  const long = Math.min(1, Math.max(0, ((slots.at(-1)!.to - slots[0].from) / MIN - 540) / 180));
+  const dueOfCase = (k: string) => w.cases.get(k)?.due;
+  const dues = duesOf(w, slots);
+  /** 時刻 t に、締め切りまでの時間を残りの仕事がどれだけ埋めているか。 */
+  const pressure = (t: number) => Math.max(0, ...dues.map((due) => {
+    const left = slots.filter((x) => (dueOfCase(x.case) ?? Infinity) <= due && x.ready <= t).reduce((n, x) => n + Math.max(0, x.to - Math.max(t, x.from)), 0);
+    return !left ? 0 : due <= t ? 1 : Math.min(1, left / (due - t));
+  }));
+  let since = 0; // 続けて働いた長さ
+  for (const [i, { from, to }] of slots.entries()) {
+    const gap = i ? from - slots[i - 1].to : 0;
+    since = gap >= BREAK_MIN * MIN ? since * (1 - s.recovery) : since + gap;
+    for (let t = from; t < to; ) {
+      const ms = Math.min(5 * MIN, to - t);
+      const mid = t + ms / 2;
+      const ofDay = mid % 86_400_000;
+      const late = ofDay >= LATE_FROM || ofDay < EARLY_UNTIL;
+      const press = pressure(mid);
+      const rate: Record<Factor, number> = {
+        continuous: s.continuous * Math.min(1, Math.max(0, ((since + ms / 2) / MIN - 20) / 100)),
+        late: late ? s.late : 0,
+        long_day: s.long_day * long,
+        interruption: s.interruption * after(t, t + ms),
+        deadline: s.deadline * press,
+      };
+      const logs = FACTORS.map((f) => Math.log1p(rate[f]));
+      const all = logs.reduce((x, y) => x + y, 0);
+      const more = Math.expm1(all) * ms;
+      since += ms;
+      yield { t, ms, more, up: Object.fromEntries(FACTORS.map((f, k) => [f, all ? (logs[k] / all) * more : 0])) as Record<Factor, number>, since, late, press };
+      t += ms;
+    }
+  }
+}
+
+/** 記録のとおりの時刻で見た、1 人の 1 日。負担を比べるときのように、並べ直したり量をそろえたりはしない。 */
+export function dayAsRecorded(w: Work, actor: string, s: Setting = CENTER) {
+  const slots: Slot[] = [];
+  for (const v of w.days.find((d) => d.actor === actor)!.visits) {
+    const from = Math.max(v.from, slots.at(-1)?.to ?? 0);
+    if (v.to > from) slots.push({ case: v.case, ready: v.arrived ?? from, ms: v.to - from, waited: v.waited, from, to: v.to });
+  }
+  const interruptions = interruptionsOf(slots, w.arrivals.get(actor) ?? [], s);
+  const after = (from: number, to: number) => {
+    let [ms, done] = [0, from];
+    for (const { at } of interruptions) {
+      const [a, b] = [Math.max(done, at), Math.min(to, at + s.interruption_min * MIN)];
+      if (b > a) [ms, done] = [ms + b - a, b];
+    }
+    return ms / (to - from);
+  };
+  return { slots, interruptions, dues: duesOf(w, slots).sort((x, y) => x - y), moments: [...walk(w, slots, after, s)] };
+}
+
 /** そろえた量で 1 日を並べ直し、負担を出す。連絡の届いた時刻と自分で待った長さは、記録のまま。 */
 export function loadOf(w: Work, s: Setting = CENTER): Load {
   const load: Load = { total: 0, worked: 0, extra: Object.fromEntries(FACTORS.map((f) => [f, 0])) as Load["extra"], breaks: 0, longest: 0, late: 0, interruptions: [], pressed: 0, dues: [], from: Infinity, to: 0 };
@@ -394,50 +467,18 @@ export function loadOf(w: Work, s: Setting = CENTER): Load {
     load.interruptions.push(...stops);
     /** 働いた時間のうち、割り込みの後の効いている割合。 */
     const after = Math.min(1, ms / slots.reduce((n, x) => n + x.ms, 0));
-    const dayMs = clock - slots[0].from;
     load.from = Math.min(load.from, slots[0].from);
     load.to = Math.max(load.to, clock);
-    const long = Math.min(1, Math.max(0, (dayMs / MIN - 540) / 180));
-    const dueOfCase = (k: string) => w.cases.get(k)?.due;
-    load.dues.push(...new Set(slots.flatMap((x) => dueOfCase(x.case) ?? [])));
-    /** 時刻 t に、締め切りまでの時間を残りの仕事がどれだけ埋めているか。 */
-    const pressure = (t: number) => Math.max(0, ...slots.flatMap((x) => dueOfCase(x.case) ?? []).map((due) => {
-      const left = slots.filter((x) => (dueOfCase(x.case) ?? Infinity) <= due && x.ready <= t).reduce((n, x) => n + Math.max(0, x.to - Math.max(t, x.from)), 0);
-      return !left ? 0 : due <= t ? 1 : Math.min(1, left / (due - t));
-    }));
-    let since = 0; // 続けて働いた長さ
-    slots.forEach(({ from, to }, i) => {
-      const gap = i ? from - slots[i - 1].to : 0;
-      if (gap >= BREAK_MIN * MIN) {
-        load.breaks++;
-        since *= 1 - s.recovery;
-      } else since += gap;
-      for (let t = from; t < to; ) {
-        const step = Math.min(5 * MIN, to - t);
-        const mid = t + step / 2;
-        const ofDay = mid % 86_400_000;
-        const isLate = ofDay >= LATE_FROM || ofDay < EARLY_UNTIL;
-        const press = pressure(mid);
-        const up: Record<Factor, number> = {
-          continuous: s.continuous * Math.min(1, Math.max(0, ((since + step / 2) / MIN - 20) / 100)),
-          late: isLate ? s.late : 0,
-          long_day: s.long_day * long,
-          interruption: s.interruption * after,
-          deadline: s.deadline * press,
-        };
-        const logs = FACTORS.map((f) => Math.log1p(up[f]));
-        const all = logs.reduce((x, y) => x + y, 0);
-        const more = Math.expm1(all) * step;
-        FACTORS.forEach((f, k) => (load.extra[f] += all ? ((logs[k] / all) * more) / MIN : 0));
-        load.worked += step / MIN;
-        load.total += (step + more) / MIN;
-        if (isLate) load.late += step / MIN;
-        load.pressed += (press * step) / MIN;
-        since += step;
-        t += step;
-        load.longest = Math.max(load.longest, since / MIN);
-      }
-    });
+    load.dues.push(...duesOf(w, slots));
+    load.breaks += slots.filter((x, i) => i && x.from - slots[i - 1].to >= BREAK_MIN * MIN).length;
+    for (const { ms, up, more, since, late, press } of walk(w, slots, () => after, s)) {
+      FACTORS.forEach((f) => (load.extra[f] += up[f] / MIN));
+      load.worked += ms / MIN;
+      load.total += (ms + more) / MIN;
+      if (late) load.late += ms / MIN;
+      load.pressed += (press * ms) / MIN;
+      load.longest = Math.max(load.longest, since / MIN);
+    }
   }
   return load;
 }
@@ -456,6 +497,18 @@ export interface BurdenReason {
   text: string;
 }
 
+/** 手間の内訳と、疲れの種類。 */
+export type BurdenOf = "read" | "type" | "copy" | "operate" | "speak" | "away" | "stretch" | "late" | "long_day" | "interrupt" | "due";
+/** 効いたものの 1 行。a・b は人に見せる量（続けて働いた一番長い時間・割り込みの回数など）で、share は負担の差のうち何割を占めたか。 */
+export interface BurdenRow {
+  of: BurdenOf;
+  a: number;
+  b: number;
+  unit: "min" | "times";
+  /** 重い方を重くした分だけを足して 1 になる。どちらが重いと言えないときは無い。 */
+  share?: number;
+}
+
 export interface BurdenResult {
   verdict: "a" | "b" | "same" | "unclear";
   p: number;
@@ -464,6 +517,8 @@ export interface BurdenResult {
   b: BurdenSummary;
   /** 重い方の理由（効いた順）。差が無い・まだ言えないときは、両方に共通の負担。 */
   reasons: BurdenReason[];
+  /** 両側の値を並べた表（効いた順。どちらにも無いものは出さない）。 */
+  rows: BurdenRow[];
 }
 
 const clock = (ms: number) => `${Math.floor((ms / 3_600_000) % 24)}:${String(Math.floor((ms / MIN) % 60)).padStart(2, "0")}`;
@@ -495,7 +550,39 @@ export function compareBurden(before: Work[], after: Work[]): BurdenResult {
   const done = all.every((w) => [...w.arrivals].every(([actor, ms]) => ms.every((m) => !touched.has(m.case) || w.days.some((d) => d.actor === actor && d.visits.some((v) => v.case === m.case)))));
   const enough = done && rankTest(la.map((_, i) => i), lb.map((_, i) => la.length + i)).p <= Q_NUMBERS;
   const verdict = steady ? (side > 0 ? "b" : "a") : !sure && spread <= SAME && enough ? "same" : "unclear";
-  return { verdict, p: test.p, a: summarizeBurden(wa), b: summarizeBurden(wb), reasons: verdict === "a" || verdict === "b" ? why(verdict, wa, wb, la, lb, touched) : common(wa, wb) };
+  return { verdict, p: test.p, a: summarizeBurden(wa), b: summarizeBurden(wb), reasons: verdict === "a" || verdict === "b" ? why(verdict, wa, wb, la, lb, touched) : common(wa, wb), rows: rowsOf(verdict, wa, wb, la, lb) };
+}
+
+function rowsOf(verdict: BurdenResult["verdict"], wa: Work[], wb: Work[], la: Load[], lb: Load[]): BurdenRow[] {
+  const pace = (of: (p: Pace) => number) => (w: Work) => of(w.days.map((d) => sumPace(d.visits)).reduce(addPace, noPace())) / MIN;
+  const copied = (p: Pace) => (p.typed_chars ? p.copied_chars / p.typed_chars : 0);
+  const amounts: [BurdenOf, (w: Work) => number][] = [
+    ["read", pace((p) => p.read)],
+    ["type", pace((p) => p.type * (1 - copied(p)))],
+    ["copy", pace((p) => p.type * copied(p))],
+    ["operate", pace((p) => p.think + p.operate)],
+    ["speak", pace((p) => p.speak)],
+    ["away", (w) => w.days.flatMap((d) => d.visits.flatMap((v) => v.work)).reduce((n, x) => n + x.min, 0)],
+  ];
+  const tired: [BurdenOf, Factor, BurdenRow["unit"], (l: Load) => number][] = [
+    ["stretch", "continuous", "min", (l) => l.longest],
+    ["late", "late", "min", (l) => l.late],
+    ["long_day", "long_day", "min", (l) => (l.to - l.from) / MIN],
+    ["interrupt", "interruption", "times", (l) => stopsOf(l.interruptions)],
+    ["due", "deadline", "times", (l) => new Set(l.dues).size],
+  ];
+  const side = verdict === "a" ? -1 : 1;
+  const rows = [
+    ...amounts.map(([of, f]) => ({ of, unit: "min" as const, a: median(wa.map(f)), b: median(wb.map(f)), more: side * (median(wb.map(f)) - median(wa.map(f))) })),
+    // 負担を増やさない長さ（短い 1 日の長さなど）は、並べても比べるものにならない
+    ...tired.filter(([, k]) => [la, lb].some((ls) => median(ls.map((l) => l.extra[k])) > 0)).map(([of, k, unit, f]) => ({ of, unit, a: median(la.map(f)), b: median(lb.map(f)), more: side * (median(lb.map((l) => l.extra[k])) - median(la.map((l) => l.extra[k]))) })),
+  ];
+  const all = rows.reduce((n, r) => n + Math.max(0, r.more), 0);
+  const told = verdict === "a" || verdict === "b";
+  return rows
+    .filter((r) => round(r.a) || round(r.b))
+    .sort((x, y) => (told ? Math.max(0, y.more) - Math.max(0, x.more) : 0))
+    .map(({ of, unit, a, b, more }) => ({ of, a: round(a), b: round(b), unit, ...(told ? { share: all ? round(Math.max(0, more) / all, 3) : 0 } : {}) }));
 }
 
 function why(verdict: "a" | "b", wa: Work[], wb: Work[], la: Load[], lb: Load[], touched: Set<string>): BurdenReason[] {

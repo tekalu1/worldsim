@@ -76,6 +76,7 @@ const DAY: Job[] = [
 test("同じ職場どうしは、AI の書く長さがばらついても差を出さない", async () => {
   const r = compareBurden(await side(DAY), await side(DAY, [1.4, 1.2, 1.1, 0.95, 0.85]));
   assert.equal(r.verdict, "same");
+  assert.ok(r.rows.length && r.rows.every((x) => x.a === x.b && x.share === undefined));
   // 流した回数が足りなければ、差が無いとも言わない
   assert.equal(compareBurden(await side(DAY, [1, 1]), await side(DAY, [1, 1])).verdict, "unclear");
 });
@@ -124,6 +125,11 @@ test("量が同じでも、遅い時刻・休みの無さ・途中の割り込�
   const shifted = (hours: number, jobs = DAY) => jobs.map((j) => ({ ...j, at: `${String(Number(j.at.slice(0, 2)) + hours).padStart(2, "0")}${j.at.slice(2)}` }));
   const late = compareBurden(await side(DAY), await side(shifted(9)));
   assert.deepEqual([late.verdict, late.reasons[0].kind], ["b", "late"]);
+  // 表は、効いた順に両側の値を並べる
+  assert.equal(late.rows[0].of, "late");
+  assert.equal(late.rows[0].a, 0);
+  assert.ok(late.rows[0].b > 60 && late.rows[0].share! > 0.8);
+  assert.ok(Math.abs(late.rows.reduce((n, x) => n + x.share!, 0) - 1) < 0.01);
 
   // 間が空けば休める
   const spaced = [DAY[0], { ...DAY[1], at: "10:30" }, { ...DAY[2], at: "12:00" }];

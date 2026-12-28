@@ -206,7 +206,7 @@ CompareResult {
   decision: { result: "yes"|"no"|"check"|"unknown", text, rows: {label, items: {text, count?, severity?}[], more}[] },  // 入れ替えてよいか。ほかの値だけから作る。compare.md と画面は読むたびに作り直す
   metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, verdict: "better"|"worse"|"unclear", p, more_runs?, note}[],
   goals: {name, a: {k, n}, b: {k, n}, p, verdict: "better"|"worse"|"unclear", more_runs?: number|null}[],
-  burden?: { verdict: "a"|"b"|"same"|"unclear", p, a: S, b: S, reasons: {kind, minutes /* B−A */, text}[] },  // 手間と疲れ。S は analysis.json の burden と同じ形（量をそろえた後の値）。人の時間が記録に無ければ無い
+  burden?: { verdict: "a"|"b"|"same"|"unclear", p, a: S, b: S, reasons: {kind, minutes /* B−A */, text}[], rows: {of, a, b, unit: "min"|"times", share? /* 負担の差のうち占めた割合 */}[] /* 効いた順 */ },  // 手間と疲れ。S は analysis.json の burden と同じ形（量をそろえた後の値）。人の時間が記録に無ければ無い
   frictions: {
     status: "resolved"|"reduced"|"unclear"|"increased"|"new"|"scene_gone"|"scene_new"|"unchecked",
     scene_gone?: {a, b, p, note},
