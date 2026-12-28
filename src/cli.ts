@@ -28,7 +28,7 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
   worldsim run --from <run>/<trial>/checkpoints/<id> [--scenario <scenario.yaml>] --out <runs/run_id> [...]
       Checkpoint の世界を初期状態にして、その時刻から Scenario の残りのイベントで続ける（分岐）。--world は要らない（Checkpoint の World）。
       --scenario を省くと分岐元と同じ Scenario。別の Scenario なら、その時刻以降のイベントが流れる
-  worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k] [--max-run-cost-usd x]
+  worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k] [--rules <決まりの文書>]… [--max-run-cost-usd x]
       Judge → 摩擦のまとまりと再現率 k/N → 再現した摩擦の自動テストを作り、直す前の版で失敗することを確かめる → analysis.json・digest.md
       1 試行のフォルダーを渡すと、規則の集計（metrics.json・digest.md）だけ作り直す
   worldsim handoff <runs/run_id>
@@ -94,6 +94,7 @@ async function main(): Promise<number> {
       "max-cost-usd": { type: "string" },
       "max-run-cost-usd": { type: "string" },
       runs: { type: "string" },
+      rules: { type: "string", multiple: true },
       concurrency: { type: "string" },
       "checkpoint-at": { type: "string", multiple: true },
       "checkpoint-on": { type: "string", multiple: true },
@@ -118,7 +119,14 @@ async function main(): Promise<number> {
     if (!["run", "write", "none"].includes(specs)) return (console.error("--specs は run / write / none"), 2);
     const { analyzeRun } = await import("./run-analysis.ts");
     const maxRunCostUsd = values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined;
-    const a = await analyzeRun(dir, { specs, rejudge: values.rejudge, minK: values["min-k"] ? Number(values["min-k"]) : undefined, maxRunCostUsd });
+    const { DoubtsInputError } = await import("./doubts.ts");
+    let a;
+    try {
+      a = await analyzeRun(dir, { specs, rejudge: values.rejudge, minK: values["min-k"] ? Number(values["min-k"]) : undefined, rules: values.rules, maxRunCostUsd });
+    } catch (e) {
+      if (e instanceof DoubtsInputError) return (console.error(e.message), 2);
+      throw e;
+    }
     console.log(
       JSON.stringify(
         {

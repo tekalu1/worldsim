@@ -5,6 +5,7 @@ import { analyzeRunStore, type RunAnalysis } from "./core/run-analysis.ts";
 import { CostBudget, withBudget } from "./core/budget.ts";
 import { incomplete, trialStores, type RunJudgement } from "./core/judge.ts";
 import type { LlmProvider } from "./core/llm.ts";
+import { doubtsInFiles } from "./doubts.ts";
 import { judgeProvider } from "./judge.ts";
 import { defaultParts } from "./parts/index.ts";
 import { generateAndRunSpecs } from "./specs.ts";
@@ -20,6 +21,9 @@ export interface AnalyzeRunOptions {
   specs?: "run" | "write" | "none";
   judgeLlm?: LlmProvider;
   specLlm?: LlmProvider;
+  /** 職場の決まりの文書（Markdown・テキスト）。渡すと、人が迷いそうな所を調べて課題に足す。 */
+  rules?: string[];
+  rulesLlm?: (model: string) => LlmProvider;
   minK?: number;
   /** まとまりの費用の上限（試行の分も含む）。省くと run のときの指定（summary.json の budget）。 */
   maxRunCostUsd?: number;
@@ -53,6 +57,7 @@ export async function analyzeRun(runDir: string, o: AnalyzeRunOptions = {}): Pro
       // 上限に達したら投げる（欠けた判定を judge.json に残さない）
       return { llm: withBudget(o.judgeLlm ?? judgeProvider(model), budget, { throws: true }), model };
     },
+    doubts: o.rules?.length ? () => doubtsInFiles(o.rules!, { outDir: runDir, budget, provider: o.rulesLlm, log: say }) : undefined,
     specs:
       mode === "none"
         ? undefined

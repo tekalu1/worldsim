@@ -47,6 +47,9 @@ export const WORK_KIND_TEXT: Record<string, string> = {
   duplicate_or_rework: "二重作業とやり直し",
 };
 
+/** 課題の種類（issues.ts の IssueKind）。 */
+export const ISSUE_KIND_TEXT: Record<string, string> = { effort: "手間", strain: "疲れ", doubt: "迷い", gap: "行き違い", app: "アプリ" };
+
 /** 流した全部の回が場面まで進んだときだけ true。 */
 export const reachedAll = (c: { trials: number; reached: number; not_reached: number; unknown: number } | null | undefined) =>
   !!c && c.trials > 0 && c.reached === c.trials && c.not_reached === 0 && c.unknown === 0;

@@ -129,6 +129,9 @@ test("Analyze の回数には、起きた回と場面まで進まなかった回
   }
 });
 
+/** まとまりをそのまま課題にした分析。 */
+const asIssue = (c: { id: string; title: string; trials: number[]; n: number }, kind: string) => ({ issues: [{ id: "i1", kind, title: c.title, actor: "a", work: "備品の購入", size: { of: "wait", value: 95, unit: "min" }, evidence: null, asks: [{ to: "a", text: "返事はいつ来ましたか" }], trials: c.trials, n: c.n, refs: [], cluster: c.id }], rules: [], days: [] });
+
 test("digest.md は回数と原因の種類を人が読む書き方にする", () => {
   const aggregate = {
     run_id: "r", world: "w", scenario: "s", n: 4, completed: 0, completion_rate: 0,
@@ -140,8 +143,10 @@ test("digest.md は回数と原因の種類を人が読む書き方にする", (
     llm_calls: { actor: 0, ai_stand_in: 0, judge: 0, spec: 0 },
   } as unknown as RunAggregate;
   const cluster = { id: "c1", title: "送信ボタンが押せない", cause: "app_ux", severity: "medium", members: [], trials: [], k: 1, n: 1, not_reached: 3, unknown: 0, rate: 1 };
-  const md = renderRunDigest("r", { aggregate, clusters: [cluster], specs: null } as never, { model: "m", trials: [] } as never);
-  assert.match(md, /送信ボタンが押せない — 4 回中 1 回（3 回は場面まで進まず） （画面 \/ medium）/);
+  const md = renderRunDigest("r", { aggregate, clusters: [cluster], issues: asIssue(cluster, "app"), specs: null } as never, { model: "m", trials: [] } as never);
+  assert.match(md, /### i1\. 送信ボタンが押せない — 4 回中 1 回（3 回は場面まで進まず）（アプリ、1 時間 35 分）/);
+  assert.match(md, /- 評価役: c1\. 送信ボタンが押せない（画面 \/ medium）/);
+  assert.match(md, /- 聞く（a）: 返事はいつ来ましたか/);
   assert.doesNotMatch(md, /app_ux|場面未到達 3/);
 });
 
@@ -150,7 +155,7 @@ test("digest.md は work_process の種類と、自動テストを作らなか�
   const judged = { model: "m", trials: [{ trial: 1, dir: "r/trial-01", rejected: [], findings: [{ work_process_kind: "waiting_for_confirmation", actor: "a", steps: [], evidence: { facts: [], screenshots: [] }, observed: "o" }] }] };
   const specs = { convention: "c", min_k: 2, specs: [], skipped_clusters: [{ cluster: "c1", title: "承認待ちで止まる", reason: "work_process（ソフトの側の摩擦ではない）" }, { cluster: "c1", title: "承認待ちで止まる", reason: "再現 1/4 が 2 未満" }] };
   const aggregate = { run_id: "r", n: 4, completed: 2, completion_min: [], goals: [{ name: "依頼を出した", reached: 3, n: 4 }], cost: {}, retries_per_trial: [] } as unknown as RunAggregate;
-  const md = renderRunDigest("r", { aggregate, clusters: [cluster], specs } as never, judged as never);
+  const md = renderRunDigest("r", { aggregate, clusters: [cluster], issues: asIssue(cluster, "gap"), specs } as never, judged as never);
   assert.match(md, /完了: 4 回中 2 回/);
   assert.match(md, /依頼を出した 4 回中 3 回/);
   assert.match(md, /（仕事の進め方: 確認待ち \/ low）/);

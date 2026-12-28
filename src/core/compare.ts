@@ -507,7 +507,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   });
 
   // 手間と疲れは、用件ごとの量をそろえてから合計の 1 本で比べる（burden.ts）。ほかの数とは分けて判定する
-  const burden = [...trialsA, ...trialsB].every(hasPace) ? compareBurden(trialsA.map(readWork), trialsB.map(readWork)) : undefined;
+  const burden = [...trialsA, ...trialsB].every(hasPace) ? compareBurden(trialsA.map((t) => readWork(t)), trialsB.map((t) => readWork(t))) : undefined;
   if (burden) {
     const sure = burden.verdict === "a" || burden.verdict === "b";
     metrics.push({
