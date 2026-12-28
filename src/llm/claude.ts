@@ -42,8 +42,9 @@ export function scrubbedEnv(src: NodeJS.ProcessEnv = process.env): NodeJS.Proces
   return env;
 }
 
-export function buildArgs(opts: ClaudeOptions, system: string, streamJson = false): string[] {
+export function buildArgs(opts: ClaudeOptions, system: string, streamJson = false, schema?: LlmRequest["responseSchema"]): string[] {
   const args = ["-p", "--output-format", streamJson ? "stream-json" : "json", "--model", opts.model, "--tools", "", "--strict-mcp-config", "--no-session-persistence"];
+  if (schema) args.push("--json-schema", JSON.stringify(schema));
   if (streamJson) args.push("--verbose", "--input-format", "stream-json");
   if (opts.profile === "isolated") args.push("--safe-mode", "--system-prompt", system);
   return args;
@@ -69,7 +70,7 @@ export function parseClaudeJson(out: string, wallMs: number): LlmResult {
   }
   const u = j.usage ?? {};
   return {
-    text: typeof j.result === "string" ? j.result : "",
+    text: j.structured_output != null ? JSON.stringify(j.structured_output) : typeof j.result === "string" ? j.result : "",
     usage: {
       inputTokens: u.input_tokens ?? 0,
       outputTokens: u.output_tokens ?? 0,
@@ -115,7 +116,7 @@ export class ClaudeCliProvider implements LlmProvider {
     const t0 = Date.now();
     const streamJson = (req.images?.length ?? 0) > 0;
     return new Promise((resolve) => {
-      const p = spawn(this.opts.bin, buildArgs(this.opts, req.system, streamJson), { cwd: this.cwd, env: scrubbedEnv(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      const p = spawn(this.opts.bin, buildArgs(this.opts, req.system, streamJson, req.responseSchema), { cwd: this.cwd, env: scrubbedEnv(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
       let out = "";
       let err = "";
       let done = false;

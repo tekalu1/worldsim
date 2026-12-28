@@ -42,6 +42,7 @@ export const ActorSchema = z.object({
    * reactive: メールや声かけが届くまでは何もしない（考えない）。届いたら起きて、対応が済んだら finish で寝る。
    * 依頼の出し手や承認する人のように、返事をするだけの人に使う。
    */
+  app_check_minutes: z.number().int().positive().optional(),
   behavior: z.enum(["active", "reactive"]).default("active"),
 });
 
@@ -203,6 +204,9 @@ export function parseClock(s: string): number {
   if (!m) throw new Error(`時刻の形が正しくありません: ${s}`);
   return (Number(m[1]) * 60 + Number(m[2])) * 60_000;
 }
+
+/** 氏名の表示順が違うアプリでも、部分一致で別人を選ばない。 */
+export const personNames = (name: string) => [name, name.split(/\s+/).reverse().join(" ")];
 
 export function formatClock(ms: number): string {
   const total = Math.floor(ms / 1000);

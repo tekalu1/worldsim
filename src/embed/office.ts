@@ -8,6 +8,7 @@ export interface OfficePerson {
   goal: string;
   knowledge?: string[];
   constraints?: string[];
+  app_check_minutes?: number;
   behavior?: "active" | "reactive";
 }
 

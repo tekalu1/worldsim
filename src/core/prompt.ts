@@ -39,7 +39,8 @@ export function buildSystem(actor: Actor, world: World, o: SystemOptions = {}): 
   if (loc) lines.push(`いる場所: ${loc.name}${loc.description ? `（${loc.description}）` : ""}`);
 
   if (actor.behavior === "reactive") {
-    lines.push("あなたは普段は自分の席で別の仕事をしていて、メールや声かけが届いたときだけ対応します。対応が済んだら finish にしてください（次にメールが届けば、また対応します）。");
+    if (actor.app_check_minutes) lines.push(`メールや声かけに対応し、${actor.app_check_minutes} 分おきにアプリも確認します。済んだら finish にしてください。`);
+    else lines.push("あなたは普段は自分の席で別の仕事をしていて、メールや声かけが届いたときだけ対応します。対応が済んだら finish にしてください（次にメールが届けば、また対応します）。");
   }
   const hasDesktop = workstationApps(world.infrastructure.workstations[actor.workstation]).includes("libreoffice");
   const guiLines = hasDesktop

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { durationMs, isBrowserAction, isGuiAction, parseDecision, type Action, type ActionOutcome, type AppCall, type CustomAction, type Decision } from "./actions.ts";
 import type { EngineActor, TurnResult } from "./engine.ts";
 import type { LlmProvider } from "./llm.ts";
-import type { RunLog } from "./records.ts";
+import { maskSecrets, type ObservationRecord, type Omission, type RunLog } from "./records.ts";
 import { actionMemo, recipients, upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
 import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
 import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "./environment.ts";
@@ -12,6 +12,7 @@ import { formatClock, worldTime, type Actor, type Limits, type World } from "./s
 /** Run 全体で共有するもの。 */
 /** 聞こえた発言。to は話しかけられた相手の名前（自分なら「あなた」、全員に向けたものは無し）。 */
 export interface HeardRecord {
+  fact?: string;
   from: string;
   to?: string;
   text: string;
@@ -45,7 +46,7 @@ export interface RunContext {
   /** 呼ぶ側が中止すると立つ。 */
   signal?: AbortSignal;
   /** 足した手からの知らせ（メール）。 */
-  notify?(m: { to: string; subject: string; body: string; by: string; now: number }): Promise<void>;
+  notify?(m: { to: string; subject: string; body: string; by: string; author: string; step: number; now: number }): Promise<void>;
 }
 
 export const MAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -101,6 +102,7 @@ export function describeAction(a: Action): string {
 const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "\n…(以降は省略)" : s);
 
 interface ExecOutcome {
+  truncated?: boolean;
   ok: boolean;
   /** Actor に返す文字列。 */
   text: string;
@@ -122,7 +124,7 @@ export interface ActorState {
   listedMail: string[];
   readMail: string[];
   discoveredMail: string[];
-  lastBrowser: { url: string; title: string; snapshot: string } | null;
+  lastBrowser: { url: string; title: string; snapshot: string; omitted?: Omission[] } | null;
   lastWasBrowser: boolean;
   lastResult: string | null;
   lastGui: string | null;
@@ -138,6 +140,9 @@ export interface ActorState {
   readMemory?: ReadMemoryEntry[];
   /** Phase 2c: reactive の Actor が対応の最中。false なら出さない。 */
   engaged?: boolean;
+  nextCheck?: number;
+  resultGap?: Omission;
+  lastRead?: ObservationRecord["carried"];
   /** 欠勤中の控え。欠勤していなければ出さない。 */
   absence?: Absence;
 }
@@ -177,7 +182,7 @@ export class ActorRuntime implements EngineActor {
   private listedMail = new Set<string>();
   private readMail = new Set<string>();
   private discoveredMail = new Set<string>();
-  private lastBrowser: { url: string; title: string; snapshot: string } | null = null;
+  private lastBrowser: { url: string; title: string; snapshot: string; omitted?: Omission[] } | null = null;
   private lastWasBrowser = false;
   private lastResult: string | null = null;
   /** 直前の gui_look の一覧（gui_click の ref を確かめる）。 */
@@ -196,6 +201,17 @@ export class ActorRuntime implements EngineActor {
   private readMemory: ReadMemoryEntry[] = [];
   /** reactive の Actor が、メール・声かけに対応している最中（finish か wait で false に戻る）。 */
   private engaged = false;
+  private nextCheck?: number;
+  private resultGap?: Omission;
+  private lastRead?: ObservationRecord["carried"];
+  private resultOf?: number;
+
+  private rest(now: number): TurnResult {
+    const minutes = this.actor.app_check_minutes;
+    if (this.actor.behavior !== "reactive" || !minutes) return { durationMs: 0, idle: true };
+    this.nextCheck = now + minutes * 60_000;
+    return { durationMs: minutes * 60_000, interruptible: true };
+  }
   /** 欠勤中なら控え。いない間は takeTurn が呼ばれない（engine.suspend）。 */
   absence: Absence | null = null;
   llmCalls = 0;
@@ -272,7 +288,13 @@ export class ActorRuntime implements EngineActor {
     const heard = ctx.heard.get(this.id)?.splice(0) ?? [];
     // 返事をするだけの人（reactive）: 読んでいないメールも声かけも無ければ、考えずに寝る。届いたら起きて、finish するまで対応する
     if (this.actor.behavior === "reactive" && !this.engaged) {
-      if (unread === 0 && heard.length === 0) return { durationMs: 0, idle: true };
+      const check = this.nextCheck !== undefined && now >= this.nextCheck;
+      if (!check && unread === 0 && heard.length === 0) return this.rest(now);
+      if (check) {
+        this.waited = true;
+        this.lastResult = "定期確認の時刻です。アプリを開いて、新しい仕事があるか確かめてください。";
+        this.resultOf = this.resultGap = this.lastRead = undefined;
+      }
       this.engaged = true;
       ctx.log.fact(now, "actor_woke", { actor: this.id, unread, heard: heard.length });
     }
@@ -284,11 +306,11 @@ export class ActorRuntime implements EngineActor {
         const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string };
         if (sha(res.snapshot) !== sha(this.lastBrowser.snapshot) || res.url !== this.lastBrowser.url) {
           screenChanged = true;
-          this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot };
+          this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot, omitted: r.result.omitted };
           this.lastWasBrowser = true;
           let shot: string | undefined;
           if (res.screenshot_b64) shot = ctx.log.saveScreenshot(`${String(ctx.counters.step + 1).padStart(3, "0")}-${this.id}-w.jpg`, res.screenshot_b64);
-          ctx.log.fact(now, "screen_changed_while_waiting", { actor: this.id, step: ctx.counters.step + 1, url: res.url, screenshot: shot });
+          ctx.log.fact(now, "screen_changed_while_waiting", { actor: this.id, step: ctx.counters.step + 1, url: res.url, screenshot: shot, snapshot: ctx.log.blob(res.snapshot) });
         }
       }
     }
@@ -380,12 +402,26 @@ export class ActorRuntime implements EngineActor {
       cost_usd: usage.cost,
     };
     const excerpt = observation.slice(0, 700);
+    const full = maskSecrets(observation);
+    const screen = browser?.snapshot && maskSecrets(browser.snapshot);
+    const result = obsInput.lastResult && maskSecrets(obsInput.lastResult);
+    const end = full.length - (screen?.length ?? 0);
+    const start = result ? full.lastIndexOf(result, end - result.length) : -1;
+    const omitted = [...(screen ? this.lastBrowser?.omitted ?? [] : []), ...(this.resultGap ? [this.resultGap] : [])];
+    const capture: ObservationRecord | undefined = usage.calls ? {
+      blob: ctx.log.blob(full, screen && this.resultOf ? ctx.log.steps[this.resultOf - 1]?.snapshot : undefined),
+      ...(screen ? { screen: { url: browser!.url, start: end, end: full.length } } : {}),
+      ...(start >= 0 ? { resultOf: this.resultOf, result: [start, start + result!.length] as [number, number] } : {}),
+      ...(!this.resultOf && this.lastRead ? { carried: this.lastRead } : {}),
+      ...(heard.length ? { heard: heard.flatMap(h => h.fact ?? []) } : {}),
+      ...(omitted.length ? { omitted } : {}),
+    } : undefined;
 
     if (!decision) {
       this.consecutiveBlocked++;
       const reason = blocked ?? "llm_error";
       ctx.log.fact(now, "actor_blocked", { actor: this.id, step, reason, message: blockedMsg.slice(0, 300) });
-      ctx.log.step({ step, t: now, actor: this.id, observation_excerpt: excerpt, thought: "", action: null, result: `(決められなかった: ${reason})`, llm: usage.calls ? llm : null, blocked: reason });
+      ctx.log.step({ step, t: now, actor: this.id, observation_excerpt: excerpt, observation: capture, thought: "", action: null, result: `(決められなかった: ${reason})`, llm: usage.calls ? llm : null, blocked: reason });
       this.lastWasBrowser = false;
       if (this.consecutiveBlocked >= 6) {
         this.capped = true;
@@ -431,7 +467,8 @@ export class ActorRuntime implements EngineActor {
       step,
       t: now,
       actor: this.id,
-      observation_excerpt: excerpt,
+      observation_excerpt: excerpt, observation: capture,
+      response: ctx.log.blob(out.text),
       thought: decision.thought,
       action,
       // 読んだ文書・メールは長めに残す（評価役が、手順の決まりと実際の進め方を照らすため）
@@ -442,7 +479,16 @@ export class ActorRuntime implements EngineActor {
       snapshot: snap,
     });
 
-    this.lastResult = trunc(out.text, out.kind === "desktop" ? 6000 : 2500);
+    this.resultOf = step;
+    this.lastRead = !out.ok ? undefined
+      : action.type === "read_mail" ? { kind: "mail", object: action.id }
+      : action.type === "read_file" ? { kind: "file", object: action.path }
+      : action.type === "app" ? { kind: "app", object: String(action.args.object ?? action.args.id ?? action.name) }
+      : undefined;
+    const limit = out.kind === "desktop" ? 6000 : 2500;
+    this.resultGap = out.text.length > limit || out.truncated
+      ? { unit: "char", start: Math.min(limit, out.text.length), end: out.truncated ? null : out.text.length } : undefined;
+    this.lastResult = trunc(out.text, limit);
     const memo = out.ok ? actionMemo(action, before, this.lastBrowser?.snapshot ?? "", out.text) : undefined;
     const summary = memo && (out.kind === "browser" || action.type === "say") ? memo : `${desc} → ${out.ok ? "うまくいった" : "うまくいかなかった"}`;
     this.history.push({
@@ -456,11 +502,11 @@ export class ActorRuntime implements EngineActor {
       ctx.log.fact(now, "actor_gave_up", { actor: this.id, step, reason: "consecutive_blocked" });
       return { durationMs: 0, idle: true };
     }
-    if (out.idle) return { durationMs: 0, idle: true };
+    if (out.idle) return this.rest(now);
     // 返事をするだけの人は、待つ代わりに寝る（次のメールで起きる）。待ちで回り続けて LLM の呼び出しを使わない
     if (this.actor.behavior === "reactive" && action.type === "wait") {
       this.engaged = false;
-      return { durationMs: 0, idle: true };
+      return this.rest(now);
     }
     return { durationMs: out.ok ? durationMs(action) : 3_000, interruptible: out.interruptible };
   }
@@ -495,13 +541,13 @@ export class ActorRuntime implements EngineActor {
         const absent = all.filter((l) => l.away);
         const target = a.to ? findPerson(this.world, a.to) : undefined;
         // to は話しかけた相手（World の人なら id、当てはまらなければ書かれたまま、全員に向けたものは null）
-        ctx.log.fact(now, "say", { actor: this.id, step, to: target?.id ?? a.to ?? null, text: a.text, heard_by: ls.map((l) => l.id), ...(absent.length ? { absent: absent.map((l) => l.id) } : {}) });
+        const said = ctx.log.fact(now, "say", { actor: this.id, step, to: target?.id ?? a.to ?? null, text: a.text, heard_by: ls.map((l) => l.id), ...(absent.length ? { absent: absent.map((l) => l.id) } : {}) });
         const missed = absent.filter((l) => !ls.length || l.id === target?.id).map((l) => l.name);
         const note = missed.length ? `（${missed.join("、")}は席にいません）` : "";
         if (!ls.length) return { ok: true, kind: "say", text: note || "（声が届く範囲に誰もいない）" };
         for (const l of ls) {
           const q = ctx.heard.get(l.id) ?? [];
-          q.push({ from: this.actor.name, ...(a.to ? { to: l.id === target?.id ? "あなた" : (target?.name ?? a.to) } : {}), text: a.text });
+          q.push({ fact: said.id, from: this.actor.name, ...(a.to ? { to: l.id === target?.id ? "あなた" : (target?.name ?? a.to) } : {}), text: a.text });
           ctx.heard.set(l.id, q);
           ctx.wake(l.id);
         }
@@ -552,7 +598,7 @@ export class ActorRuntime implements EngineActor {
       }
       case "read_file":
         if (!res.binary) this.readMemory = upsertReadMemory(this.readMemory, { kind: "file", key: String(res.path), label: String(res.path), content: String(res.text ?? ""), truncated: Boolean(res.truncated), step, t: now });
-        return { ...base, ok: true, text: res.binary ? `${res.path} は文字のファイルではありません（${res.size} バイト）` : `${res.path}:\n${res.text}${res.truncated ? "\n…(以降は省略)" : ""}` };
+        return { ...base, ok: true, truncated: res.truncated, text: res.binary ? `${res.path} は文字のファイルではありません（${res.size} バイト）` : `${res.path}:\n${res.text}${res.truncated ? "\n…(以降は省略)" : ""}` };
       case "write_file":
         ctx.log.fact(now, res.created ? "file_created" : "file_modified", { actor: this.id, step, path: res.path, bytes: res.bytes });
         // 読んで控えにあるファイルを自分で書き換えたなら、控えは自分が書いた中身に替える（古い中身を見せない）
@@ -587,7 +633,7 @@ export class ActorRuntime implements EngineActor {
           step,
           t: now,
         });
-        return { ...base, ok: true, text: `差出人: ${res.from}\n宛先: ${res.to.join(", ")}\n件名: ${res.subject}\n\n${res.text}` };
+        return { ...base, ok: true, truncated: res.truncated, text: `差出人: ${res.from}\n宛先: ${res.to.join(", ")}\n件名: ${res.subject}\n\n${res.text}` };
       }
       case "send_mail": {
         const to = args.to as string[];
@@ -615,14 +661,14 @@ export class ActorRuntime implements EngineActor {
         time: formatClock(now).slice(0, 5),
         nowMs: worldTime(ctx.date, now),
         signal: ctx.signal,
-        notify: async (to, subject, body) => ctx.notify?.({ to, subject, body, by: `app:${a.name}`, now }),
+        notify: async (to, subject, body) => ctx.notify?.({ to, subject, body, by: `app:${a.name}`, author: this.id, step, now }),
       });
     } catch (e) {
       const message = String((e as Error)?.message ?? e).slice(0, 500);
       return { ok: false, kind: "app", errorCode: "APP_ERROR", errorDetail: message, text: `エラーになりました: ${message}` };
     }
     const o = typeof out === "string" ? { message: out } : out;
-    for (const ev of o.events ?? []) ctx.log.fact(now, "app_event", { actor: this.id, step, action: a.name, event: ev.name, data: ev.data });
+    for (const ev of o.events ?? []) ctx.log.fact(now, "app_event", { actor: this.id, step, action: a.name, event: ev.name, data: ev.data, change: ev.change });
     ctx.markDirty();
     const ok = o.ok !== false;
     return { ok, kind: "app", errorCode: ok ? undefined : "APP_REJECTED", text: o.message };
@@ -657,7 +703,7 @@ export class ActorRuntime implements EngineActor {
     }
     // action_note: Workstation が確かめた、その 1 手の結果（「「メッセージ」の欄に入れました。」など）。無ければ一般の言葉
     const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string; action_note?: string; status?: number | null; nav_error?: string };
-    this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot };
+    this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot, omitted: r.result.omitted };
     let shotPath: string | undefined;
     if (res.screenshot_b64) {
       shotPath = ctx.log.saveScreenshot(`${String(step).padStart(3, "0")}-${this.id}.jpg`, res.screenshot_b64);
@@ -677,6 +723,8 @@ export class ActorRuntime implements EngineActor {
     if ([5, 8, 12].includes(this.dwell.count)) {
       ctx.log.fact(now, "same_screen_dwell", { actor: this.id, step, count: this.dwell.count, first_step: this.dwell.first, url: res.url, title: res.title, screenshot: shotPath });
     }
+    if ("field" in r.result) ctx.log.fact(now, "field_input", { actor: this.id, step, field: r.result.field, hidden: !r.result.field });
+    if (r.result.committed) ctx.log.fact(now, "write_response", { actor: this.id, step, status: 204, url: res.url });
     const snapPath = ctx.log.saveSnapshot(`${String(step).padStart(3, "0")}-${this.id}.txt`, `${res.title}\n${res.url}\n\n${res.snapshot}`);
     // 開けなかった・エラーのページ（HTTP 400 以上）は、失敗した操作として数える
     const navCode = a.type !== "goto" ? undefined : res.nav_error ? "NAV_FAILED" : (res.status ?? 0) >= 400 ? "HTTP_ERROR" : undefined;
@@ -756,7 +804,7 @@ export class ActorRuntime implements EngineActor {
     } else {
       text = `${res.action_note ?? "操作しました。"}\n${winLines}${changed.length ? `\nファイルが書き換わりました: ${changed.join(", ")}` : ""}`;
     }
-    return { ...base, ok: true, text, screenshot: shotPath, snapshot: snapPath };
+    return { ...base, ok: true, truncated: res.truncated, text, screenshot: shotPath, snapshot: snapPath };
   }
 
   // ------------------------------------------------------------------
@@ -781,6 +829,9 @@ export class ActorRuntime implements EngineActor {
       notes: [...this.notes],
       // 2c の状態。既定の値（空・false）のときは出さず、2b の Checkpoint とキーの並びも digest も変えない
       ...(this.readMemory.length ? { readMemory: this.readMemory.map((e) => ({ ...e })) } : {}),
+      ...(this.nextCheck !== undefined ? { nextCheck: this.nextCheck } : {}),
+      ...(this.lastRead ? { lastRead: this.lastRead } : {}),
+      ...(this.resultGap ? { resultGap: this.resultGap } : {}),
       ...(this.engaged ? { engaged: true } : {}),
       ...(this.absence ? { absence: structuredClone(this.absence) } : {}),
     };
@@ -805,6 +856,10 @@ export class ActorRuntime implements EngineActor {
     this.notes = [...s.notes];
     this.readMemory = (s.readMemory ?? []).map((e) => ({ ...e }));
     this.engaged = Boolean(s.engaged);
+    this.nextCheck = s.nextCheck;
+    this.resultGap = s.resultGap;
+    this.lastRead = s.lastRead;
+    this.resultOf = undefined;
     this.absence = s.absence ? structuredClone(s.absence) : null;
   }
 
@@ -815,7 +870,7 @@ export class ActorRuntime implements EngineActor {
     const r = await this.rpc.call("browser.goto", { url: lb.url, screenshot: false }, 60_000);
     if (!r.ok) return { url: lb.url, ok: false };
     const res = r.result as { url: string; title: string; snapshot: string };
-    this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot };
+    this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot, omitted: r.result.omitted };
     return { url: res.url, ok: true };
   }
 

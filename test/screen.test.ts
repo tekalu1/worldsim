@@ -198,7 +198,9 @@ describe("選択の一覧と日付の欄（文字だけ）", () => {
       '      - tab "#1" [selected] [ref=e904] [cursor=pointer] [box=490,768,38,24]',
     ].join("\n");
     const { text, boxes } = S.splitBoxes(snapshot);
-    const out: string = S.trimSnapshot(text, { boxes, viewport: { width: 1280, height: 800 } });
+    const omitted: { unit: string; start: number; end: number }[] = [];
+    const out: string = S.trimSnapshot(text, { boxes, viewport: { width: 1280, height: 800 }, omitted });
+    assert.ok(omitted.length && omitted.every(x => x.unit === "line" && x.start < x.end));
     assert.ok(out.length <= 9000 && out.split("\n").length <= 450, `${out.length} chars / ${out.split("\n").length} lines`);
     // 省略の知らせには先頭の行の名前が出るので、操作の番号で見る
     assert.ok(!/\[ref=e70\d\]/.test(out), "画面の外の部品が先に残っている");

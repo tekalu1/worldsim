@@ -60,6 +60,8 @@ export interface ParamSpec {
 
 /** 手の結果として起きた事実。記録の app_event になり、条件（目標）の app_event で見られる。 */
 export interface AppEvent {
+  /** 保存が確定した欄。to はこの変更を引き取る人の識別子。 */
+  change?: { object: string; field: string; before?: string; after: string; to?: string; version?: string };
   name: string;
   data?: Record<string, string | number | boolean | null>;
 }

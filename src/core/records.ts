@@ -1,4 +1,6 @@
 // 2 つのログ。facts.jsonl = 客観（起きたこと）、actors.jsonl = 主観（見えたもの・考え・選んだ手）。
+import { createHash } from "node:crypto";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { formatClock } from "./schema.ts";
 import type { RecordStore } from "./store.ts";
 
@@ -27,6 +29,9 @@ export interface ObservationRecord {
   screen?: { url: string; start: number; end: number };
   heard?: string[];
   resultOf?: number;
+  /** 分岐前の読み出しでは、親の手番号をこの試行で使わない。 */
+  carried?: { kind: "mail" | "file" | "app"; object: string };
+  result?: [number, number];
   omitted?: Omission[];
 }
 
@@ -49,6 +54,22 @@ export interface ActorStepRecord {
   /** その手の後の画面の文字（snapshots/NNN-actor.txt）。 */
   snapshot?: string;
 }
+
+/** 組み込みの記録も文字列のまま持ち出せるよう圧縮後に符号化する。 */
+export function readBlob(store: RecordStore, blob: string): string | undefined {
+  if (!/^[a-f0-9]{64}$/.test(blob)) return;
+  const data = store.readText(`blobs/${blob}`);
+  if (!data) return;
+  try {
+    const [encoded, snapshot] = data.split(":");
+    const dictionary = snapshot && snapshotPath.test(snapshot) ? store.readBytes(snapshot) : undefined;
+    const bytes = inflateRawSync(Buffer.from(encoded, "base64"), { dictionary });
+    if (fingerprint(bytes) === blob) return bytes.toString("utf8");
+  } catch { /* 欠落として扱う */ }
+}
+
+const snapshotPath = /^snapshots\/\d+-[a-z0-9_-]+\.txt$/;
+const fingerprint = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 
 export class RunLog {
   readonly facts: FactBase[] = [];
@@ -81,6 +102,18 @@ export class RunLog {
     this.steps.push(r);
     this.store.append("actors.jsonl", line + "\n");
     return r;
+  }
+
+  blob(text: string, snapshot?: string): string {
+    const data = Buffer.from(maskSecrets(text));
+    const hash = fingerprint(data);
+    if (!this.store.readText(`blobs/${hash}`)) {
+      // 直前の画面を辞書にすると、観察の末尾にもう一度現れる同じ画面を短く表せる。
+      const dictionary = snapshot && snapshotPath.test(snapshot) ? this.store.readBytes(snapshot) : undefined;
+      const encoded = deflateRawSync(data, { dictionary }).toString("base64");
+      this.store.write(`blobs/${hash}`, dictionary ? encoded + ":" + snapshot : encoded);
+    }
+    return hash;
   }
 
   saveScreenshot(name: string, b64: string): string {

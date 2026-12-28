@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
-const BUILTINS = new Set(["node:crypto", "node:http", "node:https"]);
+const BUILTINS = new Set(["node:crypto", "node:zlib", "node:http", "node:https"]);
 
 test("入口は、コンテナ・ブラウザー・MCP・Studio・CLI の口を読み込まない。依存は zod だけ", async () => {
   const loaded = new Set<string>();

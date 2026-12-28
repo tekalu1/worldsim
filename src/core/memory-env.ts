@@ -125,7 +125,7 @@ export class MemoryEnvironment implements Environment {
     if (op === "mail.read") {
       const m = this.inbox.find((x) => x.id === a.id);
       if (!m) throw fail("NOT_FOUND", `メールが無い: ${a.id}`);
-      return { ...m, text: m.text.slice(0, a.max ?? 6000), cc: m.cc ?? [], attachments: [] };
+      return { ...m, truncated: m.text.length > (a.max ?? 6000), text: m.text.slice(0, a.max ?? 6000), cc: m.cc ?? [], attachments: [] };
     }
     if (op === "mail.send") {
       const to = ([] as string[]).concat(a.to ?? []);

@@ -20,6 +20,7 @@ export interface PersonDefinition {
   tool_proficiency: { browser: Level; files: Level; mail: Level };
   workstation: string;
   /** reactive: 知らせや声かけが届くまで動かない（返事をするだけの人）。 */
+  app_check_minutes?: number;
   behavior?: "active" | "reactive";
 }
 

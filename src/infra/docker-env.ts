@@ -204,7 +204,7 @@ export class DockerEnvironment implements Environment {
   }
 
   async mailBody(id: string): Promise<string | undefined> {
-    const r = await this.rpc0.call("mail.read", { id, max: 6000 });
+    const r = await this.rpc0.call("mail.read", { id, max: Number.MAX_SAFE_INTEGER });
     return r.ok ? String(r.result.text ?? "") : undefined;
   }
 

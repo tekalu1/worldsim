@@ -2,6 +2,9 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { readBlob } from "../src/core/records.ts";
+import { MemoryStore, readJsonl } from "../src/core/store.ts";
+import { buildWorkTrace } from "../src/core/trace.ts";
 import {
   claudeApi,
   compare,
@@ -101,6 +104,7 @@ test("結果: 目標ごとの割合・時系列・記録が、オブジェクト
     name: "spy",
     complete: (req) => {
       prompts[req.actor] ??= req.system;
+      prompts[req.actor + "-input"] ??= req.prompt;
       return inner.complete(req);
     },
   };
@@ -121,6 +125,14 @@ test("結果: 目標ごとの割合・時系列・記録が、オブジェクト
   ]);
   for (const type of ["trial_started", "step", "goal_reached", "trial_finished", "judging"]) assert.ok(events.some((e) => e.type === type), type);
   for (const path of ["trial-1/facts.jsonl", "trial-2/facts.jsonl", "analysis.json", "digest.md"]) assert.ok(r.files.some((f) => f.path === path), path);
+  const store = new MemoryStore();
+  for (const f of r.files) if (f.path.startsWith("trial-1/")) store.write(f.path.slice(8), f.content);
+  const [first] = readJsonl(store, "actors.jsonl");
+  assert.ok(prompts["sato-input"].includes(readBlob(store, first.observation.blob)!));
+  assert.equal(readBlob(store, first.response), "申請しました");
+  const notification = buildWorkTrace(store).productions.find(p => p.subject === "承認の依頼")!;
+  assert.equal(notification.actor, "sato");
+  assert.match(notification.text, /1200 円の申請/);
   // 画面の無い世界ではブラウザーの手を出さず、自分が使える手だけを出す
   assert.match(prompts.sato, /"type":"submit_expense","amount":0,"memo":"\.\.\."/);
   assert.doesNotMatch(prompts.sato, /"type":"approve"|"type":"goto"/);

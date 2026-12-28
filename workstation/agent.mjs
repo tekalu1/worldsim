@@ -60,6 +60,8 @@ async function ensureBrowser() {
     if (worldTime !== undefined) await ctx.clock.setFixedTime(worldTime);
     ctx.on("response", (r) => {
       const status = r.status();
+      if (/^(POST|PATCH|PUT)$/.test(r.request().method()) && status >= 200 && status < 400)
+        pushEvent({ type: "write_response", status, url: r.url() });
       if (status >= 400) pushEvent({ type: "http_error", status, method: r.request().method(), url: r.url() });
     });
     ctx.on("requestfailed", (r) => {
@@ -120,7 +122,8 @@ async function observePage(withShot) {
     else if (lastFront) pushEvent({ type: "front_window_gone", was: lastFront.replace(/^[a-z]+:/, "") });
     lastFront = front;
   }
-  const res = { url: page.url(), title: await page.title().catch(() => ""), snapshot: trimSnapshot(screen.text, { boxes, viewport: screen.viewport, popups: screen.popups }) };
+  const omitted = [];
+  const res = { omitted, url: page.url(), title: await page.title().catch(() => ""), snapshot: trimSnapshot(screen.text, { omitted, boxes, viewport: screen.viewport, popups: screen.popups }) };
   if (withShot) {
     const buf = await page.screenshot({ type: "jpeg", quality: 60 }).catch(() => null);
     if (buf) res.screenshot_b64 = buf.toString("base64");
@@ -198,12 +201,18 @@ async function browserOp(op, a) {
     let note = null;
     let target = null;
     let chosen = null;
+    let field;
     try {
       const loc = await resolveRef(a.ref, { noRecover: a.no_recover });
       const type = await fieldType(loc);
       // 選択の一覧に文字を打つと、人はその項目が選ばれる。fill で来ても同じに扱う
       const picking = op === "browser.select" || type === "select";
       target = await preflight(loc, picking ? "select" : "fill");
+      field = await loc.evaluate((el) => el.type === "password" ? null : ({
+        name: el.labels?.[0]?.innerText || el.getAttribute("aria-label") || el.name,
+        before: el.selectedOptions ? [...el.selectedOptions].map(o => o.text).join(", ") : el.value,
+        type: el.type,
+      }));
       if (picking) {
         chosen = await selectOptions(loc, op === "browser.select" ? a.option : String(a.text ?? ""));
         await settle();
@@ -216,7 +225,7 @@ async function browserOp(op, a) {
     }
     const words = fieldTargetWords(target, { list: Boolean(chosen) });
     const head = chosen ? `${words ? `${words}で` : ""}「${chosen.join("」「")}」を選びました。` : words ? `${words}に入れました。` : "欄に入れました。";
-    return { ...(await observePage(shot)), action_note: note ? `${head}${note}` : head };
+    return { ...(await observePage(shot)), field: field && { ...field, after: chosen?.join(", ") ?? a.text }, action_note: note ? `${head}${note}` : head };
   }
   if (op === "browser.press") {
     const key = normalizeKey(a.key);
@@ -353,6 +362,7 @@ async function mailOp(op, a) {
       cc: (m.Cc ?? []).map(addr),
       subject: m.Subject,
       created: m.Date,
+      truncated: String(m.Text ?? "").length > (a.max ?? 6000),
       text: String(m.Text ?? "").slice(0, a.max ?? 6000),
       attachments: (m.Attachments ?? []).map((x) => x.FileName),
     };

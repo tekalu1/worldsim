@@ -1,6 +1,10 @@
 // 中核だけ（コンテナも AI も使わない）で、世界を最後まで流す。
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildWorkTrace, reviewCandidates } from "../src/core/trace.ts";
+import { buildWorkFlow, hasExchange, renderWorkFlow } from "../src/core/work-flow.ts";
+import { readBlob, RunLog } from "../src/core/records.ts";
+import { judgeTrial } from "../src/core/judge.ts";
 import { readRunMeta } from "../src/core/analyze.ts";
 import { CostBudget, withBudget } from "../src/core/budget.ts";
 import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
@@ -114,6 +118,7 @@ test("アプリが自分で送ったメールが届くと、宛先の人が起�
   const r = await runWorld({ world: w, scenario, env, store, llm, runId: "t-notice" });
   assert.deepEqual(r.metrics.goals.map((g) => [g.name, g.reached]), [["知らせを受けて返した", true]]);
   const sent = readJsonl<any>(store, "facts.jsonl").filter((f) => f.type === "mail_sent");
+  assert.equal(sent[0].body, "確認してください");
   assert.deepEqual(sent.map((f) => [f.by ?? f.actor, f.from]), [["app", "app@example.test"], ["baba", "b@example.test"]]);
 });
 
@@ -244,8 +249,140 @@ test("分岐は分岐元の日付で続ける（違う日付の Scenario は始�
     heard: {},
   };
   const { prompts, store } = await runDated({}, resume);
+  const first = readJsonl(store, "actors.jsonl")[0];
+  assert.ok(prompts[0].includes(readBlob(store, first.observation.blob)!));
   assert.match(prompts[0], /2026 年 10 月 5 日（月）09:00/);
   assert.equal(readRunMeta(store).date, "2026-10-05");
   assert.equal(readJson<any>(store, "scenario.json").date, "2026-10-05");
   await assert.rejects(runDated({ date: "2026-10-06" }, resume), /分岐元の日付 2026-10-05/);
+});
+
+async function booking(mode: "seen" | "missed" | "assigned" | "notice" | "other" | "omitted" | "draft" | "paraphrase" | "assigned_seen" | "list" | "template" | "number" | "atoms") {
+  const w = world();
+  w.actors[1].app_check_minutes = 3;
+  const scenario = parseScenario({ name: "booking", start: "09:00", events: [], goals: [], stop: { at: "09:05" } }, w, parts);
+  const store = new MemoryStore();
+  const pick = mode === "assigned" || mode === "assigned_seen" || mode === "list";
+  const text = pick ? "馬場 学" : mode === "template" ? "完了しました" : mode === "number" ? "123456789012" :
+    mode === "atoms" ? "予約 AB-504 は 2026-10-20 に決まりました" : (mode === "notice" ? "" : "@baba ") + "大会議室の予約を金曜までに確定してください";
+  const url = "http://office/booking/8";
+  let saved = false;
+  const env = new MemoryEnvironment(w, { screen: async (id, op) => {
+    if (op === "browser.click") saved = true;
+    const other = id === "ws-b";
+    return { ok: true, result: {
+      title: "会議室の予約", url: other && mode === "other" ? url + "0" : url, committed: op === "browser.click",
+      omitted: other && mode === "omitted" ? [{ unit: "line", start: 1, end: 28 }] : [],
+      snapshot: other ? mode === "omitted" ? "一覧" : mode === "paraphrase" ? "金曜日までに大会議室を押さえる" :
+          mode === "assigned_seen" ? "担当: 馬場 学" : mode === "list" ? '- option "馬場 学"' :
+          mode === "atoms" ? "AB-504 を 2026-10-20 に利用" : text :
+        saved ? text : (pick ? '- combobox "担当" [ref=e1]: 青木 花' : '- textbox "コメント" [ref=e1]') + '\n- button "送信" [ref=e2]',
+    } };
+  } });
+  const llm = new ScriptedProvider({
+    aoki: [step({ type: "goto", url }), step(pick ? { type: "select", ref: "e1", option: text } : { type: "fill", ref: "e1", text }),
+      ...(mode === "draft" ? [] : [step({ type: "click", ref: "e2" })]), step({ type: "finish" })],
+    baba: [...(mode === "missed" || mode === "assigned" ? [] : [step({ type: "goto", url })]), step({ type: "finish" })],
+  });
+  await runWorld({ world: w, scenario, env, store, llm, runId: "booking" });
+  if (mode === "missed") {
+    const prompts: string[] = [];
+    await judgeTrial(store, recording(new ScriptedProvider({ "judge-work": [{ findings: [] }] }), prompts), "scripted", { parts });
+    assert.ok(prompts.some(p => p.includes("提示なし") && p.includes("大会議室の予約")));
+  }
+  return buildWorkTrace(store);
+}
+
+test("アプリのコメント・担当の変更は、宛先に提示する機会があったかで区別する", async () => {
+  for (const mode of ["seen", "missed", "assigned", "notice", "draft", "omitted", "other", "paraphrase"] as const) {
+    const trace = await booking(mode);
+    const flow = buildWorkFlow(trace);
+    assert.ok(trace.actions.some(s => s.actor === "baba"), mode);
+    assert.equal(hasExchange(flow), mode !== "draft", mode);
+    const missed = mode === "missed" || mode === "assigned";
+    assert.equal(flow.signals.some(x => x.kind === "not_seen"), missed || mode === "other" || mode === "paraphrase", mode);
+    if (mode === "seen") assert.equal(trace.deliveries[0]?.result, "seen");
+    if (mode === "omitted") assert.equal(trace.deliveries[0]?.result, "unknown");
+    if (mode === "notice" || mode === "draft") assert.equal(trace.expectations.length, 0);
+    if (mode === "assigned") assert.deepEqual(trace.productions.at(-1)?.before, { kind: "choice", value: "青木 花" });
+  }
+});
+
+test("観察全文の重複と秘密を除き、欠けた記録を検出する", () => {
+  const store = new MemoryStore();
+  const log = new RunLog(store);
+  const text = "予約".repeat(5000) + "?token=hidden";
+  const key = log.blob(text);
+  assert.equal(log.blob(text), key);
+  assert.equal(store.list("blobs").length, 1);
+  assert.equal(readBlob(store, key), text.replace("hidden", "***"));
+  store.write("blobs/" + key, "broken");
+  assert.equal(readBlob(store, key), undefined);
+});
+
+test("名前が一覧に並ぶだけでは引き取りを確認できない。文の一致と候補を区別する", async () => {
+  assert.equal((await booking("assigned_seen")).deliveries[0].result, "seen");
+  for (const mode of ["list", "template", "number", "other", "paraphrase"] as const) {
+    const trace = await booking(mode);
+    assert.equal(trace.links.filter(l => l.kind === "handoff").length, 0, mode);
+    assert.equal(trace.copies.length, 0);
+  }
+  const trace = await booking("atoms");
+  assert.ok(trace.links.some(l => l.match.by === "atoms" && l.strength === "weak"));
+  assert.deepEqual(await reviewCandidates(trace, async () => ["ない文", "ない文"]), []);
+  const checked = await reviewCandidates(trace, async () => ["予約 AB-504", "AB-504 を"]);
+  assert.equal(checked[0]?.strength, "weak");
+  assert.ok(!renderWorkFlow(buildWorkFlow(trace)).includes("に提示 手"));
+});
+
+test("待機明けに変わった画面と、追加した操作の返事を実際に提示した範囲で残す", async () => {
+  const w = world();
+  const scenario = parseScenario({ name: "booking", start: "09:00", stop: { at: "09:30" } }, w, parts);
+  const store = new MemoryStore();
+  const url = "http://office/8";
+  const updated = "予約の変更".repeat(350);
+  const reply = "会議室".repeat(1000) + "末尾";
+  const env = new MemoryEnvironment(w, { screen: async (_id, op) => ({
+    ok: true, result: { url, title: "予約", snapshot: op === "browser.goto" ? "予約なし" : updated },
+  }) });
+  const actions = [{ name: "reserve", description: "予約", run: () => ({ message: reply, events: [
+    { name: "reserved", change: { object: url, field: "人数", before: "３人", after: "４人" } },
+  ] }) }];
+  const llm = new ScriptedProvider({ aoki: [step({ type: "goto", url }), step({ type: "wait", minutes: 1 }), step({ type: "reserve" }), step({ type: "finish" })] });
+  const prompts: string[] = [];
+  const r = await runWorld({ world: w, scenario, actions, env, store, llm: recording(llm, prompts), runId: "booking" });
+  const changed = r.facts.find(f => f.type === "screen_changed_while_waiting")!;
+  assert.equal(readBlob(store, String(changed.snapshot)), updated);
+  assert.equal(readBlob(store, r.steps[2].response!), reply);
+  assert.deepEqual(r.steps[3].observation?.omitted, [{ unit: "char", start: 2500, end: reply.length }]);
+  for (const [i, s] of r.steps.entries()) assert.ok(prompts[i].includes(readBlob(store, s.observation!.blob)!));
+  const trace = buildWorkTrace(store);
+  assert.ok(trace.exposures.some(e => e.text === updated && e.source.step === 3));
+  assert.ok(!trace.exposures.some(e => e.text.includes("末尾")));
+  assert.deepEqual(trace.productions[0].value, { kind: "number", value: "4", unit: "人" });
+});
+
+test("転記は別の物に書いたときだけ。数字だけの一致、同じ人の読み返し、失敗した読み出しは除く", async () => {
+  const w = world();
+  const scenario = parseScenario({ name: "supplies", start: "09:00", stop: { at: "10:00" } }, w, parts);
+  const store = new MemoryStore();
+  const path = "/mnt/shared/order.txt";
+  const text = "大会議室の映像ケーブルは金曜までに納品";
+  const number = "１２３４５６７８９０１２３４";
+  const dest = "/mnt/shared/request.txt";
+  const env = new MemoryEnvironment(w, { files: { [path]: text + "\n" + number } });
+  const llm = new ScriptedProvider({ aoki: [
+    step({ type: "read_file", path }),
+    step({ type: "write_file", path: dest, content: text }),
+    step({ type: "read_file", path: dest }),
+    step({ type: "write_file", path: "/mnt/shared/number.txt", content: number }),
+    step({ type: "read_file", path: "/mnt/shared/missing.txt" }),
+    step({ type: "finish" }),
+  ] });
+  await runWorld({ world: w, scenario, env, store, llm, runId: "supplies" });
+  const trace = buildWorkTrace(store);
+  assert.equal(trace.copies.length, 1);
+  assert.equal(trace.links.filter(l => l.kind === "reread").length, 1);
+  assert.equal(trace.exposures.filter(e => e.place.kind === "file").length, 2);
+  assert.ok(renderWorkFlow(buildWorkFlow(trace)).includes("転記"));
 });

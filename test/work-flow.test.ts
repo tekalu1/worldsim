@@ -1,6 +1,9 @@
 // 人をまたいだ用件の流れを、記録から規則で組み立てる（AI を使わない）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { buildWorkTrace } from "../src/core/trace.ts";
+import { MemoryStore } from "../src/core/store.ts";
+import { RunLog } from "../src/core/records.ts";
 import { buildWorkFlow, hasExchange, renderWorkFlow, similarity, topicOf, type FlowSignal, type Person } from "../src/core/work-flow.ts";
 import type { ActorStepRecord, FactBase } from "../src/core/records.ts";
 
@@ -19,12 +22,12 @@ function record() {
   const clock = (min: number) => `${String(9 + Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}:00`;
   const fact = (min: number, type: string, rest: Record<string, unknown>) => {
     const id = `f${String(facts.length + 1).padStart(4, "0")}`;
-    facts.push({ id, t: min * 60_000, w: "", tc: clock(min), type, ...rest } as unknown as FactBase);
+    facts.push({ id, t: (540 + min) * 60_000, w: "", tc: clock(min), type, ...rest } as unknown as FactBase);
     return id;
   };
   const step = (min: number, actor: string, action: Record<string, unknown>, result = "ok") => {
     const n = steps.length + 1;
-    steps.push({ step: n, t: min * 60_000, tc: clock(min), actor, thought: "", action, result } as unknown as ActorStepRecord);
+    steps.push({ step: n, t: (540 + min) * 60_000, tc: clock(min), actor, thought: "", action, result } as unknown as ActorStepRecord);
     return n;
   };
   return {
@@ -49,7 +52,17 @@ function record() {
       return fact(min, "file_created", { actor, step: n, path });
     },
     flow(events: { id: string; action: { kind: string; body: string } }[] = []) {
-      return buildWorkFlow({ people: PEOPLE, facts, steps, events });
+      const store = new MemoryStore();
+      const log = new RunLog(store);
+      for (const s of steps) {
+        if (!facts.some(f => f.step === s.step && f.type === "action_result"))
+          fact(s.t / 60000 - 540, "action_result", { actor: s.actor, step: s.step, ok: true });
+        const prev = steps.findLast(x => x.actor === s.actor && x.step < s.step);
+        const heard = facts.filter(f => f.type === "say" && f.t < s.t && (!prev || prev.t < f.t) && (f.heard_by as string[]).includes(s.actor));
+        const text = (prev?.result ?? "時刻") + heard.map(f => "「" + f.text + "」").join("");
+        s.observation = { heard: heard.map(f => f.id!), blob: log.blob(text), result: [0, text.length], resultOf: prev?.step };
+      }
+      return buildWorkFlow(buildWorkTrace({ store, people: PEOPLE, facts, steps, events }));
     },
   };
 }
@@ -65,6 +78,7 @@ test("返事まで長く待った依頼と、返事の無い依頼を挙げる�
   r.say(52, "suzuki", "sato", "受付の棚です");
   const silent = r.say(60, "tanaka", "kato", "明日の当番を代わってもらえますか？");
   r.mail(70, "sato", ["tanaka", "suzuki", "kato"], "席替えのお知らせ", "来週から席が変わります。ご確認ください");
+  r.step(80, "kato", { type: "finish" });
   r.fact(100, "run_finished", {});
 
   const flow = r.flow();
@@ -78,6 +92,18 @@ test("返事まで長く待った依頼と、返事の無い依頼を挙げる�
   assert.deepEqual(none.map((s) => s.facts), [[silent]], "3 人以上あてのお知らせは、返事を待つ用件にしない");
   assert.match(none[0].text, /40 分/);
   assert.equal(flow.messages.find((m) => m.id === ask)!.reply!.after_min, 45);
+});
+
+test("次に来た別件の連絡を返事にせず、似た件名なら返事の有無を保留する", () => {
+  const r = record();
+  r.mail(0, "sato", ["tanaka"], "会議室の備品の購入", "承認してください");
+  r.mail(5, "tanaka", ["sato"], "駐車場", "入口は北側です");
+  assert.equal(r.flow().messages[0].reply, undefined);
+  r.mail(8, "tanaka", ["sato"], "会議室の備品の購入について", "確認しました");
+  const flow = r.flow();
+  assert.equal(flow.messages[0].reply, undefined);
+  assert.equal(flow.messages[0].uncertainReply, true);
+  assert.equal(of(flow.signals, "no_reply").length, 0);
 });
 
 test("同じ内容の送り直しと、別の人への聞き直しを分けて挙げる", () => {
@@ -133,9 +159,12 @@ test("2 人に届いた外からの用件に、それぞれが返したら挙げ
 test("評価役に渡す文字には、事実の id・開いた時刻・ファイルの中身が入る", () => {
   const r = record();
   const ask = r.mail(0, "sato", ["tanaka"], "手順", "手順書を見てください");
-  r.step(15, "tanaka", { type: "read_mail", id: "m1" });
+  const read = r.step(14, "tanaka", { type: "read_mail", id: "m1" }, "件名: 手順\n\n手順書を見てください");
+  r.fact(14, "action_result", { actor: "tanaka", step: read, ok: true });
+  r.step(15, "tanaka", { type: "wait", minutes: 5 });
   const n = r.step(20, "tanaka", { type: "read_file", path: "共有/手順.txt" }, "共有/手順.txt:\n依頼は依頼票で出す");
   r.fact(20, "action_result", { actor: "tanaka", step: n, ok: true });
+  r.step(21, "tanaka", { type: "finish" });
   const flow = r.flow();
   const text = renderWorkFlow(flow);
   assert.ok(hasExchange(flow));
@@ -159,6 +188,7 @@ test("件名の返信の印と飾りを落とし、似た文を見分ける", ()
 test("席にいない相手への声は、ほかの人に聞こえても本人あてにして、返事の無い依頼に挙げる", () => {
   const r = record();
   const ask = r.fact(0, "say", { actor: "sato", to: "tanaka", text: "この金額を確認してもらえますか？", heard_by: ["suzuki"], absent: ["tanaka"] });
+  r.step(39, "tanaka", { type: "finish" });
   r.fact(40, "run_finished", {});
   const flow = r.flow();
   assert.deepEqual(flow.messages[0].to, ["tanaka"]);
