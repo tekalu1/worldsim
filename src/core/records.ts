@@ -15,6 +15,21 @@ export interface FactBase {
   [k: string]: unknown;
 }
 
+/** 省略前の行または文字の範囲。終端が分からない場合は null。 */
+export interface Omission {
+  unit: "line" | "char";
+  start: number;
+  end: number | null;
+}
+export interface ObservationRecord {
+  /** 秘密を伏せた全文の SHA-256。 */
+  blob: string;
+  screen?: { url: string; start: number; end: number };
+  heard?: string[];
+  resultOf?: number;
+  omitted?: Omission[];
+}
+
 export interface ActorStepRecord {
   step: number;
   t: number;
@@ -22,6 +37,9 @@ export interface ActorStepRecord {
   actor: string;
   /** 見えていたものの冒頭（全文ではない）。 */
   observation_excerpt: string;
+  observation?: ObservationRecord;
+  /** 操作の返事の全文の SHA-256。 */
+  response?: string;
   thought: string;
   action: unknown;
   result: string;
