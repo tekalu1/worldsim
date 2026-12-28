@@ -93,7 +93,9 @@ runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられ�
 
 `step`（試行の中で通し）・`t`・`tc`・`w`・`actor`・`observation_excerpt`（見たものの抜粋）・`thought`（考え。主観）・`action`（選んだ手。`{type, ...}`）・`result`（結果の文）・`llm {wall_ms, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd}`・`blocked?`・`screenshot?`・`snapshot?`。
 
-組み込む側が足した手（[architecture.md](architecture.md) の「組み込みの口」）は、`actors.jsonl` の `action` が `{type: "app", name, args, seconds}`、`action_result` の `action` が手の名前・`kind` が `app`。失敗は `error_code` の `APP_REJECTED`（アプリが断った）か `APP_ERROR`（投げた）。手から送った知らせは `mail_sent`（`by: "app:<手の名前>"`、差出人 `app@example.test`）。中止で止まった試行の `stop_reason` は `aborted`。
+観察の正本は `observation.blob`、操作の返事の全文は `response`。秘密を伏せた文の SHA-256 で `blobs/` を指す。`readBlob(store, hash)` が展開して指紋を照合する。直前の画面を圧縮辞書に使うので、記録の移動時は `snapshots/` も一緒に残す。画面の範囲は `observation.screen`、直前の結果の範囲と手番号は `result` と `resultOf`、声の事実番号は `heard`。範囲は JavaScript の slice と同じく先頭を 0 とし終端を含まない。`omitted` は画面の行または返事の文字の省略範囲で、終端不明なら null。
+
+組み込む側が足した手（[architecture.md](architecture.md) の「組み込みの口」）は、`actors.jsonl` の `action` が `{type: "app", name, args, seconds}`、`action_result` の `action` が手の名前・`kind` が `app`。失敗は `error_code` の `APP_REJECTED`（アプリが断った）か `APP_ERROR`（投げた）。手から送った知らせは `mail_sent`（`by: "app:<手の名前>"`、差出人 `app@example.test`、本文 `body` と操作した人 `author`）。中止で止まった試行の `stop_reason` は `aborted`。
 
 デスクトップの手（`kind: desktop` の Workstation だけ。`src/core/actions.ts`）: `gui_open {target}`・`gui_look {query?（名前の絞り込み、またはセル範囲 `A1:H20`）, max_nodes?}`・`gui_click {ref}`・`gui_type {text}`・`gui_key {key}`・`gui_save`・`gui_windows`・`gui_shot`。画面の写真は、ブラウザーの手と同じ `screenshots/NNN-<actor>.jpg`（画面が変わったとき・失敗したとき）。`gui_look` の結果（窓の一覧と部品の要約）は `result` の文に入る。ref（`a1`…）は直近の `gui_look` の間だけ有効で、古い ref は `BAD_REF`、押せなかったときは `GUI_ERROR`（`action_result.error_code`）。`metrics.json` の `desktop_ops {total, ok, success_rate, failed_by_code, avg_rtt_ms, by_action: {gui_*: {total, ok}}}` が、`action_result.kind: "desktop"` の成功率を数える（デスクトップの無い試行は `total: 0`）。`digest.md` にも 1 行出る。
 

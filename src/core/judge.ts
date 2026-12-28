@@ -16,6 +16,7 @@ import { RECORD_VERSION } from "./analyze.ts";
 import { formatLongDate } from "./schema.ts";
 import type { WorldParts } from "./parts.ts";
 import { readJson, readJsonl, subStore, writeJson, type RecordStore } from "./store.ts";
+import { buildWorkTrace } from "./trace.ts";
 import { buildWorkFlow, hasExchange, renderWorkFlow, type WorkFlow } from "./work-flow.ts";
 
 /** 課題の分類。simulation_artifact は模擬の都合で起きたもので、利用者に見せる課題の数には入れない。 */
@@ -1047,7 +1048,7 @@ function workFlowOf(store: RecordStore, world: any, facts: FactBase[], steps: Ac
   if (actors.length < 2) return undefined;
   const people = actors.map((a) => ({ id: String(a.id), name: String(a.name), mail: world?.infrastructure?.workstations?.[a.workstation]?.mail as string | undefined }));
   const scenario: any = readJson(store, "scenario.json");
-  const flow = buildWorkFlow({ people, facts, steps, events: scenario?.events });
+  const flow = buildWorkFlow(buildWorkTrace({ store, people, facts, steps, events: scenario?.events }));
   return hasExchange(flow) ? flow : undefined;
 }
 

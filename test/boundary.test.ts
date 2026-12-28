@@ -8,7 +8,7 @@ import test from "node:test";
 
 const CORE = path.resolve(import.meta.dirname, "../../src/core");
 /** 中核の外から読んでよいもの。ファイルや子プロセスを扱うものは入れない。 */
-const ALLOWED = new Set(["zod", "node:crypto"]);
+const ALLOWED = new Set(["zod", "node:crypto", "node:zlib"]);
 const BANNED = /docker|claude|pleiad|mailpit|playwright|child_process/i;
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(["'`])([^"'`\n]+)\1/g;
 const COMPUTED_IMPORT = /\b(?:import|require)\s*\(\s*(?!["'`\s])/;

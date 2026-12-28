@@ -11,7 +11,7 @@ import { SHARED_DIR, type Environment, type OutgoingMail, type ResumeState, type
 import type { LlmProvider } from "./llm.ts";
 import { mailWatch } from "./mail-watch.ts";
 import { RunLog, type ActorStepRecord, type FactBase } from "./records.ts";
-import { DEFAULT_DATE, formatClock, parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
+import { personNames, DEFAULT_DATE, formatClock, parseClock, type Condition, type Limits, type Scenario, type ScenarioEvent, type World } from "./schema.ts";
 import { writeJson, type RecordStore } from "./store.ts";
 
 export interface RunWorldOptions {
@@ -242,7 +242,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     limits,
     counters,
     limitHit: null,
-    heard: new Map(Object.entries(resume?.heard ?? {})),
+    heard: new Map(structuredClone(Object.entries(resume?.heard ?? {}))),
     wake: (id) => engine.wake(id),
     listenersOf: (id) => {
       const here = locationOf(id);
@@ -258,18 +258,29 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     actions: o.actions,
     browser: env.hasBrowser,
     signal: o.signal,
-    notify: async ({ to, subject, body, by, now }) => {
+    notify: async ({ to, subject, body, by, now, author, step }) => {
       const a = world.actors.find((x) => x.id === to);
       if (!a) throw new Error(`知らせの宛先 ${to} は World の誰でもない`);
       const address = world.infrastructure.workstations[a.workstation].mail;
       const r = await env.deliverMail({ from: APP_ADDRESS, from_name: "業務システム", to: [address], subject, body });
       if (!r.ok) throw new Error(`知らせを送れない: ${r.error ?? "?"}`);
-      log.fact(now, "mail_sent", { by, from: APP_ADDRESS, to: [address], subject, mail_id: r.id });
+      log.fact(now, "mail_sent", { by, author, step, body, from: APP_ADDRESS, to: [address], subject, mail_id: r.id });
       engine.wake(to, now);
     },
   };
 
-  const mail = mailWatch({ env, log, actorByAddress: ctx.actorByAddress, wake: (id, at) => engine.wake(id, at) });
+  // 親の事実番号はこの試行の別の事実と重なる。持ち越した声に新しい番号を振る。
+  for (const [listener, queue] of ctx.heard) {
+    for (const h of queue) {
+      const speaker = world.actors.find(a => a.name === h.from);
+      h.fact = log.fact(startMs, "carried_voice", { actor: speaker?.id, text: h.text, heard_by: [listener] }).id;
+    }
+  }
+
+  const mail = mailWatch({ env, log, authorOf: (body, id) => {
+    const names = world.actors.filter(a => personNames(a.name).some(name => body.split("\n", 1)[0].includes(name)));
+    return names.length === 1 && names[0].id === id;
+  }, actorByAddress: ctx.actorByAddress, wake: (id, at) => engine.wake(id, at) });
 
   const run: RunHandle = {
     runId,
@@ -300,7 +311,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
 
   /** 届けたメールを事実に残し、宛先の人を起こす。 */
   const delivered = (now: number, by: string, mail: OutgoingMail, result: { id?: string }) => {
-    log.fact(now, "mail_sent", { by, from: mail.from, to: mail.to, subject: mail.subject, mail_id: result.id });
+    log.fact(now, "mail_sent", { by, body: mail.body, from: mail.from, to: mail.to, subject: mail.subject, mail_id: result.id });
     for (const t of mail.to) {
       const id = ctx.actorByAddress(t);
       if (id) engine.wake(id, now);
@@ -308,8 +319,8 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     dirty = true;
   };
   const writeFile = (workstation: string, path: string, content: string) => env.workstation(workstation).call("fs.write", { path, content });
-  const wrote = (now: number, by: string, r: WorkstationResponse) => {
-    if (r.ok) log.fact(now, r.result.created ? "file_created" : "file_modified", { by, path: r.result.path, bytes: r.result.bytes });
+  const wrote = (now: number, by: string, r: WorkstationResponse, content: string) => {
+    if (r.ok) log.fact(now, r.result.created ? "file_created" : "file_modified", { by, content, path: r.result.path, bytes: r.result.bytes });
   };
   const absenceIo: AbsenceIo = {
     env,
@@ -341,7 +352,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       } else if (act.kind === "file") {
         const r = await writeFile(act.workstation, act.path, act.content);
         fired({ ok: r.ok, error: r.error?.message });
-        wrote(now, by, r);
+        wrote(now, by, r, act.content);
       } else if (act.kind === "request_burst") {
         const sent: [OutgoingMail, { ok: boolean; id?: string; error?: string }][] = [];
         for (const q of act.requests) {
@@ -358,7 +369,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
         const m = n ? mail(n.from, n.from_name, n.to, n.subject, n.body) : null;
         const r = m ? await env.deliverMail(m) : null;
         fired({ ok: written.every((w) => w.ok) && (r?.ok ?? true), error: written.find((w) => !w.ok)?.error?.message ?? r?.error });
-        for (const w of written) wrote(now, by, w);
+        written.forEach((w, i) => wrote(now, by, w, act.files[i].content));
         if (m && r) delivered(now, by, m, r);
       } else if (act.kind === "absence" || act.kind === "return") {
         const r = act.kind === "absence" ? await startAbsence(absenceIo, e.id, act, now) : await endAbsence(absenceIo, e.id, act, now);

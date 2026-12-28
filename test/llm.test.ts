@@ -20,6 +20,10 @@ test("scripted: Actor ごとに順に返し、尽きたら最後を繰り返す�
 });
 
 test("claude の引数: ツールなし・MCP なし・セッションを残さない。isolated だけ safe-mode と system を足す", () => {
+  const schema = { type: "object", properties: { findings: { type: "array" } } };
+  const structured = buildArgs(opts("isolated"), "SYS", false, schema);
+  assert.equal(structured[structured.indexOf("--json-schema") + 1], JSON.stringify(schema));
+  assert.equal(parseClaudeJson(JSON.stringify({ result: "", structured_output: { findings: [] } }), 1).text, '{"findings":[]}');
   const inh = buildArgs(opts("inherit"), "SYS");
   for (const a of ["-p", "--output-format", "json", "--model", "haiku", "--strict-mcp-config", "--no-session-persistence"]) assert.ok(inh.includes(a), a);
   assert.equal(inh[inh.indexOf("--tools") + 1], "");

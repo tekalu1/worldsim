@@ -4,8 +4,9 @@ import type { Environment } from "./environment.ts";
 import type { RunLog } from "./records.ts";
 
 export interface MailWatchOptions {
-  env: Pick<Environment, "mails">;
+  env: Pick<Environment, "mails"> & Partial<Pick<Environment, "mailBody">>;
   log: Pick<RunLog, "fact" | "facts">;
+  authorOf?(body: string, actor: string): boolean;
   actorByAddress(address: string): string | undefined;
   wake(actorId: string, at: number): void;
 }
@@ -30,7 +31,11 @@ export function mailWatch(o: MailWatchOptions) {
       for (const m of fresh) {
         known.add(m.id);
         arrived = true;
-        o.log.fact(now, "mail_sent", { by: "app", from: m.from, to: m.to, cc: m.cc, subject: m.subject, mail_id: m.id });
+        const body = await o.env.mailBody?.(m.id);
+        // 外部の通知は、直前の保存者と本文の署名が一致するときだけ結ぶ。
+        const write = o.log.facts.findLast(f => f.type === "write_response");
+        const author = body && write?.actor && write.t === now && o.authorOf?.(body, write.actor) ? write.actor : undefined;
+        o.log.fact(now, "mail_sent", { by: "app", body, author, author_fact: author ? write?.id : undefined, from: m.from, to: m.to, cc: m.cc, subject: m.subject, mail_id: m.id });
         for (const address of [...m.to, ...(m.cc ?? [])]) {
           const id = o.actorByAddress(address);
           if (id) o.wake(id, now);

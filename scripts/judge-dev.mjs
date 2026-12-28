@@ -1,5 +1,5 @@
 // 評価役の確かめを 1 つのコマンドで流す: 小さな職場を本物の AI の人物で流し（記録があれば使い回す）、判定し、答え合わせをする。
-// 使い方: npm run judge:dev -- [--split dev|held|screens|all] [--case 名前,…] [--repeat 3] [--record] [--out runs/judge-dev]
+// 使い方: npm run judge:dev -- [--llm cli|api] [--split dev|held|screens|all] [--case 名前,…] [--repeat 3] [--record|--resume] [--out runs/judge-dev]
 //   [--max-cost-usd 3]（このコマンド全体の上限） [--judge-model sonnet] [--actor-model haiku] [--judge-dist dist]
 // --judge-dist には、比べたい版を build した dist の置き場を渡せる（同じ記録を、直す前の評価役で判定する）。
 import fs from "node:fs";
@@ -11,17 +11,19 @@ import { createProvider } from "../dist/src/llm/index.js";
 import { fsStore } from "../dist/src/store-fs.js";
 import { caseDir, caseNames, happened, loadCase, runTrial, score } from "./judge-dev-lib.mjs";
 
-const o = { split: "dev", case: "", repeat: "1", out: "runs/judge-dev", "max-cost-usd": "3", "judge-model": "sonnet", "actor-model": "haiku", "judge-dist": "dist", label: "now" };
-let record = false;
+const o = { llm: undefined, split: "dev", case: "", repeat: "1", out: "runs/judge-dev", "max-cost-usd": "3", "judge-model": "sonnet", "actor-model": "haiku", "judge-dist": "dist", label: "now" };
+let record = false, resume = false;
 const args = process.argv.slice(2);
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--record") record = true;
+  else if (args[i] === "--resume") resume = true;
   else if (args[i].startsWith("--") && args[i].slice(2) in o) o[args[i].slice(2)] = args[++i];
   else throw new Error(`知らない引数: ${args[i]}`);
 }
 
+if (resume && record) throw new Error("再開と記録の取り直しは同時に指定できません");
 const budget = new CostBudget(Number(o["max-cost-usd"]));
-const llm = (model, timeoutMs) => withBudget(createProvider({ model, profile: "isolated", timeoutMs }), budget);
+const llm = (model, timeoutMs) => withBudget(createProvider({ kind: o.llm, model, profile: "isolated", timeoutMs }), budget);
 const judge = await import(pathToFileURL(path.resolve(o["judge-dist"], "src/judge.js")).href);
 const names = o.case ? o.case.split(",") : o.split === "screens" ? [] : caseNames();
 const cases = names.map((n) => loadCase(n)).filter((c) => o.case || o.split === "all" || c.split === o.split);
@@ -89,14 +91,23 @@ for (const c of cases) {
   const unhappened = c.problems.filter((p) => !problems.includes(p)).map((p) => p.id);
   for (let rep = 1; rep <= Number(o.repeat); rep++) {
     const outDir = path.join(o.out, "judged", o.label, c.name, `rep-${rep}`);
-    fs.rmSync(outDir, { recursive: true, force: true });
     const model = o["judge-model"];
-    const j = await judge.judgeRun(dir, { llm: llm(model, 600_000), model, outDir, log: () => {} });
+    // 途中で止まった判定は judgeRun が成功分を引き継ぐ。答え合わせ済みの回も呼び直さない。
+    if (!resume) fs.rmSync(outDir, { recursive: true, force: true });
+    const scoreFile = path.join(outDir, "score.json");
+    if (resume && fs.existsSync(scoreFile)) {
+      const prior = JSON.parse(fs.readFileSync(path.join(outDir, "judge.json"), "utf8"));
+      if (prior.model !== model || prior.run_dir !== fsStore(dir).label) throw new Error("再開する記録の場所かモデルが異なります");
+      const { matches, ...s } = JSON.parse(fs.readFileSync(scoreFile, "utf8"));
+      rows.push({ case: c.name, rep, ...s, trials: facts.length, judge_usd: prior.llm.cost_usd, judge_calls: prior.llm.calls });
+      continue;
+    }
+    const j = await judge.judgeRun(dir, { concurrency: 1, llm: llm(model, 600_000), model, outDir, log: () => {} });
     const clusters = j.clusters.map((x) => ({ ...x, kinds: x.members.map((m) => j.trials.find((t) => t.trial === m.trial)?.findings[m.index]?.work_process_kind).filter(Boolean) }));
     const shown = clusters.filter((x) => x.cause !== "simulation_artifact");
     const g = await grade(c, problems, j, shown);
     const s = score(problems, clusters, g.matches);
-    fs.writeFileSync(path.join(outDir, "score.json"), JSON.stringify({ ...s, unhappened, matches: g.matches }, null, 2));
+    fs.writeFileSync(scoreFile, JSON.stringify({ ...s, unhappened, matches: g.matches }, null, 2));
     const row = { case: c.name, rep, ...s, unhappened, trials: facts.length, judge_usd: j.llm.cost_usd, judge_calls: j.llm.calls };
     rows.push(row);
     console.error(

@@ -702,7 +702,7 @@ function priorities(lines, { boxes, viewport, popups = [] }) {
 }
 
 /** 元の順で読み返せるよう、残す行だけを優先順に選ぶ。省略区間を分けるたびに案内の分も確保する。 */
-function selectLines(lines, order) {
+function selectLines(lines, order, omitted) {
   const keep = new Set();
   const hintSize = 96;
   let chars = hintSize, count = 1;
@@ -733,6 +733,7 @@ function selectLines(lines, order) {
     }
     const start = i;
     while (i < lines.length && !keep.has(i)) i++;
+    omitted?.push({ unit: "line", start, end: i });
     const heading = lines.slice(start, i).find((l) => /^\s*- heading\b/.test(l));
     const name = stripRefs(heading ?? lines[start]).trim().slice(0, 28);
     const where = start === 0 ? "上部" : i === lines.length ? "下部" : "中ほど";
@@ -749,7 +750,7 @@ export function trimSnapshot(raw, view = {}) {
   const order = priorities(lines, view).filter((_, i) => !BARE_LINE.test(lines[i]));
   lines = lines.filter((l) => !BARE_LINE.test(l)).map(plain);
   if (fitting(lines, SNAPSHOT_CHARS, SNAPSHOT_LINES) === lines.length) return lines.join("\n");
-  return selectLines(lines, order);
+  return selectLines(lines, order, view.omitted);
 }
 
 // ---------- ブラウザーに触る部分 ----------
