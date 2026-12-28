@@ -475,7 +475,7 @@ export function compareEngine(saved: EngineSnapshot, restored: EngineSnapshot): 
   for (const id of Object.keys(saved.actors)) {
     const a = saved.actors[id];
     const b = restored.actors[id];
-    const ok = Boolean(b && a.next_at === b.next_at && a.idle === b.idle && a.interruptible === b.interruptible);
+    const ok = Boolean(b && a.next_at === b.next_at && a.idle === b.idle && a.interruptible === b.interruptible && a.acting === b.acting && a.booked === b.booked);
     out.push({ name: `次に動ける時刻と待ち: ${id}`, ok, detail: ok ? `${a.idle ? "idle" : a.next_at === null ? "-" : formatClock(a.next_at)}${a.interruptible ? "（待ち）" : ""}` : `${JSON.stringify(a)} → ${JSON.stringify(b)}` });
   }
   return out;

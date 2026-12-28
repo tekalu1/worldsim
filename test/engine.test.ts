@@ -71,6 +71,15 @@ test("待ち（interruptible）は wake で早く目覚め、そうでない手�
   assert.deepEqual(log.filter((l) => l.startsWith("worker")), ["worker@0", "worker@50000"]);
 });
 
+test("一緒の仕事は、手の途中の人がその手を終えてから始まる。手の結果は仕事の前に出る", async () => {
+  const log: string[] = [];
+  const e: Engine = new Engine(0, 100_000, { afterTurn: async (now, id) => void (id === "a" && now === 1000 && e.reserveWork(["a", "b"], 5000)) });
+  e.addActor(actor("a", log, [() => ({ durationMs: 1000, acting: true }), () => ({ durationMs: 0 }), () => ({ durationMs: 0, idle: true })]));
+  e.addActor(actor("b", log, [() => ({ durationMs: 3000, acting: true }), () => ({ durationMs: 0 }), () => ({ durationMs: 0, idle: true })]));
+  await e.run();
+  assert.deepEqual(log, ["a@0", "b@0", "a@1000", "b@3000", "a@8000", "b@8000"]);
+});
+
 test("afterTurn の停止・条件イベントの発火、shouldStop の上限", async () => {
   const log: string[] = [];
   const e1 = new Engine(0, 100_000, {

@@ -12,7 +12,7 @@ import { conditionDirs, evalCondition, fileNameKeys, mailMatches, needsMailBodie
 import type { RpcClient, RpcResponse } from "../src/infra/rpc.ts";
 import { loadScenario, loadWorld, parseScenario } from "../src/load.ts";
 import { ScriptedProvider } from "../src/llm/scripted.ts";
-import { RunLog, type ActorStepRecord } from "../src/core/records.ts";
+import { readBlob, RunLog, type ActorStepRecord } from "../src/core/records.ts";
 import { actionMemo, READ_MEMORY_LIMITS, readMemoryChars, upsertReadMemory, type ReadMemoryEntry } from "../src/core/memory.ts";
 import { calendar } from "../src/core/schema.ts";
 import { buildPrompt, renderReadMemory } from "../src/core/prompt.ts";
@@ -236,7 +236,8 @@ function fakeRpc(f: Fake): RpcClient {
 }
 
 function rig(actorId: string, scripts: ConstructorParameters<typeof ScriptedProvider>[0], fake: Fake) {
-  const log = new RunLog(fsStore(tmp()));
+  const store = fsStore(tmp());
+  const log = new RunLog(store);
   const llm = new ScriptedProvider(scripts);
   const woken: string[] = [];
   const ctx: RunContext = {
@@ -253,7 +254,13 @@ function rig(actorId: string, scripts: ConstructorParameters<typeof ScriptedProv
     markDirty: () => {},
   };
   const actor = world.actors.find((a) => a.id === actorId)!;
-  return { rt: new ActorRuntime(actor, world, fakeRpc(fake), ctx), llm, log, woken, ctx };
+  return { rt: new ActorRuntime(actor, world, fakeRpc(fake), ctx), llm, log, store, woken, ctx };
+}
+
+/** 1 手を終えるまで進める。 */
+async function hand(rt: ActorRuntime, now: number) {
+  const r = await rt.takeTurn(now);
+  return rt.exportState().doing ? await rt.takeTurn(now + r.durationMs) : r;
 }
 
 const request = { id: "m1", from: T, from_name: "田中 美咲", to: [B], subject: "【報告】案内文", text: "案内文を /mnt/shared/定例会議案内文.md に置きました。佐藤さんの確認も済みです。" };
@@ -275,10 +282,10 @@ test("直近12手を過ぎて分岐しても本人の送信・発言・書込が
     ...Array.from({ length: 12 }, () => ({ type: "inbox" })),
   ];
   const a = rig("tanaka", { tanaka: actions.map(action => ({ action, thought: "考え中" })) }, fake);
-  for (let i = 0; i < actions.length; i++) await a.rt.takeTurn(i * 60000);
+  for (let i = 0; i < actions.length; i++) await hand(a.rt, i * 60000);
   const b = rig("tanaka", {}, fake);
   b.rt.importState(JSON.parse(JSON.stringify(a.rt.exportState())));
-  await b.rt.takeTurn(1000000);
+  await hand(b.rt, 1000000);
   const prompt = b.llm.calls[0].prompt;
   assert.ok(prompt.includes("送信済 " + S + " 相談 来週に 変更"));
   assert.match(prompt, /発言→佐藤 会場は別館/);
@@ -307,12 +314,12 @@ test("画面の控えには押したボタンと新しい知らせだけを残�
 test("reactive: メールも声かけも無ければ、LLM を呼ばずに寝る（active の Actor は考える）", async () => {
   const fake: Fake = { inbox: [], files: {}, sent: [] };
   const z = rig("suzuki", {}, fake);
-  assert.deepEqual(await z.rt.takeTurn(0), { durationMs: 0, idle: true });
+  assert.deepEqual(await hand(z.rt, 0), { durationMs: 0, idle: true });
   assert.equal(z.llm.calls.length, 0);
   assert.equal(z.ctx.counters.llmCalls, 0);
 
   const t = rig("tanaka", { tanaka: [{ thought: "メールを見る", action: { type: "inbox" } }] }, fake);
-  const r = await t.rt.takeTurn(0);
+  const r = await hand(t.rt, 0);
   assert.equal(t.llm.calls.length, 1);
   assert.ok(!r.idle);
 });
@@ -332,28 +339,28 @@ test("reactive: メールが届いたら起きて、読んで返事を書き、f
     },
     fake,
   );
-  assert.equal((await z.rt.takeTurn(0)).idle, true, "届く前は寝ている");
+  assert.equal((await hand(z.rt, 0)).idle, true, "届く前は寝ている");
 
   fake.inbox.push({ ...request, to: [B] });
-  const r1 = await z.rt.takeTurn(60_000);
+  const r1 = await hand(z.rt, 60_000);
   assert.ok(!r1.idle, "起きた");
   assert.ok(z.log.facts.some((f) => f.type === "actor_woke" && f.actor === "suzuki" && f.unread === 1));
-  const r2 = await z.rt.takeTurn(120_000);
+  const r2 = await hand(z.rt, 120_000);
   assert.ok(!r2.idle);
   assert.equal(fake.sent.length, 1);
   assert.deepEqual(fake.sent[0].to, [T]);
   assert.deepEqual(z.woken, ["tanaka"], "返事で田中さんを起こす");
-  const r3 = await z.rt.takeTurn(180_000);
+  const r3 = await hand(z.rt, 180_000);
   assert.equal(r3.idle, true, "finish で寝る");
   const calls = z.llm.calls.length;
   assert.equal(calls, 3);
 
   // 読んだメールだけなら、起きない
-  assert.equal((await z.rt.takeTurn(240_000)).idle, true);
+  assert.equal((await hand(z.rt, 240_000)).idle, true);
   assert.equal(z.llm.calls.length, calls);
   // 新しいメールが届けば、また起きる
   fake.inbox.push({ ...request, id: "m2", subject: "もう一件" });
-  await z.rt.takeTurn(300_000); // 台本は尽きて最後の手（finish）を繰り返す。考えた（LLM を呼んだ）ことだけを見る
+  await hand(z.rt, 300_000); // 台本は尽きて最後の手（finish）を繰り返す。考えた（LLM を呼んだ）ことだけを見る
   assert.equal(z.llm.calls.length, calls + 1);
   assert.ok(z.log.facts.filter((f) => f.type === "actor_woke").length >= 2, "2 回目も起きた");
 
@@ -366,7 +373,7 @@ test("reactive: メールが届いたら起きて、読んで返事を書き、f
 test("Checkpoint: 読んだものの控えと reactive の対応中が、取った時の状態に入って、戻した後も続きになる", async () => {
   const fake: Fake = { inbox: [{ ...request, to: [B] }], files: {}, sent: [] };
   const a = rig("suzuki", { suzuki: [{ thought: "読む", action: { type: "read_mail", id: "m1" } }] }, fake);
-  await a.rt.takeTurn(60_000);
+  await hand(a.rt, 60_000);
   const saved = JSON.parse(JSON.stringify(a.rt.exportState())) as ReturnType<ActorRuntime["exportState"]>;
   assert.equal(saved.engaged, true, "対応の最中");
   assert.equal(saved.readMemory?.length, 1);
@@ -378,11 +385,27 @@ test("Checkpoint: 読んだものの控えと reactive の対応中が、取っ�
   b.rt.importState(saved);
   assert.ok(compareActorStates({ suzuki: actorDigest(saved) }, { suzuki: b.rt.exportState() }).every((c) => c.ok));
   // 対応の最中のまま戻る: 読み終えたメールしか無くても寝直さず、「起きた」の記録も増やさない。読んだ本文は次の依頼に載る
-  const r = await b.rt.takeTurn(120_000);
+  const r = await hand(b.rt, 120_000);
   assert.ok(!r.idle);
   assert.equal(b.llm.calls.length, 1);
   assert.ok(!b.log.facts.some((f) => f.type === "actor_woke"));
   assert.ok(prompts[0].includes("## 読んだもの") && prompts[0].includes("佐藤さんの確認も済みです"));
+});
+
+test("Checkpoint: 書いている途中で取った控えから戻すと、決め直さずに書き終える", async () => {
+  const a = rig("tanaka", { tanaka: [{ thought: "書く", action: { type: "write_file", path: "/mnt/shared/案.md", content: "案内の下書き" } }] }, { inbox: [], files: {}, sent: [] });
+  const { durationMs } = await a.rt.takeTurn(0);
+  const fake: Fake = { inbox: [], files: {}, sent: [] };
+  const b = rig("tanaka", {}, fake);
+  const saved = JSON.parse(JSON.stringify(a.rt.exportState())) as ReturnType<ActorRuntime["exportState"]>;
+  b.rt.importState(saved);
+  assert.deepEqual(actorDigest(b.rt.exportState()), actorDigest(saved));
+  await b.rt.takeTurn(durationMs);
+  assert.equal(fake.files["/mnt/shared/案.md"], "案内の下書き");
+  assert.equal(b.llm.calls.length, 0);
+  assert.deepEqual([b.log.steps[0].began, b.log.steps[0].t], [0, durationMs]);
+  // 決めた時の観察も、戻した先の記録に残る
+  assert.equal(readBlob(b.store, b.log.steps[0].observation!.blob), saved.doing!.observed.text);
 });
 
 test("Checkpoint: 2b で取った状態（読んだものの控えも対応中も無い）は、そのまま戻って digest も変わらない", () => {
@@ -415,10 +438,10 @@ test("Checkpoint: 2b で取った状態（読んだものの控えも対応中�
 test("reactive: wait を選んだら待ち続けずに寝る（LLM を使い続けない）", async () => {
   const fake: Fake = { inbox: [{ ...request }], files: {}, sent: [] };
   const z = rig("suzuki", { suzuki: [{ thought: "待つ", action: { type: "wait", minutes: 10 } }] }, fake);
-  const r = await z.rt.takeTurn(0);
+  const r = await hand(z.rt, 0);
   assert.equal(r.idle, true);
   // 読んでいないメールが残っているので、次はまた起きる（読み忘れのまま寝ない）
-  await z.rt.takeTurn(1000);
+  await hand(z.rt, 1000);
   assert.equal(z.llm.calls.length, 2);
 });
 
@@ -442,7 +465,7 @@ test("作業記憶: 読んだメール・ファイルは直前の 1 手でなく
     },
     fake,
   );
-  for (let i = 0; i < 4; i++) await z.rt.takeTurn(i * 60_000);
+  for (let i = 0; i < 4; i++) await hand(z.rt, i * 60_000);
   // 3 手目の時点（直前の結果はファイルの読み取りだけ）でも、最初のメールが残っている
   assert.ok(prompts[2].includes("案内文をお願いします。置き場所は共有フォルダー。"));
   assert.ok(prompts[2].includes("ガイドの本文です"));

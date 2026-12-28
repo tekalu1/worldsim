@@ -1,6 +1,7 @@
 // 組み込みの口の型。ここと src/index.ts が、外から使ってよい形。
 // 中核の型（zod から作るもの）はそのまま出さず、書く形を手で並べる（中を作り変えても、使う側の型は変わらない）。
 import type { CustomAction } from "../core/actions.ts";
+import type { PaceOverride } from "../core/pace.ts";
 import type { Condition } from "../core/schema.ts";
 import type { Model } from "./models.ts";
 
@@ -22,6 +23,8 @@ export interface PersonDefinition {
   /** reactive: 知らせや声かけが届くまで動かない（返事をするだけの人）。 */
   app_check_minutes?: number;
   behavior?: "active" | "reactive";
+  /** この人だけの速さ（読む・打つなど）。world の pace より先に見る。 */
+  pace?: PaceOverride;
 }
 
 /** 世界。`worlds/*.yaml` と同じ形。短く書くなら office()。 */
@@ -33,6 +36,8 @@ export interface WorldDefinition {
     workstations: Record<string, { kind?: "browser" | "desktop"; location: string; mail: string }>;
   };
   actors: PersonDefinition[];
+  /** 人の速さの上書き。省くと、公表された測定の値。 */
+  pace?: PaceOverride;
   work_time?: { name: string; when: Condition; minutes: number; people?: string[] }[];
   topology: {
     locations: { id: string; name: string; description?: string }[];

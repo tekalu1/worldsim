@@ -8,7 +8,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 
 | 仕様の概念 | 置き場所 | 中身 |
 |---|---|---|
-| World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） + 仕事にかかる時間（任意の `work_time`） |
+| World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） + 仕事にかかる時間（任意の `work_time`）+ 人の速さの上書き（任意の `pace`） |
 | Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ 目標（`goals`。名前つきの条件）+ StopCondition + `limits` |
 | Run(World, Scenario) | `src/core/run.ts`（1 試行の繰り返し）/ `src/run.ts`（コンテナとディスクの組み立て）/ `src/trials.ts`（×N） | 実行環境を立てる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
 | Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
@@ -143,7 +143,12 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 ### 仮想時計
 
 `engine.ts` は (時刻, 種別[イベント < Actor], 連番) の順に取り出す。仮想時計は「各 Actor の `next_available_at` と Scenario event の `at` の早い方」へ飛ぶ。
-1 手の仮想所要時間は `actions.ts` の `durationMs`（click 3 秒、read_mail 20 秒、wait は指定分…）。**LLM の待ち時間は仮想時間に入れない**（実時間でだけ計る）。
+**1 手は人の速さで進む**（`pace.ts`）。前の結果を読み、決め、操作し、打ち終わった時刻に実行するので、メール・ファイル・発言が相手に届くのは書き終わった時刻になる。**LLM の待ち時間は仮想時間に入れない**（実時間でだけ計る）。
+- 値は公表された測定から取り、単位・幅・出どころと一緒に `PACE` の表に持つ。慣れ（`tool_proficiency`）で変わるのは、慣れごとに測られている打つ速さ・打鍵だけ。別の国・別の職場の速さは World の `pace`（`{ja_read: 500}`、慣れで分けるなら `{ja_copy: {low: 15, mid: 40, high: 60}}`）、その人だけなら `actors[].pace` で上書きする。
+- 読むのは、その人が初めて見る行だけ。本文は普通の速さ、フォルダーと受信の一覧は流し読み、画面の短い部品は 1 つずつ探す時間、長い画面は伸びを抑える。見直した量は時間に入れず、数だけ残す。
+- 打つのは、目の前の文の写しと自分で書く文に分け、日本語と英語を別の速さで数える。複製・貼り付け（`paste: true` で、目の前にある文だけ）・返信の引用・もとからある行・欄に入っている文字は、打つ量に入れない。
+- 足した手は `seconds` があればその時間、無ければ引数を選ぶ・打つ手間から出す。
+- 待つ・終えるは、決めた時刻から始まる。時間切れで終えられなかった手は `action_unfinished` に残る。
 世界の日付は Scenario の `date`（省くと `DEFAULT_DATE` = 2026-10-19・月曜）。仮想時計の ms は開始日の 0:00 起点で、人に見える時刻（いまの時刻・操作の履歴・読んだ時刻）には日付と曜日を付ける。`run_meta.json` と評価役の入力にも同じ日付が入り、分岐は分岐元の日付で続ける（違う `date` の Scenario は始める前に誤り）。組み込みの操作は `ctx.time`（時分）と `ctx.nowMs`（日本時間の開始日から計算した Unix 時刻のミリ秒）を受け取る。
 
 コンテナでの実走では、開始時（分岐では控えの時刻）からアプリとデータベースに読み取り専用の時計を渡す。Linux の共有ライブラリが `time`・`gettimeofday`・`clock_gettime` の実時刻を共有メモリ上の値に置き換える。出来事や操作の前に時刻が進むたび、端末がこの値とブラウザーのページの `Date` を更新する。メールには送信時の仮想日時を付ける。単調時計、ページのタイマー、端末のデスクトップ、実行時間の計測は実時間のまま。
@@ -536,13 +541,13 @@ YAML で書けない形のアプリ（起動ログのトークンが URL に要�
 「Checkpoint = ある時刻の世界の状態 = ただの新しい初期状態」。World・Scenario の定義には層を足していない。分岐は Run の指定（`--from`）で、`World@t` を初期状態にして、Scenario の t 以降の Event を流す。
 
 ```
-取る（run.ts の atRest フック。仮想時計が進む直前、全員が手の途中でない瞬間だけ）
+取る（run.ts の atRest フック。仮想時計が進む直前、誰の手も実行していない瞬間だけ）
   1. engine.snapshot()        仮想時計・Actor ごとの next_at と待ち・未発火のイベント・同時刻に動く順（actor_order）
   2. docker pause             全コンテナを止める（frozen_ms はこの間の時間）
   3. tar.gz                   名前付きボリュームごと（helper コンテナ、:ro）。sha256 を manifest に書く
   4. 読み取り専用の観測       ボリュームごとのファイルの数と中身のまとめの sha256、共有フォルダーのファイル sha256、メールの件数
   5. docker unpause
-  6. state.json               Actor の記憶（履歴・読んだメール・メモ・待ち・読んだものの控え・受動 Actor の対応中・欠勤の控え）、ブラウザー（storageState と開いていた URL）、親の通算
+  6. state.json               Actor の記憶（履歴・読んだメール・メモ・待ち・読んだものの控え・受動 Actor の対応中・欠勤の控え・取りかかっている手・もう見た行）、ブラウザー（storageState と開いていた URL）、親の通算
   → <out>/checkpoints/<id>/   manifest.json・state.json・secret.json・resolved_world.json・scenario.json・volumes/*.tar.gz
 
 戻す（run.ts / infra.ts、--from のとき）

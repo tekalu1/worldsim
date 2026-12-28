@@ -46,7 +46,7 @@ goals:
 
 # 終わり = ポータルの送信が記録され、その後に遠藤さんから部長へ報告が届く。
 stop:
-  at: "10:30"
+  at: "11:30"
   when:
     all:
       - new_files: { dir: /mnt/shared/.control-app, min: 1 }

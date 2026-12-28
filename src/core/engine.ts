@@ -64,6 +64,8 @@ export interface TurnResult {
   idle?: boolean;
   /** 待ちの手。途中で起こされたら早く目覚める。 */
   interruptible?: boolean;
+  /** 手の途中。durationMs の後の番で、その手を終える。 */
+  acting?: boolean;
 }
 
 export interface EngineActor {
@@ -113,7 +115,8 @@ export interface EngineNext {
 
 export interface EngineSnapshot {
   now: number;
-  actors: Record<string, { next_at: number | null; idle: boolean; interruptible: boolean }>;
+  /** acting・booked は、手の途中の人と、その手の後に一緒の仕事が決まっている人（終わる時刻）だけに付く。 */
+  actors: Record<string, { next_at: number | null; idle: boolean; interruptible: boolean; acting?: true; booked?: number }>;
   events: { id: string; at: number }[];
   /** 次に動く予定の Actor を、動く順（時刻・同時刻なら積んだ順）に並べたもの。idle の Actor は含まない。 */
   actor_order: string[];
@@ -123,6 +126,8 @@ export interface EngineSnapshot {
 export interface ActorRestore {
   idle: boolean;
   interruptible: boolean;
+  acting?: boolean;
+  booked?: number;
 }
 
 export class Engine {
@@ -132,7 +137,7 @@ export class Engine {
   private actors = new Map<string, EngineActor>();
   private events = new Map<string, EngineEvent>();
   private versions = new Map<string, number>();
-  private state = new Map<string, { interruptible: boolean; idle: boolean; busy: boolean }>();
+  private state = new Map<string, { interruptible: boolean; idle: boolean; busy: boolean; acting?: boolean; booked?: number }>();
   private scheduled = new Map<string, number>();
   private suspended = new Set<string>();
   private completionAt = Infinity;
@@ -154,7 +159,7 @@ export class Engine {
       return;
     }
     this.enqueueActor(a.id, firstAt);
-    if (restore) this.state.get(a.id)!.interruptible = restore.interruptible;
+    if (restore) Object.assign(this.state.get(a.id)!, { interruptible: restore.interruptible, acting: restore.acting, booked: restore.booked });
   }
 
   /**
@@ -165,7 +170,7 @@ export class Engine {
     const actors: EngineSnapshot["actors"] = {};
     for (const [id, st] of this.state) {
       const at = this.scheduled.get(id);
-      actors[id] = { next_at: st.idle || at === undefined ? null : at, idle: st.idle, interruptible: st.interruptible };
+      actors[id] = { next_at: st.idle || at === undefined ? null : at, idle: st.idle, interruptible: st.interruptible, ...(st.acting ? { acting: true } : {}), ...(st.booked ? { booked: st.booked } : {}) };
     }
     const events = this.heap
       .toArray()
@@ -203,7 +208,8 @@ export class Engine {
     const idle = st.idle;
     const until = !idle && !st.interruptible && cur !== undefined ? Math.max(cur, this.now) : this.now;
     this.suspended.add(actorId);
-    this.versions.set(actorId, (this.versions.get(actorId) ?? 0) + 1); // 積んである予定を古いものにする
+    // 手の途中なら、その手を終える予定だけ残す
+    if (!st.acting) this.versions.set(actorId, (this.versions.get(actorId) ?? 0) + 1);
     st.idle = true;
     st.interruptible = false;
     return { until, idle };
@@ -240,8 +246,11 @@ export class Engine {
     }
     const end = start + duration;
     for (const id of people) {
-      this.state.get(id)!.interruptible = false;
-      this.enqueueActor(id, end);
+      const st = this.state.get(id)!;
+      st.interruptible = false;
+      // 手の途中の人は、その手を終えてから加わる
+      if (st.acting) st.booked = end;
+      else this.enqueueActor(id, end);
     }
     return { people, start, end };
   }
@@ -319,11 +328,13 @@ export class Engine {
       } finally {
         st.busy = false;
       }
-      st.interruptible = Boolean(res.interruptible);
-      if (res.idle) {
-        st.idle = true;
-        st.interruptible = false;
-      } else {
+      st.interruptible = false;
+      st.acting = res.acting;
+      const booked = st.booked ?? 0;
+      if (!res.acting) st.booked = undefined;
+      if (booked && !res.acting && !this.suspended.has(top.id)) this.enqueueActor(top.id, booked);
+      else if (res.idle || this.suspended.has(top.id)) st.idle = true;
+      else {
         this.enqueueActor(top.id, this.now + Math.max(0, res.durationMs));
         st.interruptible = Boolean(res.interruptible);
       }

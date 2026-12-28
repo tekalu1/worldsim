@@ -101,16 +101,19 @@ test("欠勤の間は動かず、読まず、声も届かない。復帰した�
 
 test("手の途中で欠勤になった人は、その手が終わってから止まる", async () => {
   const w = world();
-  // 長い文書を書く手（2 分 30 秒）の途中で欠勤になる
-  const long = step({ type: "write_file", path: "/mnt/shared/plan.md", content: "案".repeat(2400) });
+  // 書くのに 2 分より長くかかる文書の途中で欠勤になる
+  const long = step({ type: "write_file", path: "/mnt/shared/plan.md", content: "案".repeat(100) });
   const scenario = scenarioOf(w, [absence("09:01", "aoki"), back("09:30", "aoki")]);
   const r = await run(w, scenario, { aoki: [long, finish] });
-  assert.equal(r.of("actor_absent")[0].finishing_ms, 90_000);
-  assert.deepEqual(r.stepsOf("aoki").map((s) => s.t), [parseClock("09:00"), parseClock("09:30")]);
-  assert.equal(r.metrics.absence.aoki.unable_min, 27.5);
+  const written = r.stepsOf("aoki")[0].t;
+  assert.ok(written > parseClock("09:02"));
+  assert.equal(r.of("actor_absent")[0].finishing_ms, written - parseClock("09:01"));
+  assert.equal(r.of("file_created")[0].t, written, "書き終わってから置かれる");
+  assert.deepEqual(r.stepsOf("aoki").map((s) => s.began), [parseClock("09:00"), parseClock("09:30")]);
+  assert.equal(r.metrics.absence.aoki.unable_min, Math.round((parseClock("09:30") - written) / 6000) / 10);
   // 手が終わる前に復帰すれば、何も止まらない
   const quick = await run(w, scenarioOf(w, [absence("09:01", "aoki"), back("09:02", "aoki")]), { aoki: [long, finish] });
-  assert.deepEqual(quick.stepsOf("aoki").map((s) => s.t), [parseClock("09:00"), parseClock("09:00") + 150_000]);
+  assert.deepEqual(quick.stepsOf("aoki").map((s) => s.began), [parseClock("09:00"), written]);
   assert.equal(quick.metrics.absence.aoki.unable_min, 0);
 });
 
@@ -134,7 +137,7 @@ test("復帰の予定が無い欠勤の人だけが残ったら止まり、予�
   assert.deepEqual(gone.metrics.absence, { baba: { unable_min: 10, held_mails: 1 } });
 
   const later = await run(w, scenarioOf(w, [...events, back("10:45")]), { aoki: [finish], baba: [finish] });
-  assert.deepEqual(later.stepsOf("baba").map((s) => s.t), [parseClock("10:45")]);
+  assert.deepEqual(later.stepsOf("baba").map((s) => s.began), [parseClock("10:45")]);
 });
 
 test("何もすることが無いまま欠勤した人は、何も届いていなければ復帰しても動き出さない", async () => {
@@ -151,7 +154,7 @@ test("同じ時刻なら、欠勤と復帰が先に効く（届いた依頼は�
   });
   assert.deepEqual(r.of("mail_held").map((f) => f.subject), ["朝の依頼"]);
   assert.deepEqual(r.mailsFrom(B).map((m) => [m.subject, m.to]), [["自動返信: 朝の依頼", [BOSS]]]);
-  assert.deepEqual(r.stepsOf("baba").map((s) => s.t), [parseClock("09:20")]);
+  assert.deepEqual(r.stepsOf("baba").map((s) => s.began), [parseClock("09:20")]);
 });
 
 test("欠勤していない人の復帰と、欠勤中の人の欠勤は、起きなかったと分かる事実になる", async () => {
@@ -230,14 +233,14 @@ test("条件で起きる欠勤と復帰も、時刻で起きるものと同じ�
   ];
   const r = await run(w, scenarioOf(w, events), { aoki: [send(B, "承認のお願い"), finish], baba: [finish] });
   const off = r.of("actor_absent")[0];
-  assert.equal(off.t, parseClock("09:00"));
+  assert.equal(off.t, r.stepsOf("aoki")[0].t);
   assert.equal(off.finishing_ms, undefined, "馬場は寝ていたので、すぐいなくなる");
   assert.equal(r.of("actor_returned")[0].t, parseClock("10:00"));
-  assert.deepEqual(r.stepsOf("baba").map((s) => s.t), [parseClock("10:00")]);
+  assert.deepEqual(r.stepsOf("baba").map((s) => s.began), [parseClock("10:00")]);
 
-  // 自分の送信で欠勤の条件が満ちた人は、送る手が終わってから止まる
+  // 自分の送信で欠勤の条件が満ちた人は、送り終えたところで止まる
   const self = await run(w, scenarioOf(w, [{ id: "off", type: "state_change", when: { mail_exists: { from: A } }, action: { kind: "absence", actor: "aoki" } }]), { aoki: [send(B, "先に送る"), finish], baba: [finish] });
-  assert.ok(self.of("actor_absent")[0].finishing_ms > 0);
+  assert.equal(self.of("actor_absent")[0].t, self.stepsOf("aoki")[0].t);
   assert.equal(self.stepsOf("aoki").length, 1);
 });
 
@@ -294,6 +297,6 @@ test("欠勤の途中から分岐しても、欠勤の状態・待っている�
   assert.equal(child.mailsFrom(B).length, 1, "同じ相手への自動返信は、分岐の先で繰り返さない");
   assert.deepEqual(child.of("mail_held").map((f) => f.subject), ["後の依頼"]);
   assert.equal(child.of("actor_returned")[0].waiting_mails.length, 2);
-  assert.deepEqual(child.stepsOf("baba").map((s) => s.t), [parseClock("09:45")]);
+  assert.deepEqual(child.stepsOf("baba").map((s) => s.began), [parseClock("09:45")]);
   assert.equal(readJson<any>(child.store, "metrics.json").absence.baba.held_mails, 1);
 });

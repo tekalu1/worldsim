@@ -141,7 +141,7 @@ goals:
       message_exists: { from: tanaka@example.test, to: soumu@example.test }
 
 stop:
-  at: "11:00"
+  at: "12:00"
   when:
     all:
       - new_files: { dir: /mnt/shared, min: 1 }
