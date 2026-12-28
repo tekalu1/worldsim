@@ -3,6 +3,7 @@ import { analyzeStore, type Metrics } from "./analyze.ts";
 import { burdenLines, hasPace, readWork, summarizeBurden, type BurdenSummary } from "./burden.ts";
 import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
 import { CAUSE_TEXT, causeText, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
+import type { IssueView } from "./issues.ts";
 import type { LlmProvider } from "./llm.ts";
 import { readJson, writeJson, type RecordStore } from "./store.ts";
 
@@ -50,6 +51,8 @@ export interface RunAnalysis<S extends SpecsSummary | Omit<SpecsSummary, "llm"> 
   clusters: Cluster[];
   /** 手間と疲れ（課題とは別の種類。原因の分類には入れない）。人の時間が記録に無ければ無い。 */
   burden?: BurdenSummary;
+  /** 画面と書き出しに出す課題・決まりの迷い・人ごとの 1 日。 */
+  issues?: IssueView;
   specs: S | null;
 }
 
