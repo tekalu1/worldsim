@@ -765,6 +765,7 @@ async function waitJob(id) {
 
 const METRIC = {
   retries_total: { label: 'やり直し（合計）', unit: '回', fmt: String, d: (d) => d },
+  burden: { label: '手間と疲れ', unit: '分', fmt: (v) => String(Math.round(v)), d: (d) => Math.round(d * 10) / 10 },
   completion_rate: { label: '完了率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
   completion_min_median: { label: '完了時間（中央値）', unit: '分', fmt: (v) => (v == null ? '—' : String(Math.round(v * 10) / 10)), d: (d) => Math.round(d * 10) / 10 },
   app_error_rate: { label: 'エラー率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
