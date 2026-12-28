@@ -223,6 +223,7 @@ export const SENTINEL_TOKEN = "SENTINEL-0123456789abcdef-must-never-be-served";
 
 interface MiniOpts {
   runId: string;
+  actors?: { id: string; name: string; [k: string]: unknown }[];
   facts: Record<string, unknown>[];
   steps: Record<string, unknown>[];
   meta: Record<string, unknown>;
@@ -232,7 +233,7 @@ interface MiniOpts {
   shots?: string[];
 }
 
-function writeMini(dir: string, o: MiniOpts) {
+export function writeMini(dir: string, o: MiniOpts) {
   fs.mkdirSync(path.join(dir, "screenshots"), { recursive: true });
   const withTc = (x: Record<string, unknown>, i: number) => ({ id: `f${String(i + 1).padStart(4, "0")}`, tc: tc(x.t as number), w: "2026-11-25T19:54:13.236Z", ...x });
   fs.writeFileSync(path.join(dir, "facts.jsonl"), jsonl(o.facts.map(withTc)));
@@ -240,7 +241,7 @@ function writeMini(dir: string, o: MiniOpts) {
   wj(path.join(dir, "run_meta.json"), { run_id: o.runId, trial: 1, world: "fx_world", llm_provider: "scripted", ...o.meta });
   wj(path.join(dir, "metrics.json"), o.metrics ?? {});
   wj(path.join(dir, "scenario.json"), o.scenario ?? { name: "fx_scenario", start: "09:00", events: [] });
-  wj(path.join(dir, "resolved_world.json"), { world: { name: "fx_world", actors: [{ id: "tanaka", name: "田中" }, { id: "sato", name: "佐藤" }] }, resolved: {} });
+  wj(path.join(dir, "resolved_world.json"), { world: { name: "fx_world", actors: o.actors ?? [{ id: "tanaka", name: "田中" }, { id: "sato", name: "佐藤" }] }, resolved: {} });
   if (o.restoreCheck) wj(path.join(dir, "restore_check.json"), o.restoreCheck);
   for (const s of o.shots ?? []) fs.writeFileSync(path.join(dir, "screenshots", s), tinyPng());
 }
