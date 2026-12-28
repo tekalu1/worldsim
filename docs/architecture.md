@@ -13,6 +13,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 | Run(World, Scenario) | `src/core/run.ts`（1 試行の繰り返し）/ `src/run.ts`（コンテナとディスクの組み立て）/ `src/trials.ts`（×N） | 実行環境を立てる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
 | Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
 | Compare(RunA, RunB) | `src/core/compare.ts`・`recheck.ts`・`verdict.ts` | 課題ごとに両方の全部の試行を見直し、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数で判定する。目標の達成と数（時間・エラー率・逸脱率・やり直し）も同じ考え方で。下の「比べ方」 |
+| 決まりの文書から、迷う所を探す（World は要らない） | `src/core/doubts.ts`（点・順位・理由）/ `src/core/rules-text.ts`（文書を文に分ける）/ `src/doubts.ts`（ファイルと AI の組み立て） | 下の「決まりの文書から、人が迷う所を探す」 |
 | 直しへの受け渡し | `src/core/handoff.ts`（包みの中身と判定）/ `src/handoff.ts`（書き出し）/ `src/verify.ts`（確かめ直し） | 課題ごとの包み（`handoff/`）を作り、直した版で自動テストと流し直し・比較を行って「直ったか」を返す（[`artifact-schema.md`](artifact-schema.md) §13） |
 | AI の代役 | `src/standin.ts` | World の `ai_stand_in` で宣言。`.cache/` の Pleiad の写しの fake バックエンドに、名前の表示と返事の出どころだけを当てる（元のリポジトリは触らない）。返事は中継（下の §2.1）で LLM が作る |
 | MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `handoff` / `verify` / `compare` / `list` |
@@ -314,6 +315,7 @@ node dist/src/cli.js compare runs/A runs/B   # → runs/compare-A-vs-B/compare.m
 node dist/src/cli.js handoff runs/A           # → runs/A/handoff/index.md
 node dist/src/cli.js verify runs/A/handoff/c1 --app <サービスの id>=<直したソースのフォルダー・git の版・版の名前> --test-only
 node dist/src/cli.js verify runs/A/handoff/c1 --app <サービスの id>=<同上>   # 流し直して比べる
+node dist/src/cli.js doubts <決まりの文書…>    # 人が迷いそうな文を上から並べる。--top 10・--llm api|cli・--max-run-cost-usd X・--concurrency 3
 node dist/src/cli.js list
 node dist/src/cli.js mcp                     # stdio の MCP サーバー（MCP のクライアントの設定に command: node, args: [dist/src/cli.js, mcp]）
 node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出た URL のトークンで開く。下の「Studio」）
@@ -374,6 +376,21 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 複数の課題をまとめて調べるときの目安は**片方 6 回**。いつも起きる問題を直したことは言える（模擬で、見直し役が 5% 見逃し 2% 取り違えるとして、直した課題が「直った」と出るのは 8 割以上、同じ版どうしでどこかに差が出るのは 1 割以下）。半分くらいの回でしか起きない問題は、12〜17 回要る。
 
 `compare.md` は、1 行目が「入れ替えてよいか」の答え（入れ替えてよい・入れ替えないでください・確かめてください・まだ決められません・差があるとは言えません）。続けて、まだ残っている所・良くなったと言える所・悪くなったと言える所・（あれば）言い切れないが確かめたい所を 1 行ずつ書く。`--match title|cause` は AI を使わない代わりに見直しをせず、課題の判定を出さない。
+
+### 決まりの文書から、人が迷う所を探す（`doubts`）
+
+出すものは [`artifact-schema.md`](artifact-schema.md) §14。World も Docker も使わない。
+
+1. **文に分ける**（`core/rules-text.ts`）: 見出し・条・番号・箇条書き・段落・表という文書の作りだけで分け、題材の言葉は見ない。条や 3.2 のように番号だけで指せるものは 1 つの文にする。800 字を超えるものは項目・段落・文の順に小さくし、10 に満たない文書は外側の項目まで分ける。上の見出しは名前に残す。全部の文の `source` をつなぐと元の文書と 1 字も違わない（`test/doubts.test.ts`）。
+2. **見比べる**: 決まり全体を見せ、全部の文に点を付けさせる。問いは 3 つ（当たる人の多さ・人に聞きそうか・想定外の物や方法が来るか）、AI は 2 種類（sonnet・haiku）、各 3 回の 18 回。文が 120 を超えたら、全体は見せたまま 100 ずつに分けて聞く。
+3. **場面を作る**: 8 つの立場ごとに、読んでも決められない場面を 15 個書かせ、迷いの元の文と、答えに引く文を挙げさせる（sonnet、8 回）。
+4. **点にする**: 問いと AI ごとの平均を順位にして平均した順位と、場面の数（元の文は 3、引く文は 1）の順位を、同じ重みで足す。AI は使わない。
+5. **理由を書く**: 上位の文ごとに、迷う言葉・理由・割れる場面・聞く相手・聞くことを書かせる（sonnet、1 件 1 回）。迷う言葉がその文にそのまま無ければ聞き直す。
+
+- 返事が読めない・足りないときは、同じ文面で合わせて 4 回まで聞く。順位に要る返事が揃わないとき、費用の上限に達したときは、何も書かずに失敗にする。理由だけが書けないときは、順位を残す。
+- 点はその決まりの中の順番で、確率ではない。別の決まりの点とは比べられない。
+- 測ったのは、公的な決まり 3 つ（見ていないもの）で、`claude` コマンドの sonnet と haiku。質問が実際に来た文を上に並べる力は平均 0.79（0.5 が偶然、1 が完璧）。社内の決まり、API から呼んだとき、120 文を超える決まりでは測っていない。理由の中身の正しさにも点は付けていない。指示文・回数・計算を変えたら測り直す。
+- 中核の `splitRules([{path, content}])` と `findDoubts(文の一覧, {raters, writer})` は、ファイルも AI の提供元も知らない。World の共有フォルダーの `files` は、`path` と `content` をそのまま渡せる。
 
 ### 計測・診断のスクリプト（`scripts/`、先に `npm run build`）
 

@@ -30,6 +30,8 @@ runs/<run_id>/                    worldsim run --runs N
 runs/<run_id>-verify-cNN-<時刻>/  worldsim verify: 直した版で流し直した Run
 runs/compare-<A>-vs-<B>/          worldsim compare A B（--out で変えられる。題名での突き合わせ（--match title）は末尾に -title）
   compare.json / compare.md / recheck.json（見直したとき）
+runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられる。§14）
+  doubts.json / doubts.md
 ```
 
 `--runs` を付けない `worldsim run` は、`--out` の直下に 1 試行のフォルダーを作る（Phase 0 と同じ）。
@@ -453,3 +455,25 @@ handoff/<id>/
 - `worldsim verify <run>/handoff/<id> --app <id>=<直した版>`: (1) 採用した自動テストを直した版のまっさらな世界で走らせる（失敗したら、ここで「直っていない」）。(2) `--test-only` でなければ、同じ世界・シナリオを直した版で N 回流し直して評価し、直す前の run と比べる。`--app` の値は、直したソースのフォルダー（画面のコンテナをそこから作り直す）・git の版（その版の置き場から作る。`pleiad` はこれか版の名前）・World の `services.<id>.versions` の名前のどれか。`--env <id>:K=V` は画面のコンテナに環境変数を足す。決まりや手順書の直しは `--world`・`--scenario` で指す。
 - `verify` は対象の課題を `compare --target <id>` と同じ基準で単独判定する。自動テストがない場合は比較の判定に従う。
 - 修正前に失敗した自動テストが修正後に通った場合、流し直しで該当場面に 1 回以上進み再発がなければ「直った」、再発があれば「残っている」、到達を確認できなければ「言えない」。終了コードは「直った」と `--test-only` の「テストは通った」が 0、それ以外の判定は 1。
+
+## 14. 迷う所（`doubts.json`・`doubts.md`）
+
+`worldsim doubts <決まりの文書…>` が書く。考え方は [`architecture.md`](architecture.md) の「決まりの文書から、人が迷う所を探す」。`doubts.md` は同じ中身を人が読む形にしたもの。
+
+```ts
+DoubtReport {
+  rules: {                                // 迷いそうな順。文書の全部の文
+    rank, id, heading, text,              // heading は上の見出しから順に " > " でつなぐ。文書が 2 つ以上なら文書の名前から始まる
+    path, line,                           // 文書の名前と、文が始まる行
+    source,                               // 元の文書でこの文が受け持つ部分（見出し・空行も含む）
+    score, look, scene,                   // 0〜1。score は look（見比べ）と scene（場面）の平均
+    cases: {facts, question}[],           // この文が迷いの元になった場面
+    doubt?: {                             // 上位（--top）だけ。null は、聞き直しても使える返事が無かったもの
+      quote, why, split: {facts, reading_a, reading_b},
+      settled_by: string[],               // 答えが書いてありそうな、ほかの文の id
+      ask_whom, ask_what
+    } | null
+  }[],
+  llm: { raters: string[], writer, calls, cost_usd }
+}
+```
