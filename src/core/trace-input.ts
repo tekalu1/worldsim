@@ -1,7 +1,7 @@
 import { readBlob, type ActorStepRecord, type FactBase } from "./records.ts";
 import { readJson, readJsonl, type RecordStore } from "./store.ts";
 import type { Exposure, FieldValue, Place, Production, WorkTrace } from "./trace.ts";
-import { durationMs, type Action, type AppEvent } from "./actions.ts";
+import type { Action, AppEvent } from "./actions.ts";
 import { personNames, type World } from "./schema.ts";
 
 export interface TraceInput {
@@ -19,17 +19,13 @@ export function recordsOf(store: RecordStore): TraceInput {
 
 const objectOf = (url: string) => url.split(/[?#]/)[0].replace(/\/$/, "");
 
-/** 操作の対象と、時計を進めた内訳を用件ごとの集計に渡す。 */
+/** 手を、どの用件の集計に入れるか。 */
 export function activity(s: ActorStepRecord, fallback?: Place) {
   const a = s.action as Action | null;
   const key = a?.type === "read_file" ? file(a.path) : a?.type === "read_mail" ? a.id
     : a?.type === "goto" ? objectOf(a.url)
     : fallback && fallback.kind !== "observation" ? fallback.object : null;
-  const typed = a?.type === "write_file" ? a.content.length : a?.type === "send_mail" ? a.body.length
-    : a?.type === "fill" || a?.type === "gui_type" ? a.text.length : 0;
-  const part = a?.type === "wait" ? "wait" : a?.type === "read_file" || a?.type === "read_mail" ? "read"
-    : typed ? "type" : "operate";
-  return { key, typed, part, ms: a ? durationMs(a) : null, message: a?.type === "read_mail" } as const;
+  return { key, message: a?.type === "read_mail" };
 }
 function mentions(text: string, name: string): boolean {
   return text.normalize("NFKC").split("@").slice(1)
@@ -119,15 +115,17 @@ export function capture(input: TraceInput): WorkTrace {
     const order = orderOf(s);
     trace.actions.push({ actor, step, t, wait: a?.type === "wait" });
     const full = obs && store && readBlob(store, obs.blob);
-    const gap = (what: string) => trace.gaps.push({ actor, step, from: t, to: t, what });
-    if (full === undefined || s.blocked === "llm_error" || !result) gap("not_recorded");
+    // 観察は、手に取りかかった時刻に見たもの
+    const from = s.began ?? t;
+    const gap = (what: string, to = from) => trace.gaps.push({ actor, step, from, to, what });
+    if (full === undefined || s.blocked === "llm_error" || !result) gap("not_recorded", result ? from : t);
     if (obs?.screen && full && (obs.screen.end > full.length || obs.screen.start < 0)) gap("not_recorded");
     if (obs?.omitted?.length) gap("omitted");
     const show = (place: Place, start: number, end: number, origin?: string, evidence = source) => {
       if (!obs || full === undefined || start < 0 || end > full.length || end <= start) return;
       const text = full.slice(start, end);
       const key = JSON.stringify([actor, place, text]);
-      const e: Exposure = { id: "e" + trace.exposures.length, actor, t, order, place, text, origin,
+      const e: Exposure = { id: "e" + trace.exposures.length, actor, t: from, order, place, text, origin,
         first: !seen.has(key), source: evidence, blob: obs.blob, range: [start, end] };
       seen.add(key);
       trace.exposures.push(e);
@@ -168,7 +166,7 @@ export function capture(input: TraceInput): WorkTrace {
         }
       }
     }
-    if (s.blocked === "driver_error") gap("not_recorded");
+    if (s.blocked === "driver_error") gap("not_recorded", t);
     if (!a || !result?.ok) continue;
     const pending = draft.get(actor) ?? new Map<string, Production>();
     draft.set(actor, pending);
@@ -191,7 +189,7 @@ export function capture(input: TraceInput): WorkTrace {
     const write = group.find(f => f.type === "write_response");
     if (!write || !pending.size || !s.snapshot || !["click", "press"].includes(a.type)) continue;
     const saved = store?.readText(s.snapshot);
-    if (!saved) { gap("not_recorded"); continue; }
+    if (!saved) { gap("not_recorded", t); continue; }
     const [, url, , ...lines] = saved.split("\n");
     const object = objectOf(url ?? "");
     for (const p of pending.values()) {

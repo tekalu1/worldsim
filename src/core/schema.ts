@@ -2,9 +2,13 @@
 // 硬い制約は実行環境と対象アプリの現実に置き、業務上の決まりは世界の中の情報（共有フォルダーの手順書・お知らせメール・Actor の初期知識）に置く。
 // サービスの種類とイベントの種類は、ここでは kind という名前だけを持つ。中身の検証は、登録された種類ごとの定義（parts.ts）に渡す。
 import { z } from "zod";
+import { PACE_KEYS } from "./pace.ts";
 
 const id = z.string().regex(/^[a-z][a-z0-9_-]*$/, "id は小文字英数・_・- のみ（先頭は英字）");
 const proficiency = z.enum(["low", "mid", "high"]);
+const rate = z.number().positive();
+/** 人の速さの上書き（単位と既定は pace.ts の表）。慣れで変えるなら 3 つ書く。 */
+const PaceSchema = z.partialRecord(z.enum(PACE_KEYS), z.union([rate, z.strictObject({ low: rate, mid: rate, high: rate })]));
 
 // ---------- World ----------
 /** 世界に立てるサービス。kind 以外の項目は、その種類の定義（parts.ts の ServiceKind）が決める。 */
@@ -37,6 +41,8 @@ export const ActorSchema = z.object({
   tool_proficiency: z.object({ browser: proficiency, files: proficiency, mail: proficiency }),
   initial_knowledge: z.array(z.string()).default([]),
   workstation: id,
+  /** この人だけの速さ。World の pace より先に見る。 */
+  pace: PaceSchema.optional(),
   /**
    * active: 自分から動く（既定）。
    * reactive: メールや声かけが届くまでは何もしない（考えない）。届いたら起きて、対応が済んだら finish で寝る。
@@ -56,6 +62,8 @@ export const WorldSchema = z.object({
     workstations: z.record(id, WorkstationSchema),
   }),
   actors: z.array(ActorSchema).min(1),
+  /** この世界の人の速さ（別の国・別の職場）。 */
+  pace: PaceSchema.optional(),
   work_time: z.array(z.strictObject({
     name: z.string().min(1),
     when: z.lazy(() => ConditionSchema),

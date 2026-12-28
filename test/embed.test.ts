@@ -119,7 +119,7 @@ test("結果: 目標ごとの割合・時系列・記録が、オブジェクト
   assert.deepEqual(r.issues, []);
   assert.equal(r.trials[0].stopReason, "stop_condition");
   assert.ok(r.trials[0].completed);
-  assert.deepEqual(r.trials[0].timeline.map((e) => [e.actor, e.action.split(" ")[0], e.ok]).slice(0, 3), [
+  assert.deepEqual(r.trials[0].timeline.map((e) => [e.actor, e.action.split(" ")[0], e.ok]).filter(([, action]) => action !== "wait"), [
     ["sato", "submit_expense", true],
     ["suzuki", "approve", true],
   ]);

@@ -433,7 +433,7 @@ function addUsage(acc: TrialJudgement["llm"], r: LlmResult) {
 
 const actionTypeOf = (s: ActorStepRecord) => (s.action && typeof s.action === "object" ? ((s.action as any).type as string | undefined) : undefined);
 
-/** 判定が挙げた手から、遠回りの手数と時間（分）を数える。時間は、その手を打ってから同じ人の次の手までの仮想時間の合計。 */
+/** 判定が挙げた手から、遠回りの手数と時間（分）を数える。時間は、その手に取りかかってから同じ人の次の手に取りかかるまでの仮想時間の合計。 */
 export function measureDetour(stepNos: number[], steps: ActorStepRecord[]): { steps: number; minutes: number } {
   const byActor = new Map<string, ActorStepRecord[]>();
   for (const s of steps) byActor.set(s.actor, [...(byActor.get(s.actor) ?? []), s]);
@@ -446,7 +446,7 @@ export function measureDetour(stepNos: number[], steps: ActorStepRecord[]): { st
     n++;
     const list = byActor.get(s.actor) ?? [];
     const next = list.find((x) => x.step > s.step);
-    if (next) ms += Math.max(0, next.t - s.t);
+    if (next) ms += Math.max(0, (next.began ?? next.t) - (s.began ?? s.t));
   }
   return { steps: n, minutes: Math.round((ms / 60000) * 10) / 10 };
 }

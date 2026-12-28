@@ -1,10 +1,13 @@
 // Actor が選べる 1 手。LLM は JSON で返し、ここで検証してから Driver に渡す。
 import { z } from "zod";
 
+/** true: 目の前にある文と同じ所は、打たずに貼り付けた。 */
+const paste = z.boolean().optional();
+
 export const ActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goto"), url: z.string().min(1) }),
   z.object({ type: z.literal("click"), ref: z.string().min(1) }),
-  z.object({ type: z.literal("fill"), ref: z.string().min(1), text: z.string() }),
+  z.object({ type: z.literal("fill"), ref: z.string().min(1), text: z.string(), paste }),
   /** 選択の一覧から項目を選ぶ（option は項目の文字。複数選べる一覧は配列）。 */
   z.object({ type: z.literal("select"), ref: z.string().min(1), option: z.union([z.string(), z.array(z.string()).min(1)]) }),
   z.object({ type: z.literal("press"), key: z.string().min(1) }),
@@ -14,13 +17,13 @@ export const ActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gui_windows") }),
   z.object({ type: z.literal("gui_look"), query: z.string().optional(), max_nodes: z.number().int().min(20).max(800).optional() }),
   z.object({ type: z.literal("gui_click"), ref: z.string().min(1) }),
-  z.object({ type: z.literal("gui_type"), text: z.string() }),
+  z.object({ type: z.literal("gui_type"), text: z.string(), paste }),
   z.object({ type: z.literal("gui_key"), key: z.string().min(1) }),
   z.object({ type: z.literal("gui_save") }),
   z.object({ type: z.literal("gui_shot") }),
   z.object({ type: z.literal("ls"), path: z.string().default("~") }),
   z.object({ type: z.literal("read_file"), path: z.string().min(1) }),
-  z.object({ type: z.literal("write_file"), path: z.string().min(1), content: z.string() }),
+  z.object({ type: z.literal("write_file"), path: z.string().min(1), content: z.string(), paste }),
   z.object({ type: z.literal("copy_file"), src: z.string().min(1), dst: z.string().min(1) }),
   z.object({ type: z.literal("move_file"), src: z.string().min(1), dst: z.string().min(1) }),
   z.object({ type: z.literal("inbox") }),
@@ -30,6 +33,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
     to: z.union([z.string(), z.array(z.string())]),
     subject: z.string(),
     body: z.string(),
+    paste,
   }),
   z.object({ type: z.literal("say"), /** 話しかける相手の名前。部屋の全員に向けるなら省く。 */ to: z.string().optional(), text: z.string().min(1) }),
   /** 自分用のメモ（作業記憶）。書いたものは毎回の観察に出る。Actor が自分で書いて読むだけ（こちらからは何も書き足さない）。 */
@@ -43,7 +47,8 @@ export interface AppCall {
   type: "app";
   name: string;
   args: Record<string, any>;
-  seconds: number;
+  /** この手にかかる時間（秒）。決まっていなければ、引数を入れる手間から出す。 */
+  seconds?: number;
 }
 
 export type Action = z.infer<typeof ActionSchema> | AppCall;
@@ -86,7 +91,7 @@ export interface CustomAction {
   /** 人物に見せる、この手の説明。 */
   description: string;
   params?: Record<string, ParamSpec>;
-  /** この手にかかる仮想の時間（秒）。省くと 30。 */
+  /** この手にかかる仮想の時間（秒）。省くと、引数を選ぶ・打つ手間から出す。 */
   seconds?: number | ((args: Record<string, any>) => number);
   /** この手を使える人の id。省くと全員。 */
   people?: readonly string[];
@@ -124,46 +129,12 @@ function parseAppCall(def: CustomAction, raw: unknown): { ok: true; call: AppCal
   const r = z.object(shape).safeParse(raw);
   if (!r.success) return { ok: false, message: r.error.issues.map((i) => `${i.path.join(".") || "action"}: ${i.message}`).join("; ").slice(0, 300) };
   const args = Object.fromEntries(Object.entries(r.data).filter(([, v]) => v !== undefined));
-  const seconds = typeof def.seconds === "function" ? def.seconds(args) : (def.seconds ?? 30);
-  return { ok: true, call: { type: "app", name: def.name, args, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 30 } };
+  const seconds = typeof def.seconds === "function" ? def.seconds(args) : def.seconds;
+  return { ok: true, call: { type: "app", name: def.name, args, ...(seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? { seconds } : {}) } };
 }
 
 export const isBrowserAction = (a: Action): boolean => ["goto", "click", "fill", "select", "press", "look"].includes(a.type);
 export const isGuiAction = (a: Action): boolean => a.type.startsWith("gui_");
-
-/** 1 手が仮想時間で何ミリ秒かかるか（論理的な所要時間。LLM の待ちは入れない）。 */
-export function durationMs(a: Action): number {
-  const s = 1000;
-  switch (a.type) {
-    case "goto": return 8 * s;
-    case "click": return 3 * s;
-    case "fill": return 6 * s + Math.min(a.text.length * 80, 120 * s);
-    case "select": return 4 * s;
-    case "press": return 2 * s;
-    case "look": return 1 * s;
-    case "gui_open": return 15 * s;
-    case "gui_windows": return 4 * s;
-    case "gui_look": return 5 * s;
-    case "gui_click": return 3 * s;
-    case "gui_type": return 4 * s + Math.min(a.text.length * 70, 90 * s);
-    case "gui_key": return 2 * s;
-    case "gui_save": return 10 * s;
-    case "gui_shot": return 3 * s;
-    case "ls": return 4 * s;
-    case "read_file": return 15 * s;
-    case "write_file": return 30 * s + Math.min(a.content.length * 50, 180 * s);
-    case "copy_file": return 8 * s;
-    case "move_file": return 8 * s;
-    case "inbox": return 6 * s;
-    case "read_mail": return 20 * s;
-    case "send_mail": return 60 * s + Math.min(a.body.length * 50, 180 * s);
-    case "say": return 8 * s;
-    case "note": return 10 * s + Math.min(a.text.length * 40, 60 * s);
-    case "wait": return a.minutes * 60 * s;
-    case "finish": return 0;
-    case "app": return a.seconds * s;
-  }
-}
 
 /** 返事の文字列から最初の JSON オブジェクトを取り出す（コードフェンスや前置きを許す）。 */
 export function extractJson(text: string): unknown {

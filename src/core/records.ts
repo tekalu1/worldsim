@@ -1,6 +1,7 @@
 // 2 つのログ。facts.jsonl = 客観（起きたこと）、actors.jsonl = 主観（見えたもの・考え・選んだ手）。
 import { createHash } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import type { Pace } from "./pace.ts";
 import { formatClock } from "./schema.ts";
 import type { RecordStore } from "./store.ts";
 
@@ -37,7 +38,12 @@ export interface ObservationRecord {
 
 export interface ActorStepRecord {
   step: number;
+  /** 手を終えた時刻（メール・ファイル・発言が相手に届く時刻）。 */
   t: number;
+  /** 手に取りかかった時刻（前の結果を読み始めた時刻）。 */
+  began?: number;
+  /** began から t までの、人の時間の内訳と量。 */
+  pace?: Pace;
   w: string;
   actor: string;
   /** 見えていたものの冒頭（全文ではない）。 */

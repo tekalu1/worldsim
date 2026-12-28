@@ -421,11 +421,13 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       if (saved) {
         rt.importState(saved);
         const e = resume!.engineActors[a.id];
-        engine.addActor(rt, e?.next_at ?? startMs, e ? { idle: e.idle, interruptible: e.interruptible } : undefined);
+        // 欠勤に入ったが、手の途中だった人は、その手を終えてからいなくなる
+        const finishing = rt.absence && rt.absence.since > startMs ? rt.absence.since : undefined;
+        engine.addActor(rt, finishing ?? e?.next_at ?? startMs, e ? { idle: e.idle && !finishing, interruptible: e.interruptible, acting: e.acting, booked: e.booked } : undefined);
         if (rt.absence) {
           // 分岐の時点で欠勤していた人は、戻るまで止めておく。この記録だけで動けなかった時間が分かるように、事実も残す
           engine.suspend(rt.id);
-          log.fact(startMs, "actor_absent", { actor: rt.id, carried_over: true, ...(rt.absence.since > startMs ? { finishing_ms: rt.absence.since - startMs } : {}) });
+          log.fact(startMs, "actor_absent", { actor: rt.id, carried_over: true, ...(finishing ? { finishing_ms: finishing - startMs } : {}) });
         }
       } else engine.addActor(rt, startMs);
     }
@@ -438,6 +440,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     if (res.reason.startsWith("limit:")) log.fact(res.now, "limit_exceeded", { limit: res.reason.slice(6), llm_calls: counters.llmCalls, cost_usd: counters.costUsd });
     await holdMails(absenceIo, res.now);
     await checkGoals(res.now);
+    for (const rt of runtimes) rt.leaveUnfinished(res.now);
     env.finishing?.(run, res.now);
     log.fact(res.now, "run_finished", { reason: res.reason });
     await env.collect?.(run, baseline);

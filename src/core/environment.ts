@@ -82,7 +82,7 @@ export interface ResumeState {
   timedEvents: ScenarioEvent[];
   pendingEvents: ScenarioEvent[];
   actors: Record<string, ActorState>;
-  engineActors: Record<string, { next_at: number | null; idle: boolean; interruptible: boolean }>;
+  engineActors: EngineSnapshot["actors"];
   /** 同じ時刻に動く人の順番。 */
   actorOrder: string[];
   heard: Record<string, any>;

@@ -1,4 +1,6 @@
 import { activity, capture, recordsOf, type TraceInput } from "./trace-input.ts";
+import type { Action } from "./actions.ts";
+import { addPace, noPace, type Pace } from "./pace.ts";
 import type { RecordStore } from "./store.ts";
 
 /** 参照は試行内で一意。時刻は仮想ミリ秒、同時刻は order 順。 */
@@ -69,9 +71,13 @@ export type Delivery =
   | { expectation: string; result: "not_seen"; until: number }
   | { expectation: string; result: "unknown"; reason: "omitted" | "not_recorded" | "run_ended" | "ambiguous" };
 export interface Demand {
-  time: Partial<Record<"read" | "type" | "operate" | "wait" | "work", { ms: number; basis: "measured" | "assumed" }>>;
-  chars: { shown: number; repeated: number; typed: number; copied: number };
-  counts: { places: number; switches: number; interruptions: number };
+  /** 手の時間の内訳と量の合計（pace.ts）。 */
+  pace: Pace;
+  /** 自分で待った長さと、画面の外の仕事の長さ（ミリ秒）。 */
+  wait: number;
+  away: number;
+  /** ほかの用件をはさんで、戻ってきた回数。 */
+  returns: number;
 }
 export interface Segment {
   id: string;
@@ -186,35 +192,24 @@ function segments(trace: WorkTrace, input: TraceInput) {
     const shown = trace.exposures.filter(x => x.source.step === step);
     const written = trace.productions.filter(x => x.source.step === step && x.actor === actor);
     const place = written.find(x => x.place.field)?.place ?? written[0]?.place ?? shown.at(-1)?.place;
-    const { key, message, typed, part, ms: planned } = activity(s, place);
+    const { key, message } = activity(s, place);
     const previous = last.get(actor);
     let seg = key ? trace.segments.find(x => x.actor === actor && x.case === key) : undefined;
     if (!seg) {
       seg = { id: "s" + trace.segments.length, actor, steps: [], case: key, work: null, assigned_by: !key ? "none" : message ? "message" : "object",
-        demand: { time: {}, chars: { shown: 0, repeated: 0, typed: 0, copied: 0 }, counts: { places: key ? 1 : 0, switches: 0, interruptions: 0 } } };
+        demand: { pace: noPace(), wait: 0, away: 0, returns: 0 } };
       trace.segments.push(seg);
     }
     const d = seg.demand;
-    if (previous && previous !== seg) {
-      d.counts.switches++;
-      if (seg.steps.length) d.counts.interruptions++;
-    }
+    if (previous && previous !== seg && seg.steps.length) d.returns++;
     last.set(actor, seg);
     seg.steps.push(step);
-    d.chars.shown += shown[0]?.text.length ?? 0;
-    d.chars.repeated += shown.slice(1).filter(x => !x.first).reduce((n, x) => n + x.text.length, 0);
-    d.chars.copied += trace.copies.filter(c => written.some(x => x.id === c.written)).reduce((n, c) => n + c.chars, 0);
-    if (planned === null) continue;
-    d.chars.typed += typed;
-    const next = input.steps.find(x => x.actor === actor && x.step > step);
-    const failed = input.facts.some(f => f.step === step && f.type === "action_result" && !f.ok);
-    const ms = failed ? 3000 : part === "wait" ? Math.min(planned, (next?.t ?? trace.until) - s.t) : planned;
-    const work = input.facts.filter(f => f.type === "work_time" && f.actor === actor && f.t === s.t);
-    for (const f of work) {
+    if (s.pace) d.pace = addPace(d.pace, s.pace);
+    if ((s.action as Action | null)?.type === "wait") d.wait += (input.steps.find(x => x.actor === actor && x.step > step)?.began ?? trace.until) - s.t;
+    for (const f of input.facts) if (f.type === "work_time" && f.actor === actor && f.t === s.t) {
       seg.work = String(f.name);
-      d.time.work = { ms: (d.time.work?.ms ?? 0) + Number(f.minutes) * 60_000, basis: "assumed" };
+      d.away += Number(f.minutes) * 60_000;
     }
-    d.time[part] = { ms: (d.time[part]?.ms ?? 0) + ms, basis: part === "wait" ? "measured" : "assumed" };
   }
 }
 

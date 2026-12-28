@@ -87,7 +87,7 @@ goals:
 # 終わり = first_task と同じ。佐藤さんの確認の返事の「後」に、田中さんが部長へ、
 # 共有フォルダーの下書きに触れた報告を送った。
 stop:
-  at: "11:00"
+  at: "12:00"
   when:
     all:
       - new_files: { dir: /mnt/shared, min: 1 }

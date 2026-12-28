@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ActionSchema, durationMs, extractJson, isGuiAction, parseDecision } from "../src/core/actions.ts";
+import { ActionSchema, extractJson, isGuiAction, parseDecision } from "../src/core/actions.ts";
 import { MAIL_RE, describeAction, screenSignature } from "../src/core/actor.ts";
 import { pickMailId, pickUrl } from "../src/llm/demo.ts";
 import { renderTemplate } from "../src/run.ts";
@@ -37,15 +37,7 @@ test("ActionSchema: 既定値と範囲", () => {
   assert.equal(ActionSchema.parse({ type: "send_mail", to: "a@b.test", subject: "s", body: "b" }).type, "send_mail");
 });
 
-test("durationMs: LLM の待ちは入れず、操作ごとの論理時間だけ", () => {
-  assert.equal(durationMs({ type: "finish" }), 0);
-  assert.equal(durationMs({ type: "wait", minutes: 10 }), 10 * 60_000);
-  assert.ok(durationMs({ type: "write_file", path: "/x", content: "あ".repeat(100) }) > durationMs({ type: "write_file", path: "/x", content: "" }));
-  assert.ok(durationMs({ type: "write_file", path: "/x", content: "あ".repeat(1_000_000) }) <= 210_000);
-  assert.ok(durationMs({ type: "goto", url: "http://x" }) > durationMs({ type: "click", ref: "e1" }));
-});
-
-test("GUI の手: 読める・範囲を守る・論理時間がある", () => {
+test("GUI の手: 読める・範囲を守る", () => {
   const ok = parseDecision('{"thought":"表を開く","action":{"type":"gui_open","target":"/mnt/shared/supplies_october.ods"}}');
   assert.ok(ok.ok && ok.decision.action.type === "gui_open");
   assert.ok(isGuiAction({ type: "gui_save" }) && !isGuiAction({ type: "click", ref: "e1" }));
@@ -53,8 +45,6 @@ test("GUI の手: 読める・範囲を守る・論理時間がある", () => {
   assert.throws(() => ActionSchema.parse({ type: "gui_look", max_nodes: 5 }));
   assert.throws(() => ActionSchema.parse({ type: "gui_click" }));
   assert.ok(!parseDecision('{"thought":"x","action":{"type":"gui_type"}}').ok);
-  assert.ok(durationMs({ type: "gui_open", target: "/x.ods" }) > durationMs({ type: "gui_click", ref: "g1" }));
-  assert.ok(durationMs({ type: "gui_type", text: "あ".repeat(1000) }) <= 94_000);
   assert.match(describeAction({ type: "gui_type", text: "1234" }), /gui_type|入力|1234/);
 });
 

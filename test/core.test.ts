@@ -9,6 +9,7 @@ import { readRunMeta } from "../src/core/analyze.ts";
 import { CostBudget, withBudget } from "../src/core/budget.ts";
 import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
+import { addPace, noPace } from "../src/core/pace.ts";
 import { createParts } from "../src/core/parts.ts";
 import { runWorld, unsupportedEvents } from "../src/core/run.ts";
 import { MemoryStore, readJson, readJsonl } from "../src/core/store.ts";
@@ -330,6 +331,56 @@ test("名前が一覧に並ぶだけでは引き取りを確認できない。�
   const trace = await booking("atoms");
   assert.ok(trace.links.some(l => l.match.by === "atoms" && l.strength === "weak"));
   assert.ok(!renderWorkFlow(buildWorkFlow(trace)).includes("に提示 手"));
+});
+
+test("書いている間に届いた物は、書き終えた次の手で初めて見たことになる", async () => {
+  const w = world();
+  w.actors[1].behavior = "active";
+  const scenario = parseScenario({ name: "request", start: "09:00", stop: { at: "11:00" } }, w, parts);
+  const note = "大会議室の予約は火曜の午後へ動かしました";
+  const go = async (extra: object) => {
+    const store = new MemoryStore();
+    const prompts: string[] = [];
+    const llm = new ScriptedProvider({
+      aoki: [step({ type: "write_file", path: "/mnt/shared/plan.txt", content: "備品の置き場をまとめる。".repeat(60) }), step({ type: "read_mail", id: "m1" }), step({ type: "finish" })],
+      baba: [step({ type: "send_mail", to: ["a@example.test"], subject: "予約の変更", body: note }), step({ type: "finish" })],
+    });
+    const r = await runWorld({ world: w, scenario, env: new MemoryEnvironment(w), store, llm: recording(llm, prompts), runId: "r", ...extra });
+    return { r, store, prompts, trace: buildWorkTrace(store) };
+  };
+  const { r, store, prompts, trace } = await go({});
+  const write = r.steps.find(s => (s.action as { type: string } | null)?.type === "write_file")!;
+  const mail = trace.productions.find(p => p.place.kind === "mail")!;
+  assert.ok(write.began! < mail.t && mail.t < write.t);
+  // 書いた物は書き終わりの時刻、見た物は取りかかった時刻
+  assert.equal(trace.productions.find(p => p.place.kind === "file")!.t, write.t);
+  assert.ok(trace.exposures.filter(e => e.source.step === write.step).every(e => e.t === write.began));
+  // 記録に残る観察は、決めたときに渡した物で、途中に届いたメールを含まない。返事は、終えたときの物
+  const seen = readBlob(store, write.observation!.blob)!;
+  assert.ok(prompts[0].includes(seen));
+  assert.ok(!seen.includes("予約の変更"));
+  assert.match(readBlob(store, write.response!)!, /plan\.txt/);
+  const delivery = trace.deliveries[0];
+  assert.ok(delivery.result === "seen" && delivery.after_ms >= write.t - mail.t);
+  assert.ok(trace.exposures.find(e => delivery.result === "seen" && e.id === delivery.exposure)!.source.step! > write.step);
+  // 書き終えたところで終われば、見る機会は無かった（見なかった、ではない）
+  const cut = await go({ limits: { max_steps_per_actor: 1 } });
+  assert.deepEqual(cut.trace.deliveries.map(d => [d.result, "reason" in d && d.reason]), [["unknown", "run_ended"]]);
+});
+
+test("用件ごとの時間と量は、手の記録の内訳の合計と同じ", async () => {
+  const w = world();
+  const scenario = parseScenario({ name: "supplies", start: "09:00", stop: { at: "11:00" } }, w, parts);
+  const store = new MemoryStore();
+  const write = (path: string, content: string) => step({ type: "write_file", path, content });
+  const llm = new ScriptedProvider({ aoki: [write("/mnt/shared/a.txt", "備品の一覧".repeat(20)), write("/mnt/shared/b.txt", "会議室の予約".repeat(20)), step({ type: "wait", minutes: 10 }), write("/mnt/shared/a.txt", "棚の場所".repeat(20)), step({ type: "finish" })] });
+  const r = await runWorld({ world: w, scenario, env: new MemoryEnvironment(w), store, llm, runId: "r" });
+  const { segments } = buildWorkTrace(store);
+  const sum = segments.map(x => x.demand.pace).reduce(addPace, noPace());
+  assert.deepEqual(sum, r.steps.map(s => s.pace ?? noPace()).reduce(addPace, noPace()));
+  const a = segments.find(x => x.case === "/mnt/shared/a.txt")!;
+  assert.deepEqual([a.steps, a.demand.returns], [[1, 4], 1]);
+  assert.equal(segments.reduce((n, x) => n + x.demand.wait, 0), 10 * 60_000);
 });
 
 test("待機明けに変わった画面と、追加した操作の返事を実際に提示した範囲で残す", async () => {

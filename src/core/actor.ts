@@ -1,9 +1,10 @@
 // Actor の実行時。1 手 = 観察 → LLM が JSON で 1 手選ぶ → Driver が実行 → facts / actors を記録 → 論理時間を進める。
 import { createHash } from "node:crypto";
-import { durationMs, isBrowserAction, isGuiAction, parseDecision, type Action, type ActionOutcome, type AppCall, type CustomAction, type Decision } from "./actions.ts";
+import { isBrowserAction, isGuiAction, parseDecision, type Action, type ActionOutcome, type AppCall, type CustomAction, type Decision } from "./actions.ts";
 import type { EngineActor, TurnResult } from "./engine.ts";
 import type { LlmProvider } from "./llm.ts";
-import { maskSecrets, type ObservationRecord, type Omission, type RunLog } from "./records.ts";
+import { maskSecrets, type ActorStepRecord, type ObservationRecord, type Omission, type RunLog } from "./records.ts";
+import { addPace, noPace, Pacer, paceMs, roundPace, surfaceOf, type Pace, type Surface } from "./pace.ts";
 import { actionMemo, recipients, upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
 import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
 import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "./environment.ts";
@@ -145,6 +146,25 @@ export interface ActorState {
   lastRead?: ObservationRecord["carried"];
   /** 欠勤中の控え。欠勤していなければ出さない。 */
   absence?: Absence;
+  /** 決めて、取りかかっている手。 */
+  doing?: Doing;
+  /** もう見た行の印。 */
+  seen?: string[];
+  /** 直前の手の結果に目を通す時間（次の手の前にかかる）。 */
+  reading?: Pace;
+  /** 直前まで使っていた道具。 */
+  surface?: Surface;
+}
+
+/** 決めてから終えるまでの間の手。打ち終わる・押し終わる時刻に実行する。 */
+interface Doing {
+  began: number;
+  decision: Decision;
+  excerpt: string;
+  /** 決めたときに見ていたものの全文と、その範囲。実行するときに記録へ書く。 */
+  observed: Omit<ObservationRecord, "blob"> & { text: string };
+  llm: ActorStepRecord["llm"];
+  pace: Pace;
 }
 
 /** 欠勤の控え（changes.ts が書き、Actor の状態として Checkpoint に残る）。 */
@@ -214,6 +234,11 @@ export class ActorRuntime implements EngineActor {
   }
   /** 欠勤中なら控え。いない間は takeTurn が呼ばれない（engine.suspend）。 */
   absence: Absence | null = null;
+  private doing: Doing | null = null;
+  private seen = new Set<string>();
+  private reading: Pace | null = null;
+  private surface?: Surface;
+  private pacer: Pacer;
   llmCalls = 0;
   llmWallMs = 0;
 
@@ -240,6 +265,7 @@ export class ActorRuntime implements EngineActor {
   ) {
     this.id = actor.id;
     this.custom = (ctx.actions ?? []).filter((a) => !a.people || a.people.includes(actor.id));
+    this.pacer = new Pacer(actor.tool_proficiency, [actor.pace, world.pace]);
     this.system = this.makeSystem(0);
     this.addr = world.infrastructure.workstations[actor.workstation].mail;
   }
@@ -256,7 +282,21 @@ export class ActorRuntime implements EngineActor {
     this.lastResult = [this.lastResult, `「${name}」に ${minutes} 分かかりました。`].filter(Boolean).join("\n");
   }
 
+  /** 時間切れなどで、終えられなかった手を記録に残す。 */
+  leaveUnfinished(now: number): void {
+    if (!this.doing) return;
+    const { began, decision } = this.doing;
+    this.ctx.log.fact(now, "action_unfinished", { actor: this.id, action: decision.action.type, desc: describeAction(decision.action), began });
+  }
+
+  /** 1 手は 2 回に分かれる。決めた時刻から人の時間が過ぎた後に、実行する（書いたものが届くのは、書き終わった時刻）。 */
   async takeTurn(now: number): Promise<TurnResult> {
+    if (this.doing) return this.finishAction(this.doing, now);
+    if (this.absence) return { durationMs: 0, idle: true };
+    return this.decide(now);
+  }
+
+  private async decide(now: number): Promise<TurnResult> {
     const { ctx } = this;
     const L = ctx.limits;
     if (ctx.limitHit || this.capped) return { durationMs: 0, idle: true };
@@ -298,6 +338,9 @@ export class ActorRuntime implements EngineActor {
       this.engaged = true;
       ctx.log.fact(now, "actor_woke", { actor: this.id, unread, heard: heard.length });
     }
+    let reading = this.reading ?? noPace();
+    if (newMail.length) reading = addPace(reading, this.pacer.read(newMail.map((m) => m.subject).join("\n"), "list", this.seen));
+    for (const h of heard) reading = addPace(reading, this.pacer.speak(h.text));
     // 待ちから戻ったら、開いていた画面を見直す（look を何度も挟まなくても、変化に気づける）
     let screenChanged = false;
     if (this.waited && this.lastBrowser) {
@@ -308,6 +351,7 @@ export class ActorRuntime implements EngineActor {
           screenChanged = true;
           this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot, omitted: r.result.omitted };
           this.lastWasBrowser = true;
+          reading = addPace(reading, this.pacer.read(res.snapshot, "screen", this.seen));
           let shot: string | undefined;
           if (res.screenshot_b64) shot = ctx.log.saveScreenshot(`${String(ctx.counters.step + 1).padStart(3, "0")}-${this.id}-w.jpg`, res.screenshot_b64);
           ctx.log.fact(now, "screen_changed_while_waiting", { actor: this.id, step: ctx.counters.step + 1, url: res.url, screenshot: shot, snapshot: ctx.log.blob(res.snapshot) });
@@ -390,8 +434,7 @@ export class ActorRuntime implements EngineActor {
     // 上限で考える前に止まった手は、詰まり（actor_blocked）ではない。手として数えず、止まるのは run の側が limit_exceeded で記録する
     if (!decision && usage.calls === 0 && ctx.limitHit) return { durationMs: 0, idle: true };
 
-    this.steps++;
-    const step = ++ctx.counters.step;
+    this.reading = null;
     const llm = {
       wall_ms: usage.wall,
       api_ms: usage.api || undefined,
@@ -408,20 +451,23 @@ export class ActorRuntime implements EngineActor {
     const end = full.length - (screen?.length ?? 0);
     const start = result ? full.lastIndexOf(result, end - result.length) : -1;
     const omitted = [...(screen ? this.lastBrowser?.omitted ?? [] : []), ...(this.resultGap ? [this.resultGap] : [])];
-    const capture: ObservationRecord | undefined = usage.calls ? {
-      blob: ctx.log.blob(full, screen && this.resultOf ? ctx.log.steps[this.resultOf - 1]?.snapshot : undefined),
+    const observed: Doing["observed"] = {
+      text: full,
       ...(screen ? { screen: { url: browser!.url, start: end, end: full.length } } : {}),
       ...(start >= 0 ? { resultOf: this.resultOf, result: [start, start + result!.length] as [number, number] } : {}),
       ...(!this.resultOf && this.lastRead ? { carried: this.lastRead } : {}),
       ...(heard.length ? { heard: heard.flatMap(h => h.fact ?? []) } : {}),
       ...(omitted.length ? { omitted } : {}),
-    } : undefined;
+    };
 
     if (!decision) {
+      this.steps++;
+      const step = ++ctx.counters.step;
+      this.reading = reading;
       this.consecutiveBlocked++;
       const reason = blocked ?? "llm_error";
       ctx.log.fact(now, "actor_blocked", { actor: this.id, step, reason, message: blockedMsg.slice(0, 300) });
-      ctx.log.step({ step, t: now, actor: this.id, observation_excerpt: excerpt, observation: capture, thought: "", action: null, result: `(決められなかった: ${reason})`, llm: usage.calls ? llm : null, blocked: reason });
+      ctx.log.step({ step, t: now, actor: this.id, observation_excerpt: excerpt, observation: usage.calls ? this.keepObserved(observed) : undefined, thought: "", action: null, result: `(決められなかった: ${reason})`, llm: usage.calls ? llm : null, blocked: reason });
       this.lastWasBrowser = false;
       if (this.consecutiveBlocked >= 6) {
         this.capped = true;
@@ -431,8 +477,37 @@ export class ActorRuntime implements EngineActor {
       return { durationMs: 30_000 };
     }
 
-    // ---- 動く ----
     const action = decision.action;
+    let existing: string | undefined;
+    if (action.type === "write_file") {
+      const r = await this.rpc.call("fs.read", { path: action.path }, 30_000);
+      if (r.ok && !r.result.binary) existing = String(r.result.text ?? "");
+    }
+    const pace = roundPace(addPace(reading, this.pacer.act(action, {
+      source: `${this.system}\n${observation}`,
+      screen: this.lastBrowser?.snapshot ?? "",
+      existing,
+      surface: this.surface,
+    })));
+    this.doing = { began: now, decision, excerpt, observed, llm, pace };
+    // 待つ・終えるは、決めた時から始まる（結果を読む時間は待つ間に重なり、その間の知らせにも気づける）
+    if (action.type === "wait" || action.type === "finish") return this.finishAction(this.doing, now);
+    return { durationMs: paceMs(pace), acting: true };
+  }
+
+  private keepObserved({ text, ...rest }: Doing["observed"]): ObservationRecord {
+    const { log } = this.ctx;
+    return { blob: log.blob(text, rest.screen && rest.resultOf ? log.steps[rest.resultOf - 1]?.snapshot : undefined), ...rest };
+  }
+
+  /** 終える時刻になった手を実行して、記録する。 */
+  private async finishAction({ began, decision, excerpt, observed, llm, pace }: Doing, now: number): Promise<TurnResult> {
+    const { ctx } = this;
+    this.doing = null;
+    if (ctx.signal?.aborted) return { durationMs: 0, idle: true };
+    this.steps++;
+    const step = ++ctx.counters.step;
+    const { action } = decision;
     const desc = describeAction(action);
     const before = this.lastBrowser?.snapshot ?? "";
     const out = await this.execute(action, step, now);
@@ -466,8 +541,10 @@ export class ActorRuntime implements EngineActor {
     ctx.log.step({
       step,
       t: now,
+      began,
+      pace,
       actor: this.id,
-      observation_excerpt: excerpt, observation: capture,
+      observation_excerpt: excerpt, observation: this.keepObserved(observed),
       response: ctx.log.blob(out.text),
       thought: decision.thought,
       action,
@@ -489,6 +566,8 @@ export class ActorRuntime implements EngineActor {
     this.resultGap = out.text.length > limit || out.truncated
       ? { unit: "char", start: Math.min(limit, out.text.length), end: out.truncated ? null : out.text.length } : undefined;
     this.lastResult = trunc(out.text, limit);
+    this.surface = surfaceOf(action) ?? this.surface;
+    this.reading = this.takeIn(action, out);
     const memo = out.ok ? actionMemo(action, before, this.lastBrowser?.snapshot ?? "", out.text) : undefined;
     const summary = memo && (out.kind === "browser" || action.type === "say") ? memo : `${desc} → ${out.ok ? "うまくいった" : "うまくいかなかった"}`;
     this.history.push({
@@ -508,7 +587,18 @@ export class ActorRuntime implements EngineActor {
       this.engaged = false;
       return this.rest(now);
     }
-    return { durationMs: out.ok ? durationMs(action) : 3_000, interruptible: out.interruptible };
+    return { durationMs: action.type === "wait" ? Math.max(action.minutes * 60_000, paceMs(pace)) : 0, interruptible: out.interruptible };
+  }
+
+  /** 手の結果のうち、新しく目に入ったものを読む時間。自分の書いたものは、もう見たものになる。 */
+  private takeIn(action: Action, out: ExecOutcome): Pace {
+    const own = action.type === "write_file" ? action.content : action.type === "send_mail" ? action.body : action.type === "fill" || action.type === "gui_type" ? action.text : "";
+    if (own) this.pacer.read(own, "text", this.seen);
+    // 模擬の都合で止まった手の断り書きは、人の職場には無い
+    if (out.blocked || ["say", "note", "wait", "finish"].includes(action.type)) return noPace();
+    if (out.ok && out.kind === "browser") return this.pacer.read(this.lastBrowser?.snapshot ?? "", "screen", this.seen);
+    const how = action.type === "ls" || action.type === "inbox" ? "list" : action.type === "gui_look" ? "screen" : "text";
+    return this.pacer.read(this.lastResult ?? "", how, this.seen);
   }
 
   // ------------------------------------------------------------------
@@ -834,6 +924,10 @@ export class ActorRuntime implements EngineActor {
       ...(this.resultGap ? { resultGap: this.resultGap } : {}),
       ...(this.engaged ? { engaged: true } : {}),
       ...(this.absence ? { absence: structuredClone(this.absence) } : {}),
+      ...(this.doing ? { doing: structuredClone(this.doing) } : {}),
+      ...(this.seen.size ? { seen: [...this.seen] } : {}),
+      ...(this.reading ? { reading: { ...this.reading } } : {}),
+      ...(this.surface ? { surface: this.surface } : {}),
     };
   }
 
@@ -861,6 +955,15 @@ export class ActorRuntime implements EngineActor {
     this.lastRead = s.lastRead;
     this.resultOf = undefined;
     this.absence = s.absence ? structuredClone(s.absence) : null;
+    this.doing = s.doing ? structuredClone(s.doing) : null;
+    // 親の手番号は、この試行では使わない
+    if (this.doing?.observed.resultOf) {
+      delete this.doing.observed.resultOf;
+      if (s.lastRead) this.doing.observed.carried = s.lastRead;
+    }
+    this.seen = new Set(s.seen);
+    this.reading = s.reading ? { ...s.reading } : null;
+    this.surface = s.surface;
   }
 
   /** 戻した直後、開いていたページを新しいブラウザーで開き直し、画面の一覧（ref）を今のものに揃える。 */
@@ -870,6 +973,16 @@ export class ActorRuntime implements EngineActor {
     const r = await this.rpc.call("browser.goto", { url: lb.url, screenshot: false }, 60_000);
     if (!r.ok) return { url: lb.url, ok: false };
     const res = r.result as { url: string; title: string; snapshot: string };
+    // 取りかかっていた手の番号も、同じ部品の新しい番号に直す
+    const action = this.doing?.decision.action;
+    if (action && "ref" in action && !action.type.startsWith("gui_")) {
+      const label = (l: string) => l.replace(/\[ref=[^\]]*\]/, "").trim();
+      const old = lb.snapshot.split("\n");
+      const at = old.findIndex((l) => l.includes(`[ref=${action.ref}]`));
+      const nth = old.slice(0, at).filter((l) => label(l) === label(old[at])).length;
+      const now = at < 0 ? undefined : res.snapshot.split("\n").filter((l) => label(l) === label(old[at]))[nth];
+      action.ref = /\[ref=([^\]]*)\]/.exec(now ?? "")?.[1] ?? action.ref;
+    }
     this.lastBrowser = { url: res.url, title: res.title, snapshot: res.snapshot, omitted: r.result.omitted };
     return { url: res.url, ok: true };
   }
