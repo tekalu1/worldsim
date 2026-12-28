@@ -31,7 +31,6 @@ export interface FlowMessage {
   to: string[];
   subject?: string;
   body: string;
-  step?: number;
   /** 依頼か問いの形をしている。 */
   asks: boolean;
   /** 宛先の人がそのメールを開いた時刻。 */
@@ -50,7 +49,7 @@ export interface FlowSignal {
 export interface FileTouch {
   path: string;
   /** 読み書きした人と手。 */
-  touches: { actor: string; op: "read" | "write"; t: number; tc: string; step?: number; fact?: string }[];
+  touches: { actor: string; op: "read" | "write"; tc: string; fact?: string }[];
   /** 読んだか書いた中身の先頭（文書の決まりを見るため）。 */
   content?: string;
 }
@@ -99,14 +98,14 @@ function messagesOf(trace: WorkTrace): FlowMessage[] {
   const out: FlowMessage[] = [];
   for (const p of trace.productions) {
     if (p.status !== "committed" || !p.to?.length) continue;
-    const from = p.actor ?? p.from;
+    const from = p.from ?? p.actor;
     if (!from) continue;
     const read = trace.links.filter(l => l.production === p.id && l.kind === "handoff" && l.strength === "strong")
       .map(l => trace.exposures.find(e => e.id === l.exposure)!)
       .map(e => ({ by: e.actor, tc: formatClock(e.t) }));
     const unknown = trace.expectations.some(x => x.production === p.id && trace.deliveries.some(d => d.expectation === x.id && d.result === "unknown"));
     out.push({ id: p.source.facts[0], t: p.t, tc: p.tc ?? formatClock(p.t), via: p.place.kind, from, to: p.to, subject: p.subject,
-      body: p.text, step: p.source.step, asks: !p.place.field && ASKS.test([p.subject, p.text].join(" ")), read, unknown });
+      body: p.text, asks: !p.place.field && ASKS.test([p.subject, p.text].join(" ")), read, unknown });
   }
   for (const [i, m] of out.entries()) {
     const back = out.slice(i + 1).filter(x => m.to.includes(x.from) && x.from !== m.from && x.to.includes(m.from));
@@ -120,7 +119,7 @@ function messagesOf(trace: WorkTrace): FlowMessage[] {
     const topic = topicKey(m.subject);
     const r = back.find(x => topic && x.subject && topicKey(x.subject) === topic);
     // 件名を変えて返した可能性が残る。別件を返事と断定せず、返事なしにも数えない。
-    if (!r && back.some(x => x.subject && similarity(topic, topicOf(x.subject)) >= 0.25)) m.uncertainReply = true;
+    if (!r && back.length) m.uncertainReply = true;
     if (r) m.reply = { id: r.id, by: r.from, after_min: Math.round((r.t - m.t) / MIN_MS) };
   }
   return out;
@@ -132,8 +131,7 @@ function filesOf(trace: WorkTrace): FileTouch[] {
     if (entry.place.kind !== "file" || !entry.actor) continue;
     const path = entry.place.object;
     const f: FileTouch = files.get(path) ?? { path, touches: [] };
-    f.touches.push({ actor: entry.actor, op: "status" in entry ? "write" : "read", t: entry.t, tc: formatClock(entry.t),
-      step: entry.source.step, fact: entry.source.facts[0] });
+    f.touches.push({ actor: entry.actor, op: "status" in entry ? "write" : "read", tc: formatClock(entry.t), fact: entry.source.facts[0] });
     if (entry.text) f.content = entry.text.slice(0, DOC_CHARS);
     files.set(path, f);
   }
@@ -158,7 +156,7 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
     if (!to.length) continue;
     if (m.reply && m.reply.after_min >= SLOW_REPLY_MIN) {
       out.push({ kind: "slow_reply", facts: [m.id, m.reply.id], people: [m.from, m.reply.by], text: `${name(m.from)}の用件（${m.id}）に${name(m.reply.by)}が返したのは ${m.reply.after_min} 分後（${m.reply.id}）。${ids.has(m.from) ? meanwhile(m.from, m.t, m.t + m.reply.after_min * MIN_MS) : ""}` });
-    } else if (!m.reply && !m.unknown && !m.uncertainReply && ids.has(m.from) &&
+    } else if (!m.reply && !m.unknown && !m.uncertainReply && end - m.t >= SLOW_REPLY_MIN * MIN_MS && ids.has(m.from) &&
       input.expectations.some(x => x.source.facts.includes(m.id))) {
       out.push({ kind: "no_reply", facts: [m.id], people: [m.from, ...to], text: `${name(m.from)}→${to.map(name).join("・")} の用件（${m.id}）に返事が無いまま、記録の終わりまで ${Math.round((end - m.t) / MIN_MS)} 分` });
     }
@@ -169,7 +167,7 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (!ids.has(m.from) || used.has(m.id)) continue;
-    const like = messages.slice(i + 1).filter((x) => x.from === m.from && similarity(textOf(x), textOf(m)) >= 0.3);
+    const like = messages.slice(i + 1).filter((x) => !used.has(x.id) && x.from === m.from && similarity(x.body, m.body) >= 0.3);
     if (!like.length) continue;
     for (const x of like) used.add(x.id);
     const all = [m, ...like];
@@ -201,7 +199,7 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
   for (const p of input.people) {
     const asked = messages.filter((m) => m.asks && m.to.length === 1 && m.to[0] === p.id && ids.has(m.from) && m.from !== p.id);
     const askers = [...new Set(asked.map((m) => m.from))];
-    if (asked.length < 3 && askers.length < 2) continue;
+    if (askers.length < 2) continue;
     out.push({ kind: "asked_one_person", facts: asked.map((m) => m.id), people: [p.id, ...askers], text: `${p.name}への依頼・問いが ${asked.length} 件（差出人 ${askers.map(name).join("・")}。${asked.map((m) => m.id).join(" / ")}）` });
   }
 
@@ -281,7 +279,7 @@ export function buildWorkFlow(input: WorkTrace): WorkFlow {
       signals.push({ kind: "similar_work", facts, people: [prior.actor, p.actor],
         text: `${prior.actor} と ${p.actor} が ${p.place.object} の ${p.place.field} に同じ内容を保存（${facts.join(" ")}）` });
     }
-    const previous = p.before && "value" in p.before ? p.before.value : "不明";
+    const previous = !p.before ? "不明" : p.before.kind === "empty" ? "空欄" : p.before.value;
     const shown = input.links.filter(l => l.production === p.id && l.kind === "handoff" && l.strength === "strong")
       .map(l => input.exposures.find(e => e.id === l.exposure)!)
       .map(e => `${e.actor}に提示 手${e.source.step} ${e.source.facts.join(" ")}`);
@@ -314,8 +312,9 @@ export function renderWorkFlow(flow: WorkFlow): string {
   const L: string[] = ["## 人をまたいだ用件の流れ（先頭は事実の id。時刻順）"];
   for (const m of flow.messages) {
     const read = m.read.map((r) => `${name(r.by)}が開いた ${hhmm(r.tc)}`);
-    const reply = m.reply ? `次の返し ${m.reply.id}（+${m.reply.after_min} 分）` : m.unknown ? "到達不明（課題にしない）" : m.uncertainReply ? "返事か不明（課題にしない）" : "同件の返しを確認できず";
-    L.push(`- ${m.id} ${hhmm(m.tc)} ${name(m.from)}→${m.to.map(name).join("・")} ${m.via === "mail" ? `メール「${m.subject}」` : m.via === "voice" ? "声" : "アプリ"}: ${oneLine(m.body, BODY_CHARS)} ／ ${[...read, reply].join("、")}`);
+    if (m.unknown) read.push("到達不明（課題にしない）");
+    if (m.reply) read.push(`次の返し ${m.reply.id}（+${m.reply.after_min} 分）`);
+    L.push(`- ${m.id} ${hhmm(m.tc)} ${name(m.from)}→${m.to.map(name).join("・")} ${m.via === "mail" ? `メール「${m.subject}」` : m.via === "voice" ? "声" : "アプリ"}: ${oneLine(m.body, BODY_CHARS)}${read.length ? " ／ " + read.join("、") : ""}`);
   }
   if (flow.changes.length) L.push("## 保存された変更（提示の記録がないだけでは未達としない）", ...flow.changes);
   L.push("到達不明は課題にしない。未提示・転記・似た作業は、実際の手戻り、停滞、重複などの影響と根拠を確認する。");

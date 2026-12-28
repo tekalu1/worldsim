@@ -88,7 +88,8 @@ export function capture(input: TraceInput): WorkTrace {
       const subject = String(f.subject ?? "");
       const author = f.actor ?? (f.author as string | undefined);
       if (typeof f.author_fact === "string") base.source.facts.push(f.author_fact);
-      add({ ...base, actor: author ?? null, from: author ?? who(f.from), to, subject, text,
+      // 通知の送信元と変更の書き手は別。自動送信を本人の催促に数えない。
+      add({ ...base, actor: author ?? null, from: f.actor ?? who(f.from), to, subject, text,
         basis: to.length === 1 && !String(f.by).startsWith("app") ? "addressed" : undefined,
         place: { kind: "mail", object: String(f.mail_id ?? f.id) } });
     } else if (f.type === "say" || f.type === "carried_voice") {
@@ -181,7 +182,8 @@ export function capture(input: TraceInput): WorkTrace {
         const text = field?.after ?? (a.type === "fill" ? a.text : [a.option].flat().join(", "));
         const choice = a.type === "select" || field?.type?.startsWith("select");
         const before = field?.before ?? line?.split("]: ")[1];
-        const p = add({ actor, t, order: factOrder.get(inputFact ?? result)!, source, status: "draft", place: { kind: "app", object: objectOf(screen.url), field: name },
+        const evidence = inputFact?.id ? { step, facts: [inputFact.id, ...source.facts] } : source;
+        const p = add({ actor, t, order: factOrder.get(inputFact ?? result)!, source: evidence, status: "draft", place: { kind: "app", object: objectOf(screen.url), field: name },
           text, value: value(text, choice), before: before == null ? undefined : value(before, choice) });
         pending.set(name, p);
       }
