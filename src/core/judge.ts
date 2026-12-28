@@ -76,6 +76,8 @@ const FindingSchema = z.object({
   /** 何がそうさせたか（1 件に 1 つ）と、それを防ぐために変える 1 つのこと。まとめるかどうかはこの 2 つで決める。 */
   root_cause: z.string().default(""),
   fix: z.string().default(""),
+  /** 現場の誰に、何を聞けば確かめられるか。 */
+  asks: z.array(z.object({ to: z.string().min(1), text: z.string().min(1) })).optional().catch(undefined),
   // ---- 以下は Judge の答えではなく、判定のあとに記録から計算して足すもの ----
   /** 記録から数えた遠回り: steps に挙げた手の数と、その手に使った時間（分）。 */
   detour: z.object({ steps: z.number(), minutes: z.number() }).optional(),
@@ -305,11 +307,12 @@ const FINDING_RULES = `- 画面差は同じ人の前の画面との比較（+増
   - needed_help: 越えるために、別の人（同僚・部長・情報システム）に聞いた・頼んだ。
   - detour: 越えられたが、遠回りした（無駄な手があった）。
   - minor: 小さな引っかかりで、遠回りはほぼ無い。
+- asks は、これが実際の職場でも起きているかを確かめるために、記録に出てくる誰（to は人の id）に、何を聞くか。1〜2 個。回数・時刻・場所・誰が、のように事実で答えられる問いにし、「〜は大変ですか」のように答えを誘わない。
 - signature は、別の記録の同じ摩擦と見比べるための短い名前（どこで・何をして・どうなったか。人の名前や時刻は入れない）。
 - 文の中で言葉を引くときは「」を使う（JSON の文字列に半角の引用符を入れない）。
 
 答えは JSON だけ（前後に説明を書かない）:
-{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|detour|minor","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"...","root_cause":"...","fix":"..."}]}`;
+{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|detour|minor","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"...","root_cause":"...","fix":"...","asks":[{"to":"...","text":"..."}]}]}`;
 
 const JUDGE_SYSTEM = `あなたは業務ソフトの使いやすさを調べる評価者です。ある職場で、人がソフトを使って仕事をした記録を読み、
 「仕事の進みを妨げたこと（摩擦）」を見つけて分類します。

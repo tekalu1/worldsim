@@ -20,6 +20,8 @@ export interface DoubtsOptions {
   top?: number;
   concurrency?: number;
   maxCostUsd?: number;
+  /** ほかの段と合わせて数える上限。maxCostUsd より優先する。 */
+  budget?: CostBudget;
   /** AI を差し替える（試験用）。 */
   provider?: (model: string) => LlmProvider;
   log?: (m: string) => void;
@@ -45,7 +47,7 @@ export async function doubtsInFiles(files: string[], o: DoubtsOptions = {}): Pro
     if (kind === "api" && !apiKeyFromEnv()) throw new DoubtsInputError("Claude API の鍵がありません。環境変数 WORLDSIM_ANTHROPIC_API_KEY を設定するか、--llm cli を指定してください。");
   }
   // 上限に達したら、欠けた結果を書かずに失敗にする
-  const budget = o.maxCostUsd === undefined ? undefined : new CostBudget(o.maxCostUsd);
+  const budget = o.budget ?? (o.maxCostUsd === undefined ? undefined : new CostBudget(o.maxCostUsd));
   const create = o.provider ?? ((model: string) => createProvider({ kind: o.llm, model, profile: "isolated", timeoutMs: 600_000 }));
   const [writer, second] = ["sonnet", "haiku"].map((model) => withBudget(create(model), budget, { throws: true }));
   try {

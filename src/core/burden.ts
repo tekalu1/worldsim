@@ -135,12 +135,10 @@ export function dueOf(text: string, after: number): number | undefined {
 export const hasPace = (store: RecordStore) => store.readText("resolved_world.json") !== undefined && readJsonl<ActorStepRecord>(store, "actors.jsonl").some((s) => s.pace);
 
 /** 仕事の軌跡の用件ごとの集まりを、人ごとの 1 日に並べ、両側を比べるための材料を添える。 */
-export function readWork(store: RecordStore): Work {
+export function readWork(store: RecordStore, input = recordsOf(store), trace = buildWorkTrace(input)): Work {
   const { world } = readJson<{ world: World }>(store, "resolved_world.json")!;
   const scenario = readJson<Scenario>(store, "scenario.json");
   const meta = readJson<{ app_commit?: unknown }>(store, "run_meta.json");
-  const input = recordsOf(store);
-  const trace = buildWorkTrace(input);
   const { services } = world.infrastructure;
   const work: Work = {
     world, other: JSON.stringify([services, meta?.app_commit ?? null, scenario?.events.filter((e) => (e.action as { kind: string }).kind !== "mail")]),
