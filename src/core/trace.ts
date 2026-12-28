@@ -1,6 +1,6 @@
-import { activity, capture, recordsOf, type TraceInput } from "./trace-input.ts";
-import type { Action } from "./actions.ts";
-import { addPace, noPace, type Pace } from "./pace.ts";
+import { capture, recordsOf, type TraceInput } from "./trace-input.ts";
+import { segments } from "./trace-segments.ts";
+import type { Pace } from "./pace.ts";
 import type { RecordStore } from "./store.ts";
 
 /** 参照は試行内で一意。時刻は仮想ミリ秒、同時刻は order 順。 */
@@ -79,13 +79,27 @@ export interface Demand {
   /** ほかの用件をはさんで、戻ってきた回数。 */
   returns: number;
 }
+/** 用件。きっかけの連絡 1 つと、そこから続いたやり取り。messages は、その連絡（Production の id）。 */
+export interface Case { key: string; title: string; messages: string[] }
+/** 1 つの用件に、続けて当たった 1 回分。 */
+export interface Span {
+  from: number;
+  to: number;
+  pace: Pace;
+  /** 画面の外の仕事（分と名前）。 */
+  work: { name: string; min: number }[];
+  /** この回で初めて当たった連絡が届いた時刻。 */
+  arrived?: number;
+  /** 何も届かないまま、自分で待って戻った長さ。 */
+  waited: number;
+}
+/** 1 人が、1 つの用件に当たった手の集まり。case が null なら、連絡に始まらない自分の仕事。 */
 export interface Segment {
   id: string;
   actor: string;
-  steps: number[];
-  work: string | null;
   case: string | null;
-  assigned_by: "object" | "message" | "none";
+  steps: number[];
+  spans: Span[];
   demand: Demand;
 }
 export interface WorkTrace {
@@ -100,6 +114,7 @@ export interface WorkTrace {
   copies: Copy[];
   expectations: Expectation[];
   deliveries: Delivery[];
+  cases: Case[];
   segments: Segment[];
   gaps: { actor?: string; from: number; to: number; what: string; step?: number }[];
 }
@@ -181,34 +196,6 @@ function deliveries(trace: WorkTrace, input: TraceInput) {
       trace.deliveries.push(seen ? { expectation: id, result: "seen", exposure: seen.id, after_ms: seen.t - p.t }
         : gap || cut || ambiguous ? { expectation: id, result: "unknown", reason: gap ? gap.what === "omitted" ? "omitted" : "not_recorded" : cut ? "run_ended" : "ambiguous" }
         : { expectation: id, result: "not_seen", until: trace.until });
-    }
-  }
-}
-
-function segments(trace: WorkTrace, input: TraceInput) {
-  const last = new Map<string, Segment>();
-  for (const s of input.steps) {
-    const { actor, step } = s;
-    const shown = trace.exposures.filter(x => x.source.step === step);
-    const written = trace.productions.filter(x => x.source.step === step && x.actor === actor);
-    const place = written.find(x => x.place.field)?.place ?? written[0]?.place ?? shown.at(-1)?.place;
-    const { key, message } = activity(s, place);
-    const previous = last.get(actor);
-    let seg = key ? trace.segments.find(x => x.actor === actor && x.case === key) : undefined;
-    if (!seg) {
-      seg = { id: "s" + trace.segments.length, actor, steps: [], case: key, work: null, assigned_by: !key ? "none" : message ? "message" : "object",
-        demand: { pace: noPace(), wait: 0, away: 0, returns: 0 } };
-      trace.segments.push(seg);
-    }
-    const d = seg.demand;
-    if (previous && previous !== seg && seg.steps.length) d.returns++;
-    last.set(actor, seg);
-    seg.steps.push(step);
-    if (s.pace) d.pace = addPace(d.pace, s.pace);
-    if ((s.action as Action | null)?.type === "wait") d.wait += (input.steps.find(x => x.actor === actor && x.step > step)?.began ?? trace.until) - s.t;
-    for (const f of input.facts) if (f.type === "work_time" && f.actor === actor && f.t === s.t) {
-      seg.work = String(f.name);
-      d.away += Number(f.minutes) * 60_000;
     }
   }
 }

@@ -1,5 +1,6 @@
 // Run（N 試行）の分析: 試行ごとの分析 → 評価役 → 再現の手順（渡されれば）→ 数の集計。置き場の口だけで読み書きする。
 import { analyzeStore, type Metrics } from "./analyze.ts";
+import { burdenLines, hasPace, readWork, summarizeBurden, type BurdenSummary } from "./burden.ts";
 import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
 import { CAUSE_TEXT, causeText, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
 import type { LlmProvider } from "./llm.ts";
@@ -47,6 +48,8 @@ export interface SpecsSummary {
 export interface RunAnalysis<S extends SpecsSummary | Omit<SpecsSummary, "llm"> = Omit<SpecsSummary, "llm">> {
   aggregate: RunAggregate;
   clusters: Cluster[];
+  /** 手間と疲れ（課題とは別の種類。原因の分類には入れない）。人の時間が記録に無ければ無い。 */
+  burden?: BurdenSummary;
   specs: S | null;
 }
 
@@ -140,7 +143,7 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
   const sp = o.specs ? await o.specs(j) : null;
   const runId = store.label.split(/[\\/]/).filter(Boolean).pop() ?? store.label;
   const ag = aggregate(runId, ms, j, sp);
-  const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null };
+  const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, ...(trials.every(hasPace) ? { burden: summarizeBurden(trials.map(readWork)) } : {}), specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null };
   writeJson(store, "analysis.json", out);
   store.write("digest.md", renderRunDigest(store.label, out, j));
   return out;
@@ -198,6 +201,12 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     L.push(`## 模擬の都合で起きたもの（課題の数に入れない、${artifacts.length} まとまり）`);
     L.push("");
     for (const c of artifacts) L.push(`- ${c.id}. ${c.title} — ${occurrenceText(c)}`);
+  }
+  if (a.burden) {
+    const cell = (s: string) => s.replace(/\|/g, "｜").replace(/\s+/g, " ");
+    L.push("", "## 手間と疲れ", "", ...burdenLines(a.burden), "");
+    L.push("| 人 | 用件 | 分 | 読んだ字 | 打った字 | うち写した字 | 探した場所 | 切り替え | 割り込み | 待ち（分） | 席を離れた仕事（分） |", "|---|---|---|---|---|---|---|---|---|---|---|");
+    for (const c of a.burden.cases) L.push(`| ${[c.actor, cell(c.title), c.minutes, c.read_chars, c.typed_chars, c.copied_chars, c.scanned, c.switches, c.interruptions, c.waited_min, c.away_min].join(" | ")} |`);
   }
   if (a.specs) {
     // specs の理由は JSON の値なので、ここで読む書き方にする

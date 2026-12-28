@@ -175,6 +175,8 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 | `tokens {actor_input, actor_output, actor_cache_creation, actor_cache_read}` | Actor のトークン |
 | `llm_calls {actor, ai_stand_in, judge, spec}` | 呼んだ回数 |
 
+`burden`: 手間と疲れ（課題とは別の種類）。`{trials, total, range, worked, extra /* 疲れで増えた分の内訳 */, longest, breaks, late, interruptions, cases: {actor, title, minutes, read_chars, typed_chars, copied_chars, scanned, switches, interruptions, waited_min, away_min}[]}`。値は試行の中央値で、時間は分。`interruptions` は速い人から遅い人までの平均の回数。`digest.md` にも係数の幅と出どころを付けて出す。
+
 `clusters`: §4 の `Cluster[]`。`specs`: §6 の `SpecsReport`（`--specs none` なら null）。
 
 ## 6. `specs/results.json`
@@ -202,6 +204,7 @@ CompareResult {
   decision: { result: "yes"|"no"|"check"|"unknown", text, rows: {label, items: {text, count?, severity?}[], more}[] },  // 入れ替えてよいか。ほかの値だけから作る。compare.md と画面は読むたびに作り直す
   metrics: {name, a, b, delta /* b−a */, better: "a"|"b"|"same"|null, verdict: "better"|"worse"|"unclear", p, more_runs?, note}[],
   goals: {name, a: {k, n}, b: {k, n}, p, verdict: "better"|"worse"|"unclear", more_runs?: number|null}[],
+  burden?: { verdict: "a"|"b"|"same"|"unclear", p, a: S, b: S, reasons: {kind, minutes /* B−A */, text}[] },  // 手間と疲れ。S は analysis.json の burden と同じ形（量をそろえた後の値）。人の時間が記録に無ければ無い
   frictions: {
     status: "resolved"|"reduced"|"unclear"|"increased"|"new"|"scene_gone"|"scene_new"|"unchecked",
     scene_gone?: {a, b, p, note},
@@ -220,7 +223,7 @@ CompareResult {
 - 判定の考え方は [`architecture.md`](architecture.md) の「比べ方」。
 - 照合または見直しの呼び出しに失敗した場合は比較を中止する。答えの欠けだけなら、その課題を不明として扱う。
 - `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", facts, reason}[], llm}`。
-- `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`（小さいほど良い）。
+- `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`・`burden`（手間と疲れの合計。分。量をそろえた後の値）（小さいほど良い）。
 - `scene_new` は A が未到達で B で発生し、未到達を含めると差がある場合。以前からあった問題かもしれないので、単独では入れ替え前の確認を促す。差が言えない場合も確認候補に出す。逆向きの `scene_gone` は B が未到達で、解消とは断定しない。
 - それぞれ同名の項目の `a` と `b` は不明を除き未到達を含む分母、`p` はその検定の値、`note` は確認の理由。通常の発生割合は到達した回だけで計算する。
 - `frictions`: 見直す比較（`--match llm`）では、A と B のまとまりは全部 LLM に確かめ、同じ課題だけを組にする。原因の鍵（`cause_key`）は粗いので、鍵だけではまとめない。これは同じ課題を 2 回見直さないためで、解消・新規はここでは決めない。

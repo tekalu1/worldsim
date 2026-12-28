@@ -5,6 +5,7 @@
 import { askJson } from "./judge-json.ts";
 import { extractJson } from "./actions.ts";
 import { computeMetrics, readRunMeta, type Metrics } from "./analyze.ts";
+import { burdenLines, compareBurden, hasPace, readWork, type BurdenResult } from "./burden.ts";
 import { extractCauseKey, type CauseHints } from "./cause-key.ts";
 import { requireJudged, trialStores, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
@@ -98,6 +99,8 @@ export interface CompareResult {
   decision: { result: "yes" | "no" | "check" | "unknown"; text: string; rows: DecisionRow[] };
   metrics: (MetricDiff & { verdict: Better; p: number; more_runs?: number | null })[];
   goals: GoalRow[];
+  /** 手間と疲れの、理由と内訳（判定は metrics の burden と同じ）。人の時間が記録に無ければ無い。 */
+  burden?: BurdenResult;
   frictions: IssueRow[];
   match: { method: MatchOutcome["method"]; model?: string; provider?: string; cost_usd: number; decisions?: MatchDecision[]; groups?: MatchOutcome["groups"] };
   recheck: { model: string; provider: string; calls: number; cost_usd: number; unknown: number } | null;
@@ -513,6 +516,17 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     return { ...m, ...(verdict !== "unclear" ? { better: verdict === "better" ? ("b" as const) : ("a" as const) } : {}), p: round(numberTests[i].p, 4), verdict };
   });
 
+  // 手間と疲れは、用件ごとの量をそろえてから合計の 1 本で比べる（burden.ts）。ほかの数とは分けて判定する
+  const burden = [...trialsA, ...trialsB].every(hasPace) ? compareBurden(trialsA.map(readWork), trialsB.map(readWork)) : undefined;
+  if (burden) {
+    const sure = burden.verdict === "a" || burden.verdict === "b";
+    metrics.push({
+      ...metric("burden", burden.a.total, burden.b.total, sure ? burden.reasons.map((r) => r.text).join(" ／ ") : burden.verdict === "same" ? "どの回どうしの差も 5% 以内で、差は無い" : "まだ言えない"),
+      p: round(burden.p, 4),
+      verdict: burden.verdict === "b" ? "worse" : burden.verdict === "a" ? "better" : "unclear",
+    });
+  }
+
   // 進み具合は試行数が違っても比べられるよう、実数と割合の向きを示す。
   const progress = (label: string, { a, b }: RateRow) => {
     const change = !a.n || !b.n ? "比較できない" : b.k * a.n < a.k * b.n ? "割合が低下" : "割合は低下なし";
@@ -557,6 +571,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     decision: decide({ frictions, goals: goalRows, metrics, recheck, target: o.target }),
     metrics,
     goals: goalRows,
+    ...(burden ? { burden } : {}),
     frictions,
     match: { method, ...(method === "cause+llm" || method === "llm" ? { model: o.model, provider: llm?.name } : {}), cost_usd: round(cost, 5), decisions, ...(Object.keys(groups.a).length || Object.keys(groups.b).length ? { groups } : {}) },
     recheck,
@@ -579,6 +594,7 @@ const METRIC_LABEL: Record<string, string> = {
   app_error_rate: "アプリのエラーの割合",
   outside_target_rate: "対象の外に出た割合",
   retries_total: "やり直しの回数（合計）",
+  burden: "手間と疲れ（分）",
 };
 
 const newlyReached = ({ a, b }: NonNullable<IssueRow["counts"]>) => !a.reached && a.not_reached > 0 && b.k > 0;
@@ -713,6 +729,16 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   L.push("|---|---|---|---|---|");
   for (const m of r.metrics) L.push(`| ${BETTER_LABEL[m.verdict]}${m.more_runs !== undefined ? "<br>" + moreText(m.more_runs) : ""} | ${METRIC_LABEL[m.name] ?? m.name}${m.note ? `<br><small>${m.note}</small>` : ""} | ${fmt(m.a)} | ${fmt(m.b)} | ${fmt(m.delta)} |`);
   L.push("");
+  if (r.burden) {
+    const { verdict } = r.burden;
+    L.push("## 手間と疲れ");
+    L.push("");
+    L.push(`**${verdict === "same" ? "差は無い。" : verdict === "unclear" ? "どちらが重いかは、まだ言えない。" : `${verdict.toUpperCase()} の方が重い。`}**`);
+    L.push("");
+    for (const x of r.burden.reasons) L.push(`- ${x.minutes ? `B−A ${x.minutes > 0 ? "+" : ""}${x.minutes} 分: ` : ""}${cell(x.text)}`);
+    for (const side of ["a", "b"] as const) L.push("", `${side.toUpperCase()} の内訳:`, "", ...burdenLines(r.burden[side]));
+    L.push("");
+  }
   L.push("## 数え方");
   L.push("");
   L.push(
@@ -722,6 +748,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   );
   if (r.target) L.push(`- 指定課題 ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);
   L.push(`- 「差がある」は、割合は Fisher の正確な検定、数は順位の和の並べ替え検定で、まとめて比べる分を補正して決める（偶然の差を差と言う割合は、合わせて ${Math.round((Q_RATES + Q_NUMBERS) * 100)}% 以下）。`);
+  if (r.burden) L.push(`- 手間と疲れは、両側で同じ物を渡された用件の量を中央値にそろえてから、合計だけを別に検定する（基準 ${Q_NUMBERS}）。係数と人の速さの幅のどこを取っても向きが同じときだけ、重いと言う。`);
   L.push(`- 「言い切るには」は、今の割合のまま起き続けるとして、${Math.round(POWER * 100)}% の確からしさで差を言える回数。`);
   const merged = r.frictions.filter((f) => f.match);
   if (merged.length) {

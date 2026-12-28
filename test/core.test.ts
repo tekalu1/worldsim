@@ -378,8 +378,6 @@ test("用件ごとの時間と量は、手の記録の内訳の合計と同じ",
   const { segments } = buildWorkTrace(store);
   const sum = segments.map(x => x.demand.pace).reduce(addPace, noPace());
   assert.deepEqual(sum, r.steps.map(s => s.pace ?? noPace()).reduce(addPace, noPace()));
-  const a = segments.find(x => x.case === "/mnt/shared/a.txt")!;
-  assert.deepEqual([a.steps, a.demand.returns], [[1, 4], 1]);
   assert.equal(segments.reduce((n, x) => n + x.demand.wait, 0), 10 * 60_000);
 });
 

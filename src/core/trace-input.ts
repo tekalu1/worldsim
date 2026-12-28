@@ -19,14 +19,6 @@ export function recordsOf(store: RecordStore): TraceInput {
 
 const objectOf = (url: string) => url.split(/[?#]/)[0].replace(/\/$/, "");
 
-/** 手を、どの用件の集計に入れるか。 */
-export function activity(s: ActorStepRecord, fallback?: Place) {
-  const a = s.action as Action | null;
-  const key = a?.type === "read_file" ? file(a.path) : a?.type === "read_mail" ? a.id
-    : a?.type === "goto" ? objectOf(a.url)
-    : fallback && fallback.kind !== "observation" ? fallback.object : null;
-  return { key, message: a?.type === "read_mail" };
-}
 function mentions(text: string, name: string): boolean {
   return text.normalize("NFKC").split("@").slice(1)
     .some(part => part.startsWith(name) && !/[A-Za-z0-9_-]/.test(part[name.length] ?? ""));
@@ -49,7 +41,7 @@ export function capture(input: TraceInput): WorkTrace {
   const { people, facts, steps, store } = input;
   const meta = store && readJson(store, "run_meta.json");
   const until = Math.max(0, ...facts.map(f => f.t), ...steps.map(s => s.t));
-  const trace: WorkTrace = { version: 1, trial: meta?.trial ?? null, until, people, actions: [], exposures: [], productions: [], links: [], copies: [], expectations: [], deliveries: [], segments: [], gaps: [] };
+  const trace: WorkTrace = { version: 1, trial: meta?.trial ?? null, until, people, actions: [], exposures: [], productions: [], links: [], copies: [], expectations: [], deliveries: [], cases: [], segments: [], gaps: [] };
   const who = (s: unknown) => people.find(p => p.mail && p.mail.toLowerCase() === String(s).toLowerCase())?.id ?? String(s);
   const byStep = new Map(steps.map(s => [s.step, s]));
   const groups = new Map<number, FactBase[]>();
