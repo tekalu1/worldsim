@@ -106,6 +106,32 @@ test("次に来た別件の連絡を返事にせず、似た件名なら返事�
   assert.equal(of(flow.signals, "no_reply").length, 0);
 });
 
+test("別件名での折り返し・終了直前の依頼・同じ相手との往復を未回答や集中としない", () => {
+  const r = record();
+  r.mail(0, "sato", ["tanaka"], "会議室を予約してください", "来週の会議の会場をお願いします");
+  r.step(1, "tanaka", { type: "wait", minutes: 1 });
+  r.mail(2, "tanaka", ["sato"], "予約結果", "第一会議室が取れました");
+  r.mail(50, "sato", ["tanaka"], "参加人数", "椅子は足りますか？");
+  r.mail(51, "sato", ["tanaka"], "備品", "時計もありますか？");
+  r.step(52, "tanaka", { type: "finish" });
+  r.fact(55, "run_finished", {});
+  const flow = r.flow();
+  assert.equal(of(flow.signals, "no_reply").length, 0);
+  assert.equal(of(flow.signals, "asked_one_person").length, 0);
+  assert.doesNotMatch(renderWorkFlow(flow), /返しを確認できず/);
+});
+
+test("同じ書き手の変更をアプリが繰り返し知らせても本人の再送にしない", () => {
+  const r = record();
+  for (const min of [5, 10]) r.fact(min, "mail_sent", {
+    by: "app", author: "sato", from: "notice@example.test", to: [address("tanaka")],
+    subject: "会議室の予約", body: "利用時間が変更されました", mail_id: "n" + min,
+  });
+  const flow = r.flow();
+  assert.equal(flow.messages.length, 2);
+  assert.equal(of(flow.signals, "resent").length, 0);
+});
+
 test("同じ内容の送り直しと、別の人への聞き直しを分けて挙げる", () => {
   const r = record();
   const first = r.mail(0, "sato", ["tanaka"], "交通費の締め日", "今月の交通費の締め日を教えてください");

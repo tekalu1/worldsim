@@ -42,6 +42,7 @@ const GRADER_SYSTEM = `あなたは答え合わせの係です。職場の記録
 
 async function recordCase(c) {
   const dir = caseDir(o.out, c.name);
+  if (!record && fs.existsSync(path.join(dir, "trial-01", "facts.jsonl"))) return dir;
   if (c.screen) {
     const store = fsStore(path.join(dir, "trial-01"));
     const url = "http://portal/";
@@ -53,7 +54,6 @@ async function recordCase(c) {
     store.write("snapshots/001-staff.txt", [c.title, url, "", c.screen].join("\n"));
     return dir;
   }
-  if (!record && fs.existsSync(path.join(dir, "trial-01", "facts.jsonl"))) return dir;
   fs.rmSync(dir, { recursive: true, force: true });
   for (let t = 1; t <= c.trials; t++) {
     const r = await runTrial(c, { llm: llm(o["actor-model"], 120_000), store: fsStore(path.join(dir, `trial-0${t}`)), trial: t });

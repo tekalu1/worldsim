@@ -12,7 +12,6 @@ export interface Place {
 export type FieldValue =
   | { kind: "text" | "identifier" | "choice" | "date"; value: string }
   | { kind: "number"; value: string; unit?: string }
-  | { kind: "boolean"; value: boolean }
   | { kind: "empty" };
 
 export interface Source { facts: string[]; step?: number }
@@ -24,7 +23,6 @@ interface Entry {
   source: Source;
   place: Place;
   text: string;
-  value?: FieldValue;
 }
 export interface Exposure extends Entry {
   actor: string;
@@ -37,8 +35,9 @@ export interface Exposure extends Entry {
 }
 export interface Production extends Entry {
   actor: string | null;
+  value?: FieldValue;
   before?: FieldValue;
-  status: "draft" | "committed" | "unknown";
+  status: "draft" | "committed";
   to?: string[];
   subject?: string;
   /** 根拠付きの宛先だけを到達の判定に使う。 */
@@ -49,8 +48,7 @@ export interface Production extends Entry {
 export type Match =
   | { by: "id" | "state" | "file_copy" }
   | { by: "exact"; chars: number }
-  | { by: "atoms"; atoms: string[] }
-  | { by: "ai"; quotes: [string, string] };
+  | { by: "atoms"; atoms: string[] };
 export interface Link {
   production: string;
   exposure: string;
@@ -63,8 +61,7 @@ export interface Expectation {
   id: string;
   production: string;
   to: string;
-  due: number | null;
-  basis: "addressed" | "assigned" | "rule" | "asked";
+  basis: "addressed" | "assigned" | "rule";
   source: Source;
 }
 export type Delivery =
@@ -72,7 +69,7 @@ export type Delivery =
   | { expectation: string; result: "not_seen"; until: number }
   | { expectation: string; result: "unknown"; reason: "omitted" | "not_recorded" | "run_ended" | "ambiguous" };
 export interface Demand {
-  time: Partial<Record<"read" | "type" | "think" | "operate" | "wait" | "work", { ms: number; basis: "measured" | "assumed" }>>;
+  time: Partial<Record<"read" | "type" | "operate" | "wait" | "work", { ms: number; basis: "measured" | "assumed" }>>;
   chars: { shown: number; repeated: number; typed: number; copied: number };
   counts: { places: number; switches: number; interruptions: number };
 }
@@ -100,9 +97,6 @@ export interface WorkTrace {
   segments: Segment[];
   gaps: { actor?: string; from: number; to: number; what: string; step?: number }[];
 }
-
-/** 候補の両側に実在する引用を返す。これだけでは到達の根拠にしない。 */
-export type ReviewCandidate = (written: Production, shown: Exposure) => Promise<[string, string] | null>;
 
 const clean = (s: string) => s.normalize("NFKC").replace(/[\s\p{P}]/gu, "");
 const earlier = (a: Entry, b: Entry) => a.t < b.t || (a.t === b.t && a.order < b.order);
@@ -165,19 +159,6 @@ function connect(trace: WorkTrace) {
   }
 }
 
-/** 将来の意味照合用。引用を検査しても弱い候補のままにし、到達判定を変えない。 */
-export async function reviewCandidates(trace: WorkTrace, review: ReviewCandidate): Promise<Link[]> {
-  const out: Link[] = [];
-  for (const link of trace.links.filter(l => l.match.by === "atoms")) {
-    const p = trace.productions.find(x => x.id === link.production)!;
-    const e = trace.exposures.find(x => x.id === link.exposure)!;
-    const quotes = await review(p, e);
-    if (quotes && quotes[0].trim() && quotes[1].trim() && p.text.includes(quotes[0]) && e.text.includes(quotes[1]))
-      out.push({ ...link, match: { by: "ai", quotes }, strength: "weak" });
-  }
-  return out;
-}
-
 function deliveries(trace: WorkTrace, input: TraceInput) {
   const stop = input.facts.find(f => f.type === "run_finished")?.reason;
   for (const p of trace.productions) {
@@ -185,7 +166,7 @@ function deliveries(trace: WorkTrace, input: TraceInput) {
     for (const to of p.to ?? []) {
       if (to === p.actor || !trace.people.some(x => x.id === to)) continue;
       const id = "d" + trace.expectations.length;
-      trace.expectations.push({ id, production: p.id, to, due: null, source: p.source, basis: p.basis });
+      trace.expectations.push({ id, production: p.id, to, source: p.source, basis: p.basis });
       const seen = trace.exposures.find(e => e.actor === to && trace.links.some(l => l.production === p.id && l.exposure === e.id && l.strength === "strong"));
       const gap = trace.gaps.find(g => (!g.actor || g.actor === to) && g.to >= p.t);
       const chance = trace.exposures.some(e => e.actor === to && earlier(p, e));

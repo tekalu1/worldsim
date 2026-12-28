@@ -1,7 +1,7 @@
 // 中核だけ（コンテナも AI も使わない）で、世界を最後まで流す。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildWorkTrace, reviewCandidates } from "../src/core/trace.ts";
+import { buildWorkTrace } from "../src/core/trace.ts";
 import { buildWorkFlow, hasExchange, renderWorkFlow } from "../src/core/work-flow.ts";
 import { readBlob, RunLog } from "../src/core/records.ts";
 import { judgeTrial } from "../src/core/judge.ts";
@@ -329,9 +329,6 @@ test("名前が一覧に並ぶだけでは引き取りを確認できない。�
   }
   const trace = await booking("atoms");
   assert.ok(trace.links.some(l => l.match.by === "atoms" && l.strength === "weak"));
-  assert.deepEqual(await reviewCandidates(trace, async () => ["ない文", "ない文"]), []);
-  const checked = await reviewCandidates(trace, async () => ["予約 AB-504", "AB-504 を"]);
-  assert.equal(checked[0]?.strength, "weak");
   assert.ok(!renderWorkFlow(buildWorkFlow(trace)).includes("に提示 手"));
 });
 
