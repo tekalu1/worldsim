@@ -24,6 +24,7 @@ import {
 import type { ResolvedWorld } from "../load.ts";
 import type { PleiadConfigAction } from "../parts/pleiad.ts";
 import { AiRelay, cannedReply, relayPrompt, relaySystem, type RelayRequest } from "../standin.ts";
+import { BusyClock } from "./busy-clock.ts";
 import type { Infra, StepResult } from "./infra.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -53,6 +54,8 @@ export const DOCKER_EVENT_KINDS: ReadonlySet<string> = new Set(["pleiad_config",
 export class DockerEnvironment implements Environment {
   readonly eventKinds = DOCKER_EVENT_KINDS;
   private relay: AiRelay | null = null;
+  /** web.busy を書いたアプリがある世界だけ。 */
+  private busyClock: BusyClock | null = null;
   private infraOk = false;
   private lastPressWall = 0;
   private downMs: number | null = null;
@@ -78,10 +81,14 @@ export class DockerEnvironment implements Environment {
   }
 
   private midnight = 0;
+  private worldNow = 0;
   private readonly unsynced = new Set<string>();
 
   async setTime(now: number): Promise<void> {
+    // 合わせる前に起きていた通信などの出来事も、この応答で届く（前の時刻の事実として残す）
     await this.o.infra.setClock(this.midnight + now);
+    this.worldNow = now;
+    this.busyClock?.advanced(now);
   }
 
   private async checkClocks(run: RunHandle, names?: string[]): Promise<void> {
@@ -227,10 +234,35 @@ export class DockerEnvironment implements Environment {
 
   // ---- AI の代役（relay / canned） ----
   async attach(run: RunHandle): Promise<void> {
+    this.worldNow = run.now();
+    this.o.infra.onEvents = (wsId, events) => {
+      const actor = this.o.rw.world.actors.find((a) => a.workstation === wsId)?.id;
+      for (const { ts, type, ...rest } of events) run.log.fact(this.worldNow, type, { actor, browser_ts: ts, ...rest });
+    };
+    await this.startBusyClock(run);
     const si = this.o.infra.standIn;
     if (!si) return;
     await this.startRelay(run);
     run.log.fact(run.startMs, "ai_stand_in_ready", { mode: si.mode });
+  }
+
+  /** 裏で処理をするアプリ（web.busy）がある世界だけ、時計を本物の時間に合わせる仕組みを始める。 */
+  private async startBusyClock(run: RunHandle): Promise<void> {
+    const { infra, rw } = this.o;
+    const apps = Object.fromEntries(Object.entries(infra.apps).flatMap(([id, a]) => (a.web.busy ? [[id, a.web.busy]] : [])));
+    if (!Object.keys(apps).length) return;
+    for (const [id, busy] of Object.entries(apps)) {
+      if ((await infra.appBusy(id)) !== "broken") continue;
+      this.o.signal?.throwIfAborted();
+      throw new Error(`${id} の web.busy のコマンドを、コンテナ ${busy.container} の中で動かせない: ${busy.command.join(" ")}\n直し方: そのコンテナの中にあるコマンドを書く（処理中なら終了コード 0、そうでなければ 1）`);
+    }
+    for (const id of new Set(rw.world.actors.map((a) => a.workstation))) await infra.rpc(id).call("sys.watch_screen");
+    this.busyClock = new BusyClock({
+      apps,
+      check: (id) => infra.appBusy(id),
+      changed: async (id) => Boolean((await infra.rpc(id).call("sys.screen_changed", {}, 20_000)).result?.changed),
+      run,
+    });
   }
 
   private async startRelay(run: RunHandle): Promise<void> {
@@ -275,15 +307,17 @@ export class DockerEnvironment implements Environment {
     await this.relay.start();
   }
 
-  onBrowserAction(): void {
+  onBrowserAction(actorId: string): void {
     this.lastPressWall = Date.now();
+    this.busyClock?.pressed(actorId);
   }
 
-  /** AI の代役の返事が終わるのを待つ。待ったら true（予定が変わったかもしれない）。 */
-  async settle(): Promise<boolean> {
+  /** アプリの裏の処理と AI の代役の返事を待つ。待ったら true（予定が変わったかもしれない）。時刻を渡さなければ、代役の返事だけを待つ。 */
+  async settle(now?: number, next?: number): Promise<boolean> {
     const since = Date.now() - this.lastPressWall;
     // 押してから、依頼が中継に届くまで・アプリが通知のメールを出すまでの間
     if (since < 1000) await sleep(1000 - since);
+    if (this.busyClock && now !== undefined && next !== undefined && (await this.busyClock.tick(now, next))) return true;
     if (!this.relay?.busy) return false;
     await this.relay.settle();
     await sleep(800); // 返事が画面に流れ終わるまで
@@ -336,6 +370,8 @@ export class DockerEnvironment implements Environment {
   }
 
   finishing(run: RunHandle, now: number): void {
+    this.o.infra.onEvents = undefined;
+    this.busyClock?.close();
     for (const s of this.o.checkpoints?.plan.untaken() ?? []) run.log.fact(now, "checkpoint_missed", { id: s.id, reason: "Run が終わるまでに条件に当たらなかった" });
   }
 
@@ -411,6 +447,7 @@ export class DockerEnvironment implements Environment {
       app_image: infra.appImages()[infra.pleiadId] ?? Object.entries(infra.appImages()).map(([svc, image]) => `${svc}=${image}`).join(" "),
       ai_stand_in: si ? { mode: si.mode, label: si.label, model: relayLlm && si.mode === "relay" ? si.model : null, provider: relayLlm?.name ?? null, ...this.ai } : null,
       unsynced_clocks: [...this.unsynced],
+      ...(this.busyClock?.gaveUp.size ? { busy_wait_limits: [...this.busyClock.gaveUp] } : {}),
       infra: { ...infra.timings, teardown_ms: this.downMs },
       branch: restore ? ({ ...restore.branch, restore: this.restoreInfo } as any) : null,
       checkpoints: this.taken.map((m) => ({

@@ -101,6 +101,10 @@ export interface RunHandle {
   readonly actors: readonly ActorRuntime[];
   now(): number;
   wake(actorId: string, at?: number, opts?: { onlyWaiting?: boolean }): void;
+  /** wait で待っている人か（終えた人・手の途中の人は違う）。 */
+  isWaiting(actorId: string): boolean;
+  /** settle の中で、次の予定を越えない所まで世界の時計を進める。 */
+  passTo(at: number): Promise<void>;
   snapshot(): RunSnapshot;
   say(message: string): void;
 }
@@ -146,9 +150,12 @@ export interface Environment {
   /** 出来事と人物を積んだ後、時計を回す前。 */
   afterSetup?(run: RunHandle): Promise<void>;
   /** 人が画面を操作した。 */
-  onBrowserAction?(): void;
-  /** 世界の側の返事が終わるのを待つ。待ったら true（予定が変わったかもしれない）。 */
-  settle?(): Promise<boolean>;
+  onBrowserAction?(actorId: string): void;
+  /**
+   * 時計を now から next へ進める前に、世界の側の返事や処理を待つ。next は次に飛ぶ先（予定が無ければ Infinity）。
+   * 待ったら true（予定が変わったか、時計が進んだかもしれない）。もう一度呼ばれる。
+   */
+  settle?(now: number, next: number): Promise<boolean>;
   /** 世界が静止した所（控えを取る）。"again" はもう一度、null は続ける、ほかの文字列はその理由で止める。 */
   atRest?(run: RunHandle, now: number, next: EngineNext | null): Promise<StopReason | "again" | null>;
   /** 出来事を起こした。 */

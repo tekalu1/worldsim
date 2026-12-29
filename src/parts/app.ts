@@ -72,6 +72,17 @@ export const ReadySchema = z
   .prefault({});
 export type Ready = z.infer<typeof ReadySchema>;
 
+/** 裏で処理をしている最中かの確かめ。処理中の間は、世界の時計を本物の時間に合わせて進める。 */
+export const BusySchema = z.strictObject({
+  /** コンテナの中で動かすコマンド。終了コード 0 なら処理中。 */
+  command: z.array(z.string().min(1)).min(1),
+  /** 動かすコンテナ（省くと画面のコンテナ）。 */
+  in: z.string().optional(),
+  /** 1 続きの処理を待つ上限（本物の秒）。 */
+  timeout: z.number().int().min(10).max(3600).default(900),
+});
+export type Busy = z.infer<typeof BusySchema>;
+
 const ContainersSchema = z.record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/), z.unknown()).default({});
 
 export const AppServiceSchema = z.strictObject({
@@ -93,6 +104,7 @@ export const AppServiceSchema = z.strictObject({
     /** 画面の URL のパス。 */
     path: z.string().startsWith("/").default("/"),
     ready: ReadySchema,
+    busy: BusySchema.optional(),
   }),
   /** 世界を立てるとき、アプリを起こす前にボリュームへ置くファイル（分岐では置かない）。 */
   seed: z.array(SeedSchema).default([]),
@@ -118,7 +130,7 @@ export interface AppVersion {
 
 /** 実行環境が立てるアプリ。パスは絶対、版は解決済み。resolved_world.json にそのまま残る。 */
 export interface AppSpec {
-  web: { container: string; port: number; path: string; ready: ReadySpec };
+  web: { container: string; port: number; path: string; ready: ReadySpec; busy?: BusySpec };
   containers: Record<string, ContainerSpec>;
   seed: Seed[];
   setup: Step[];
@@ -136,6 +148,13 @@ export interface ReadySpec {
   path: string;
   status: number[];
   text?: string;
+  timeout: number;
+}
+
+export interface BusySpec {
+  command: string[];
+  /** コマンドを動かすコンテナ。 */
+  container: string;
   timeout: number;
 }
 
@@ -236,6 +255,9 @@ export function resolveApp(id: string, service: AppService, worldDir: string, re
   if (!web) errors.push(`${where}.web.container: コンテナが ${names.length} 個あるので、画面を出すコンテナを書く（${names.join(", ")}）`);
   else if (!base[web]) errors.push(`${where}.web.container: ${web} というコンテナは無い（${names.join(", ")}）`);
 
+  const busyIn = service.web.busy?.in ?? web;
+  if (service.web.busy?.in !== undefined && !Object.hasOwn(base, busyIn)) errors.push(`${where}.web.busy.in: ${busyIn} というコンテナは無い（${names.join(", ")}）`);
+
   checkSteps(service.setup, `${where}.setup`, containers, errors);
   for (const [name, p] of Object.entries(service.permissions)) checkSteps([...p.grant, ...p.revoke], `${where}.permissions.${name}`, containers, errors, ["actor.id", "actor.name", "actor.mail"]);
 
@@ -247,13 +269,14 @@ export function resolveApp(id: string, service: AppService, worldDir: string, re
     }
     const merged = finish(apply(base, layer(v.containers, `versions.${name}.containers`, false)), `versions.${name}.containers`);
     if (web && !merged[web]) errors.push(`${where}.versions.${name}: 画面のコンテナ ${web} は消せない`);
+    if (service.web.busy && busyIn !== web && base[busyIn] && !merged[busyIn]) errors.push(`${where}.versions.${name}: web.busy のコマンドを動かすコンテナ ${busyIn} は消せない`);
     checkSteps(v.setup, `${where}.versions.${name}.setup`, merged, errors);
     versions[name] = { containers: merged, setup: v.setup };
   }
 
   const w = service.web;
   return {
-    web: { container: web, port: w.port, path: w.path, ready: readySpec(w.ready, w.path) },
+    web: { container: web, port: w.port, path: w.path, ready: readySpec(w.ready, w.path), ...(w.busy ? { busy: { command: w.busy.command, container: busyIn, timeout: w.busy.timeout } } : {}) },
     containers,
     // コンテナが決まらないときは、その誤りだけを出す
     seed: containers[web] ? resolveSeed(service.seed, { base: worldDir, containers, web, where, errors }) : [],

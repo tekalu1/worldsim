@@ -93,7 +93,8 @@ export interface EngineHooks {
   shouldStop?(now: number): StopReason | null;
   /**
    * 仮想時計を now から先へ進める前に呼ぶ。世界の外で走っているもの（AI の代役の返事など）が終わるのを待ち、
-   * 待った結果で予定が変わった（誰かを起こした）なら true を返す。エンジンは予定を見直してから進む。
+   * 待った結果で予定が変わった（誰かを起こした）か、待つ間に passTo で時計を進めたなら true を返す。エンジンは予定を見直してから進む。
+   * nextAt は時計が次に飛ぶ先（終わりの時刻を越えない）。予定が無ければ Infinity。
    */
   beforeAdvance?(now: number, nextAt: number): Promise<boolean>;
   /**
@@ -274,6 +275,11 @@ export class Engine {
     this.heap.push({ at, order: 1, seq: this.seq++, kind: "actor", id, version: v });
   }
 
+  /** 次の予定より手前まで時計を進める（beforeAdvance の中で、本物の時間に合わせて少しずつ進めるとき）。 */
+  async passTo(at: number): Promise<void> {
+    await this.advanceTo(at);
+  }
+
   private async advanceTo(at: number): Promise<void> {
     if (at <= this.now) return;
     this.now = at;
@@ -291,7 +297,7 @@ export class Engine {
         top = this.heap.peek();
       }
       if (this.hooks.beforeAdvance && (!top || top.at > this.now)) {
-        if (await this.hooks.beforeAdvance(this.now, top?.at ?? Infinity)) continue;
+        if (await this.hooks.beforeAdvance(this.now, top ? Math.min(top.at, this.stopAt, this.completionAt) : Infinity)) continue;
       }
       if (this.hooks.atRest) {
         const stop = await this.hooks.atRest(this.now, top ? { at: top.at, kind: top.kind, id: top.id } : null);

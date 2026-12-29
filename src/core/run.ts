@@ -211,8 +211,8 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
       return { fire: await firePending(now) };
     },
     // 仮想時計を進める前に、世界の側の返事が終わるのを待つ（LLM の待ちは仮想時間に入れない）
-    beforeAdvance: async () => {
-      const waited = (await env.settle?.()) ?? false;
+    beforeAdvance: async (now, next) => {
+      const waited = (await env.settle?.(now, next)) ?? false;
       // 返事やアプリの処理を待った後に届いたメール
       const arrived = await mail.check(engine.now);
       if (arrived) dirty = true;
@@ -254,7 +254,7 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     markDirty: () => {
       dirty = true;
     },
-    noteBrowserAction: () => env.onBrowserAction?.(),
+    noteBrowserAction: (id) => env.onBrowserAction?.(id),
     actions: o.actions,
     browser: env.hasBrowser,
     signal: o.signal,
@@ -294,6 +294,8 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     actors: runtimes,
     now: () => engine.now,
     wake: (id, at, opts) => engine.wake(id, at, opts),
+    isWaiting: (id) => engine.isWaiting(id),
+    passTo: (at) => engine.passTo(at),
     snapshot: () => ({
       engine: engine.snapshot(),
       actors: Object.fromEntries(runtimes.map((r) => [r.id, r.exportState()])),

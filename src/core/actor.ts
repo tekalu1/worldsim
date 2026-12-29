@@ -39,7 +39,7 @@ export interface RunContext {
   /** メール・ファイルが動いた。Scenario の条件を評価し直してほしい。 */
   markDirty(): void;
   /** ブラウザーの操作が終わった（壁時計）。AI の代役への依頼が届くのを、時計を進める前に少し待つため。 */
-  noteBrowserAction?(): void;
+  noteBrowserAction?(actorId: string): void;
   /** 呼ぶ側が足した手。 */
   actions?: readonly CustomAction[];
   /** false なら、ブラウザーが無い。 */
@@ -313,6 +313,7 @@ export class ActorRuntime implements EngineActor {
 
     // ---- 観察 ----
     const inbox = await this.rpc.call("mail.list", { to: this.addr, limit: 50 });
+    this.recordEvents(inbox.events, undefined, now);
     let unseen = 0;
     let unread = 0;
     const newMail: { id: string; from: string; subject: string }[] = [];
@@ -350,6 +351,7 @@ export class ActorRuntime implements EngineActor {
     let screenChanged = false;
     if (this.waited && this.lastBrowser) {
       const r = await this.rpc.call("browser.snapshot", {}, 45_000);
+      this.recordEvents(r.events, undefined, now);
       if (r.ok) {
         const res = r.result as { url: string; title: string; snapshot: string; screenshot_b64?: string };
         if (sha(res.snapshot) !== sha(this.lastBrowser.snapshot) || res.url !== this.lastBrowser.url) {
@@ -487,6 +489,7 @@ export class ActorRuntime implements EngineActor {
     let existing: string | undefined;
     if (action.type === "write_file") {
       const r = await this.rpc.call("fs.read", { path: action.path }, 30_000);
+      this.recordEvents(r.events, undefined, now);
       if (r.ok && !r.result.binary) existing = String(r.result.text ?? "");
     }
     const pace = roundPace(addPace(reading, this.pacer.act(action, {
@@ -789,7 +792,7 @@ export class ActorRuntime implements EngineActor {
       return { ok: false, kind: "browser", errorCode: "BAD_REF", blocked: "bad_ref", text: `ref「${a.ref}」は今の画面にありません。画面にある [ref=…] の番号で指定してください。` };
     }
     const r: WorkstationResponse = await this.rpc.call(op, args, 45_000);
-    if (a.type === "click" || a.type === "press" || a.type === "select" || a.type === "pick_files") ctx.noteBrowserAction?.();
+    if (a.type === "click" || a.type === "press" || a.type === "select" || a.type === "pick_files") ctx.noteBrowserAction?.(this.id);
     this.recordEvents(r.events, step, now);
     const base = { kind: "browser" as const, rpcMs: r.ms, rtt: r.rtt };
     if (!r.ok) {
@@ -995,8 +998,8 @@ export class ActorRuntime implements EngineActor {
     return { url: res.url, ok: true };
   }
 
-  /** Workstation のブラウザーが拾った出来事（HTTP エラー・JS エラー・対象外への移動など）を facts にする。 */
-  private recordEvents(events: WorkstationEvent[], step: number, now: number): void {
+  /** Workstation のブラウザーが拾った出来事（HTTP エラー・JS エラー・対象外への移動など）を facts にする。手と手の間に起きた分は step を付けない。 */
+  private recordEvents(events: WorkstationEvent[], step: number | undefined, now: number): void {
     for (const e of events) {
       const { ts, type, ...rest } = e;
       this.ctx.log.fact(now, type, { actor: this.id, step, browser_ts: ts, ...rest });

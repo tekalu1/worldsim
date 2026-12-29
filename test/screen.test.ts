@@ -336,6 +336,22 @@ describe("ブラウザーで（ホストの Chrome）", { skip: EXE ? false : "C
     assert.deepEqual(names, ["保存", "戻る", "#2", "閉じる", "次へ", row.slice(0, 60) + "…", "色"]);
   });
 
+  test("画面の目印は、押せる物と見出しの変化だけを拾い、見ていた画面の番号を無効にしない", async () => {
+    await open(`<h1>作成</h1><p id="n">0 秒</p><button id="go">始める</button><button hidden>隠れた物</button><div id="out"></div>`);
+    const marks = () => page.evaluate(S.screenMarks) as Promise<string>;
+    const ref = refOf(await snapshot(), /button "始める"/);
+    const first = await marks();
+    assert.deepEqual(first.split("\n").slice(1), ["h1 作成", "button 始める"]);
+    await page.evaluate(() => { document.getElementById("n")!.textContent = "1 秒"; });
+    assert.equal(await marks(), first);
+    await page.evaluate(() => { (document.getElementById("go") as HTMLButtonElement).disabled = true; });
+    const pressed = await marks();
+    assert.notEqual(pressed, first);
+    await page.evaluate(() => { document.getElementById("out")!.innerHTML = "<button>開く</button>"; });
+    assert.notEqual(await marks(), pressed);
+    assert.equal(await loc(ref).innerText(), "始める");
+  });
+
   const snapshot = async (): Promise<string> => {
     const { text: raw, boxes } = S.splitBoxes(await page.ariaSnapshot({ mode: "ai", boxes: true }));
     assert.doesNotMatch(raw, /\[box=/);

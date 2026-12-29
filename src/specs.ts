@@ -280,6 +280,8 @@ export async function runSpecInFreshWorld(o: SpecRunInput): Promise<PwResult> {
     actors: [],
     now: () => startMs,
     wake: () => {},
+    isWaiting: () => false,
+    passTo: async () => {},
     snapshot: () => {
       throw new Error("テストの世界では控えを取らない");
     },

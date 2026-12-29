@@ -4,9 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedWorld } from "../load.ts";
+import type { BusyState } from "./busy-clock.ts";
 import { appServiceName, appVolumeKey, containerName, generateCompose, projectName, type ComposeApp } from "./compose.ts";
 import { docker, dockerOk, exec, removeProject, type ExecOptions } from "./docker.ts";
-import { connectWorkstation, type RpcClient } from "./rpc.ts";
+import { connectWorkstation, type RpcClient, type RpcEvent } from "./rpc.ts";
 import { waitScreen } from "./ready.ts";
 import { SEED_SCRIPT, seedCopy } from "./seed.ts";
 import { applyStandIn, SETUP_FILE, standInHash, type AiStandIn } from "../standin.ts";
@@ -562,10 +563,30 @@ export class Infra {
     return { from, to: version, services, ms: Date.now() - t0, setup };
   }
 
+  /** 裏で処理をしている最中かを、World の web.busy のコマンドで確かめる。 */
+  async appBusy(appId: string): Promise<BusyState> {
+    const { web } = this.apps[appId];
+    const { command, container } = web.busy!;
+    const r = await docker(["exec", this.container(appServiceName(appId, container, web.container)), ...command], { timeoutMs: 15_000, signal: this.signal });
+    // 125〜127 は、コマンドを始められなかった番号
+    return r.code === 0 ? "busy" : r.code === null || (r.code >= 125 && r.code <= 127) ? "broken" : "idle";
+  }
+
+  /** 人の手でない呼び出し（sys.*）の応答で届いた、端末の出来事。人の手の分は、呼んだ人物の側が記録する。 */
+  onEvents?: (wsId: string, events: RpcEvent[]) => void;
+
   rpc(wsId: string): RpcClient {
     let c = this.rpcs.get(wsId);
     if (!c) {
-      c = connectWorkstation(this.container(wsId));
+      const agent = connectWorkstation(this.container(wsId));
+      c = {
+        close: () => agent.close(),
+        call: async (op, args, timeoutMs) => {
+          const r = await agent.call(op, args, timeoutMs);
+          if (op.startsWith("sys.") && r.events.length) this.onEvents?.(wsId, r.events);
+          return r;
+        },
+      };
       this.rpcs.set(wsId, c);
     }
     return c;

@@ -199,7 +199,7 @@ export interface TimelineRow {
   entry?: string;
 }
 
-const SKIP_FACTS = new Set(["action_result", "screenshot", "run_started", "infra_ready", "ai_stand_in_ready"]);
+const SKIP_FACTS = new Set(["action_result", "screenshot", "run_started", "infra_ready", "ai_stand_in_ready", "busy_wait", "busy_check_failed"]);
 /** それだけで摩擦の候補になる事実の型（エラー・止まり・同じことの繰り返し・記録の仕組みの詰まり）。 */
 export const FRICTION_FACTS = new Set([
   "http_error", "request_failed", "nav_failed", "js_console_error", "js_page_error", "js_dialog", "outside_target", "no_visible_change",
@@ -441,7 +441,11 @@ work_process の種類（work_process_kind）が違うときは、work_process_k
 
 function clockNotice(meta: any): string {
   const names = meta?.unsynced_clocks;
-  return names?.length ? `\n${names.join("、")} の時計は職場に合わせられず、関連する画面やデータには実際の日時が混じる。これによる時刻の食い違いは模擬環境の都合であり、アプリの課題に挙げないこと。` : "";
+  const late = meta?.busy_wait_limits;
+  return [
+    names?.length ? `\n${names.join("、")} の時計は職場に合わせられず、関連する画面やデータには実際の日時が混じる。これによる時刻の食い違いは模擬環境の都合であり、アプリの課題に挙げないこと。` : "",
+    late?.length ? `\n${late.join("、")} の裏の処理は、待つ上限までに終わらず、途中から職場の時計だけが先に進んだ。処理が時刻のわりに終わらないことは模擬環境の都合であり、アプリの課題に挙げないこと。` : "",
+  ].join("");
 }
 
 /** 職場の人を評価役に伝える文（拾う・確かめる・見直すの、どの段でも同じ）。仕事の前から本人が知っていることは時系列に出ないので、ここで渡す。 */

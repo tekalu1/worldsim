@@ -10,7 +10,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { createPicker } from "./picker.mjs";
 import { buildRefTable, pickRecovered } from "./refs.mjs";
-import { fieldTargetWords, fieldType, fillField, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, splitBoxes, trimSnapshot } from "./screen.mjs";
+import { fieldTargetWords, fieldType, fillField, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, screenMarks, selectOptions, splitBoxes, trimSnapshot } from "./screen.mjs";
 
 const HOME = process.env.HOME || os.homedir();
 const MAILPIT = process.env.WS_MAILPIT_URL || "http://mailpit:8025";
@@ -111,8 +111,13 @@ async function settle() {
   await page.waitForTimeout(500);
 }
 
+// 人が最後に見た画面の目印（sys.watch_screen で頼まれた世界だけ控える）
+let watching = false;
+let seenMarks = null;
+
 async function observePage(withShot) {
   await ensureBrowser();
+  if (watching) seenMarks = await page.evaluate(screenMarks).catch(() => null);
   const measured = await page.ariaSnapshot({ mode: "ai", boxes: true }).catch((e) => `(スナップショットを取れません: ${String(e.message).slice(0, 120)})`);
   const { text: snap, boxes } = splitBoxes(measured);
   refTable = buildRefTable(snap);
@@ -640,6 +645,16 @@ async function sysOp(op, a) {
     worldTime = a.ms;
     if (ctx) await ctx.clock.setFixedTime(worldTime);
     return {};
+  }
+  // 待っている人の画面が、本人が最後に見たときから変わったかを、見せずに確かめる
+  if (op === "sys.watch_screen") {
+    watching = true;
+    return {};
+  }
+  if (op === "sys.screen_changed") {
+    if (!ctx || !page || page.isClosed() || seenMarks === null) return { changed: false };
+    const marks = await page.evaluate(screenMarks).catch(() => null); // 移っている途中なら、次に確かめる
+    return { changed: marks !== null && marks !== seenMarks };
   }
   if (op === "sys.ready") return { ok: true, home: HOME, browser: Boolean(ctx) };
   // Checkpoint: ブラウザーの状態（Cookie・localStorage と開いているページの URL）。ブラウザーを起動していなければ空を返す（起動もしない）

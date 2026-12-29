@@ -110,6 +110,8 @@ export function factSummary(f: FactBase, step?: ActorStepRecord): string {
     case "repeated_action": return `${f.actor ?? ""} が同じ操作を ${s("count", 6)} 回した: ${s("action", 100)}`;
     case "no_visible_change": return `${f.actor ?? ""} の操作の後、画面が変わらなかった`;
     case "screen_changed_while_waiting": return `${f.actor ?? ""} が待っている間に画面が変わった`;
+    case "busy_wait": return `${s("service", 40)} の裏の処理を待った`;
+    case "busy_wait_limit": return `${s("service", 40)} の裏の処理が、待つ上限の ${s("timeout", 6)} 秒で終わらなかった（アプリのせいとは限らない）`;
     case "file_created":
     case "file_modified": return `ファイル${f.type === "file_created" ? "ができた" : "が変わった"} ${s("path", 120)}`;
     case "goal_reached": return `目標に達した「${s("name", 80) || s("goal", 80)}」`;

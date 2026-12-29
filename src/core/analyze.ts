@@ -26,6 +26,8 @@ export interface RunMeta {
   /** 世界の日付（仮想時計が始まる日。YYYY-MM-DD）。日付を持つ前の記録には無い。 */
   date?: string;
   unsynced_clocks?: string[];
+  /** 裏の処理を上限まで待っても終わらず、時計だけを進めたアプリ。無ければ項目ごと無い。 */
+  busy_wait_limits?: string[];
   virtual_start_ms: number;
   virtual_end_ms: number;
   wall_start_iso: string;

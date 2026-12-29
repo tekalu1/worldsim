@@ -13,6 +13,18 @@
 // 押す・入れる前に相手の状態を確かめ、入れた後は欄の中身を読み直して、事実のとおりに返す。
 
 /**
+ * 画面が変わったかを見る目印: 目に見える見出し・押せる物・窓・知らせの名前（ページの中で走る）。
+ * 文の中の数字だけの変化は拾わない。ariaSnapshot は使わない（取り直すと、人が見ている画面の番号が無効になる）。
+ */
+export function screenMarks() {
+  const q = "h1,h2,h3,h4,h5,h6,button,a[href],summary,dialog[open],[role=heading],[role=button],[role=link],[role=tab],[role=dialog],[role=alertdialog],[role=alert],[role=menuitem]";
+  const marks = [...document.querySelectorAll(q)]
+    .filter((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+    .map((e) => `${e.getAttribute("role") || e.localName} ${(e.getAttribute("aria-label") || e.innerText || e.title || "").replace(/\s+/g, " ").trim().slice(0, 80)}${e.disabled ? " x" : ""}`);
+  return [location.href, ...marks].join("\n");
+}
+
+/**
  * ページの中で走る関数（page.evaluate / locator.evaluate に渡す）。外の変数は使えないので、全部この中に置く。
  * page.evaluate(screenProbe, req) では a = req、locator.evaluate(screenProbe, req) では a = 要素・b = req。
  */

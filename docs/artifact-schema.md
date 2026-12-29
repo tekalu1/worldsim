@@ -66,6 +66,9 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 |---|---|
 | `run_started` / `run_finished` / `run_error` | 始まり（設定・上限・AI の代役）・終わり（`stop_reason`）・落ちた。分岐の Run の `run_started` には `branch`（§8.3）が付き、`t` は分岐の時刻から始まる |
 | `clock_checked` | 職場の時計を確認できないコンテナの名前を `unsynced_clocks` に記録。試行全体の一覧は `run_meta.json` の同名の項目に残す |
+| `busy_wait` | アプリの裏の処理（World の `web.busy`）を、時計を本物の時間に合わせて待った。`service`、`began`（待ち始めた仮想時刻 ms）、`real_ms`（待った実時間）、`ended`（`done` = 処理が終わった / `check_failed` = 確かめられなくなった / `run_end` = Run が先に終わった）。1 続きの処理に 1 件 |
+| `busy_wait_limit` | その待ちが上限（`timeout` 秒）に当たり、処理が終わらないまま時計を進めた（`service, began, real_ms, timeout`）。当たったアプリの一覧は `run_meta.json` の `busy_wait_limits` に残す（無ければ項目ごと無い） |
+| `busy_check_failed` | 処理中かを確かめるコマンドを、途中から動かせなくなった（`service`）。続く間は 1 件だけ |
 | `infra_ready` | 世界が立った（ビルドと起動の時間） |
 | `ai_stand_in_ready` | AI の代役の中継がつながった |
 | `event_fired` / `stop_condition_met` | Scenario の Event が起きた / 終わりの条件を満たした |
@@ -79,7 +82,7 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 | `action_result` | Actor の 1 手の結果（`actor, step, ok, error_code?`） |
 | `app_event` | 組み込む側が足した手で起きた事実（`actor, step, action`（手の名前）`, event, data?`）。条件の `app_event` が読む |
 | `screenshot` | 画面の写真を撮った |
-| `http_error` / `request_failed` / `nav_failed` / `js_console_error` / `js_page_error` / `js_dialog` | 対象のアプリの通信・JS のエラー（Workstation のブラウザーで拾う） |
+| `http_error` / `request_failed` / `nav_failed` / `js_console_error` / `js_page_error` / `js_dialog` | 対象のアプリの通信・JS のエラー（Workstation のブラウザーで拾う）。手と手の間に起きた分には `step` が無い |
 | `outside_target` | 対象外の URL へ移った |
 | `ai_request` / `ai_reply` | 対象アプリの中の AI（代役）への依頼と返事 |
 | `actor_blocked` / `llm_retry` | 記録の仕組みの側の詰まり（返事の形・ref の誤りなど）/ LLM の呼び直し |
