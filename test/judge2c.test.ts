@@ -461,6 +461,13 @@ test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別�
   assert.match(llm.calls[0].prompt, /40 分後/);
   assert.match(llm.calls[0].prompt, /考え（主観）: 次へ進む/);
   assert.equal(j.findings[0].cause, "work_process", "仕事の流れの目の答えは、cause が無ければ work_process");
+  for (const c of llm.calls) {
+    // 答えの形はスキーマで縛るので、指示文の見本にだけある項目は返ってこない
+    const example = JSON.parse(c.system.split("\n").findLast((l) => l.includes('{"findings"') || l.includes('{"reviews"'))!.replace(/^[^{]*/, ""));
+    const [list, items] = Object.entries<any[]>(example)[0];
+    const known = Object.keys((c.responseSchema as any).properties[list].items.properties);
+    assert.deepEqual(items.flatMap((x) => Object.keys(x)).filter((k) => !known.includes(k)), [], c.actorId);
+  }
   assert.equal(j.findings[0].root_cause, "確認が要る");
   assert.equal(j.findings[0].cause_key?.basis, "fallback", "仕事の課題は言葉の規則で束ねない");
 });

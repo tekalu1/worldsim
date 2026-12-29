@@ -9,8 +9,8 @@ const object = (properties: Schema, required = Object.keys(properties)) =>
   ({ type: "object", properties, required, additionalProperties: false });
 const body = { title: str, signature: str, observed: str, actor_view: str, root_cause: str, impact: str, fix: str, effect: str };
 const finding = { ...body, cause: str, work_process_kind: str, actor: str, steps: array(int),
-  evidence: object({ facts: strings, screenshots: strings, time: str }, ["facts"]) };
-const findings = object({ findings: array(object(finding, ["title", "signature", "observed", "impact", "root_cause", "fix", "effect", "cause", "actor", "steps", "evidence"])) });
+  evidence: object({ facts: strings, screenshots: strings, time: str }, ["facts"]), asks: array(object({ to: str, text: str })) };
+const findings = object({ findings: array(object(finding, ["title", "signature", "observed", "impact", "root_cause", "fix", "effect", "cause", "actor", "steps", "evidence", "asks"])) });
 
 export const schemas: Record<string, Schema> = {
   judge: findings,
