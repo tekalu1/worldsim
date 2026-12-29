@@ -436,14 +436,16 @@ test("Checkpoint: 2b で取った状態（読んだものの控えも対応中�
   assert.ok(compareActorStates({ suzuki: actorDigest(old) }, { suzuki: back }).every((c) => c.ok));
 });
 
-test("reactive: wait を選んだら待ち続けずに寝る（LLM を使い続けない）", async () => {
+test("reactive: wait の時刻に戻ってもまた待つだけなら、待ち続けずに寝る（LLM を使い続けない）", async () => {
   const fake: Fake = { inbox: [{ ...request }], files: {}, sent: [] };
   const z = rig("suzuki", { suzuki: [{ thought: "待つ", action: { type: "wait", minutes: 10 } }] }, fake);
-  const r = await hand(z.rt, 0);
-  assert.equal(r.idle, true);
+  const first = await hand(z.rt, 0);
+  assert.equal(first.idle, undefined);
+  assert.equal(first.durationMs, 10 * 60_000, "決めた時刻に、自分で続きを見に戻る");
+  assert.equal((await hand(z.rt, 10 * 60_000)).idle, true);
   // 読んでいないメールが残っているので、次はまた起きる（読み忘れのまま寝ない）
-  await hand(z.rt, 1000);
-  assert.equal(z.llm.calls.length, 2);
+  await hand(z.rt, 11 * 60_000);
+  assert.equal(z.llm.calls.length, 3);
 });
 
 test("作業記憶: 読んだメール・ファイルは直前の 1 手でなくなっても次の手に残る。足したものは何も無い", async () => {

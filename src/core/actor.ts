@@ -547,7 +547,7 @@ export class ActorRuntime implements EngineActor {
     });
 
     // 同じ操作の繰り返し
-    const key = JSON.stringify(action);
+    const key = JSON.stringify(action), stillWaiting = action.type === "wait" && this.repeat.key.startsWith('{"type":"wait"');
     if (key === this.repeat.key) this.repeat.count++;
     else this.repeat = { key, count: 1 };
     if ([3, 5, 8].includes(this.repeat.count)) ctx.log.fact(now, "repeated_action", { actor: this.id, step, count: this.repeat.count, action: desc });
@@ -598,8 +598,8 @@ export class ActorRuntime implements EngineActor {
       return { durationMs: 0, idle: true };
     }
     if (out.idle) return this.rest(now);
-    // 返事をするだけの人は、待つ代わりに寝る（次のメールで起きる）。待ちで回り続けて LLM の呼び出しを使わない
-    if (this.actor.behavior === "reactive" && action.type === "wait") {
+    // 返事をするだけの人は、決めた時刻に戻ってもまた待つだけなら、寝る（次の連絡で起きる）。待ちで回り続けて LLM の呼び出しを使わない
+    if (this.actor.behavior === "reactive" && stillWaiting) {
       this.engaged = false;
       return this.rest(now);
     }
