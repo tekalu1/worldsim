@@ -71,6 +71,8 @@ async function pass(theme) {
     await page.click('#drTabs [data-tab="detail"]');
     const detail = await text("#drBody");
     check("Detail: Actor の考え・Judge の所見が出る", detail.includes("tanaka は click を選んだ") && detail.includes("（観察）"), detail.slice(0, 120));
+    const who = await page.locator('#tlHeads .th[aria-current="true"] .nm').textContent();
+    check("Detail: 人は id ではなく名前で出る", who !== "tanaka" && (await page.locator("#drBody .kv").first().textContent()).includes(`actor${who}`), who);
     await page.click('#drTabs [data-tab="log"]');
     const raw = await text("#drBody");
     check("JSONL: 記録の生の行が出る", raw.includes('"type":"action_result"') && raw.includes('"step":4'), raw.slice(0, 120));
@@ -184,8 +186,14 @@ async function pass(theme) {
     await page.click("#btnTheme");
 
     // ---------- Run ボタン（本物の Run は走らせない: 試験用の World は検証で落ちる＝ジョブの開始・監視・失敗の表示を確かめる） ----------
+    await page.click('#modeSeg [data-mode="analyze"]');
+    await page.click("#btnRun");
+    const [sent] = await Promise.all([page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/api/run")), page.click("#btnRunGo")]);
+    eq("Run: 結果を見るタブの窓から、見えている設定で流れ、窓は閉じる", [sent.postDataJSON(), await page.locator("#runVeil.on").count()], [{ world: "fx_world", scenario: "fx_scenario", n: 1, llm: "scripted" }, 0]);
+    await page.waitForFunction(() => document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
     await page.click('#modeSeg [data-mode="studio"]');
     await page.click("#btnRun");
+    check("Run: Studio のタブでは、窓を開かずに流れる", (await page.locator("#runVeil.on").count()) === 0);
     await page.waitForFunction(() => /失敗した|Run/.test(document.getElementById("ctxName").textContent) && document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
     const ctxName = await text("#ctxName");
     check("Run: ボタンでジョブが始まり、失敗はヘッダーに赤の線画アイコンで出る", ctxName.includes("失敗した") && (await page.locator("#ctxName svg.c-over").count()) === 1, ctxName);
@@ -408,6 +416,10 @@ const VIEW = ANALYSIS.issues;
 // 席を離れていた間は、手の無い時間として記録に入ることがある。2 回目の試行をその形にする
 const AWAY = VIEW.days.filter((d) => d.trial === 2).flatMap((d) => d.acts.filter((a) => a.act === "away"));
 for (const a of AWAY) a.steps = [];
+// 締め切りの重なる仕事の名前。前に送った人の行が付くことも、名前だけのこともある。最後の締め切りは、描く範囲の後に来ることがある
+const DUE = VIEW.issues.find((x) => x.size.of === "due"), JOBS = ["請求書の送付", "会議の資料", "とても長い名前の、支払いの一覧と振り込みの予定を合わせた表（17:00 まで）"];
+Object.assign(DUE.evidence.span, { cases: [`a@example.test\n${JOBS[0]}`, ...JOBS.slice(1)], dues: VIEW.days.find((d) => d.trial === 1 && d.actor === DUE.actor).dues });
+DUE.evidence.to = DUE.evidence.span.to - 15 * 60000;
 fs.writeFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), JSON.stringify(ANALYSIS));
 {
   // 比べる相手は、同じ記録の写し。天秤の傾きは、比較の結果の burden だけを替えて見る
@@ -430,6 +442,9 @@ const BARE = VIEW.issues.find((x) => x.kind === "gap" && x.refs[0].steps.length)
   const dir = path.join(fx3.runsDir, "fx-bare");
   fs.cpSync(path.join(fx3.runsDir, "fx-issues"), dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "analysis.json"), JSON.stringify({ ...ANALYSIS, aggregate: { ...ANALYSIS.aggregate, run_id: "fx-bare" }, issues: { ...VIEW, issues: [{ ...BARE, evidence: null }] } }));
+  // 記録の World と Scenario が、一覧に無い Run でもある
+  const sum = path.join(dir, "summary.json");
+  fs.writeFileSync(sum, JSON.stringify({ ...JSON.parse(fs.readFileSync(sum, "utf8")), world: "elsewhere", scenario: "another_day" }));
 }
 const srv3 = await serveStudio({ port: 0, root: fx3.root });
 
@@ -439,7 +454,20 @@ async function passBare() {
   try {
     await page.waitForSelector("#fig .hand");
     eq("根拠の絵が無い課題では、関わった手を並べる", await page.locator("#fig .hand").count(), new Set(BARE.refs[0].steps).size);
+    const marked = () => page.locator('#listWorlds [aria-current="true"], #listScenarios [aria-current="true"]').evaluateAll((l) => l.map((e) => e.textContent));
+    eq("見ている Run の World と Scenario が一覧に無ければ、どれも選ばれた色にしない", await marked(), []);
+    await page.click("#btnRun");
+    check("World と Scenario を選ぶまでは、次の Run の窓から流せない", await page.locator("#btnRunGo").isDisabled());
+    await page.selectOption("#rwWorld", "fx_world");
+    await page.selectOption("#rwScenario", "fx_scenario");
+    check("窓で World と Scenario を選ぶと、流せる", await page.locator("#btnRunGo").isEnabled());
+    await page.keyboard.press("Escape");
+    await page.click('#listRuns [data-run="fx-issues"]');
+    await page.waitForFunction(() => window.__studio.state.runId === "fx-issues");
+    eq("一覧にあれば、その World と Scenario が選ばれた色になる", await marked(), ["fx_world", "fx_scenario"]);
     eq("画面のエラーが出ない", errs, []);
+  } catch (e) {
+    check(`操作の途中で止まった（根拠の絵の無い課題）: ${String(e.message).split("\n")[0]}`, false);
   } finally { await ctx.close(); }
 }
 
@@ -487,6 +515,20 @@ async function passIssues(theme) {
     eq("書類の絵を押すと、書類の中身が開く", await page.locator("#lbBody .kv .v").allTextContents(), VIEW.issues[0].evidence.sources[0].fields.map((f) => f.text));
     await page.keyboard.press("Escape");
     check("Esc は書類だけを閉じ、引き出しは残る", (await page.locator("#lbVeil.on").count()) === 0 && (await page.locator("#app.drawer-open").count()) === 1);
+    await page.click(`#anBody [data-is="${DUE.id}"]`);
+    eq("締め切りの重なる仕事は、名前だけが並ぶ", await page.locator("#fig .job .nm").allTextContents(), JOBS);
+    check("仕事の名前は線で締め切りの線に届き、線・旗・名前が絵の枠に収まる", await page.evaluate((n) => {
+      const box = (e) => e.getBoundingClientRect(), all = (s) => [...document.querySelectorAll("#fig " + s)].map(box), day = box(document.querySelector("#fig .day")), lines = all(".due-l");
+      return lines.length === n && all(".job i").every((r) => lines.every((l) => l.left >= r.left - 1 && l.right <= r.right + 2)) && [...lines, ...all(".up"), ...all(".job .nm")].every((r) => r.left >= day.left - 1 && r.right <= day.right + 1);
+    }, DUE.evidence.span.dues.length));
+    await shot("due");
+    const talk = VIEW.issues.find((x) => x.evidence.type === "messages" && x.evidence.list.some((m) => m.seen != null));
+    await page.click(`#anBody [data-is="${talk.id}"]`);
+    await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()));
+    check("送った時刻と見た時刻は、同じ 1 本の線の両端にある",await page.evaluate(() => [...document.querySelectorAll("#fig .mr:not(.own):not(.miss)")].every((r) => {
+      const [bar, ...ends] = [".bar", ".sent", ".end:not(.sent)"].map((s) => r.querySelector(s).getBoundingClientRect()), [l, e] = ends.sort((a, b) => a.left - b.left);
+      return Math.abs(l.right - bar.left) <= 2 && Math.abs(e.left - bar.right) <= 2 && ends.every((x) => x.top < bar.top && x.bottom > bar.bottom);
+    })));
     await page.click(`#anBody [data-is="${VIEW.issues.find((x) => x.size.of === "unseen").id}"]`);
     check("見ていない連絡は、相手の手前で止まる", await page.evaluate(() => { const b = document.querySelector("#fig .mr.miss .bar"), all = document.querySelector("#fig .mq").offsetWidth; return b.offsetLeft + b.offsetWidth < all * 0.75 - 40; }));
     const doubt = VIEW.issues.find((x) => x.kind === "doubt"), clause = VIEW.rules[0].clauses.find((c) => c.ways && c.id !== doubt.evidence.clause);
@@ -497,6 +539,21 @@ async function passIssues(theme) {
     await page.waitForSelector("#drBody .kv");
     check("回数は Detail に、起きた回の番号と一緒に出る", (await text("#drBody")).includes(`${doubt.n} 回中 ${doubt.trials.length} 回（${doubt.trials.map((n) => "#" + n).join(" ")}）`), (await text("#drBody")).slice(0, 80));
     await page.click('#drTabs [data-tab="log"]');
+    // ---------- 次の Run ----------
+    const settings = () => page.locator(".next-run").innerText();
+    eq("結果を見るタブでは、次の Run の設定を出さない", (await settings()).trim(), "Run");
+    const posts = [];
+    page.on("request", (r) => { if (r.method() === "POST") posts.push(r.url()); });
+    await page.click("#btnRun");
+    const dialog = page.getByRole("dialog", { name: "次の Run" });
+    eq("Run を押すと、流す設定の見える窓が開く", [await dialog.isVisible(), await page.locator("#rwWorld").inputValue(), await page.locator("#rwScenario").inputValue(), await dialog.getByRole("button", { name: "LLM scripted" }).count(), await dialog.getByRole("button", { name: "試行回数 N=1" }).count()], [true, "fx_world", "fx_scenario", 1, 1]);
+    await shot("run");
+    await dialog.getByRole("button", { name: "試行回数 N=1" }).click();
+    eq("窓で試行回数を替えられる", await page.evaluate(() => window.__studio.state.n), 2);
+    await page.evaluate(() => { window.__studio.state.n = 1; window.__studio.renderAll(); });
+    await page.locator("#rwWorld").focus();
+    await page.keyboard.press("Escape");
+    eq("Esc は窓だけを閉じ、フォーカスは Run に戻り、何も流れない", [await dialog.count(), await page.evaluate(() => document.activeElement.id), await page.locator("#app.drawer-open").count(), posts.length], [0, "btnRun", 1, 0]);
     check("JSONL に、根拠の事実がそのまま出る", (await text("#drBody")).includes('"id":"' + doubt.refs[0].facts[0] + '"'));
 
     // ---------- キーボード ----------
@@ -539,11 +596,13 @@ async function passIssues(theme) {
     await page.waitForSelector("#trialSeg [data-trial='2'][aria-selected='true']");
     check("ほかの回を押すと、その回の同じ課題をたどれる", (await text("#trace")).includes(doc.title));
     eq("手の無い、席を離れていた間も、その長さで描く", await page.locator("#tlBody span.clip.idle").evaluateAll((l) => l.map((e) => e.textContent)), AWAY.map((a) => a.title));
+    check("Studio のタブには、次の Run の設定が出ている", /scripted[\s\S]*N=1/.test(await settings()));
     await shot("studio");
 
     // ---------- Compare ----------
     await page.click('#modeSeg [data-mode="compare"]');
     await page.waitForSelector("#selA option", { state: "attached" });
+    eq("Compare でも、次の Run の設定を出さない", (await settings()).trim(), "Run");
     await page.selectOption("#selB", "fx-light");
     await page.selectOption("#selA", "fx-issues");
     for (const [name, want, deg] of [["fx-light", "A のほうが重い", "-9deg"], ["fx-even", "差があるとは言えない", "0deg"], ["fx-heavy", "B のほうが重い", "9deg"]]) {

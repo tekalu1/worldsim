@@ -90,6 +90,7 @@ svg.si{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-wid
 .btn-primary:hover{background:var(--fill-primary-hover)}
 .btn-primary svg.i{width:16px;height:16px}
 .btn-primary[aria-busy="true"]{cursor:progress}
+.btn-primary:disabled{opacity:.45;cursor:default}
 .btn{height:28px;padding:0 var(--space-3) 0 10px;display:inline-flex;align-items:center;gap:6px;border-radius:var(--radius-s);background:var(--surface-3);color:var(--ink-strong);font-size:var(--fs-small);font-weight:var(--fw-medium);transition:background-color var(--dur-fast) var(--ease-out)}
 .btn:hover{background:var(--surface-clip)}
 .btn svg.i{width:16px;height:16px}
@@ -376,6 +377,9 @@ body{font-family:var(--font)}
 .next-run{display:flex;align-items:center;gap:var(--space-1);padding:0 0 0 10px;background:var(--surface-1);border-radius:var(--radius-s)}
 .nr-l{font-size:var(--fs-caption);color:var(--ink-body);white-space:nowrap;margin-right:var(--space-1)}
 .next-run .btn-primary{margin-left:var(--space-1)}
+/* 結果を見るタブでは、設定を隠して Run だけにする */
+.next-run:has(.nr-l[hidden]){padding:0;background:transparent}
+.next-run .nr-l[hidden] ~ .btn-primary{margin-left:0}
 .ctx .ctx-t{min-width:0}
 .ctx .ctx-n{flex:none}
 .ctx{gap:var(--space-1)}
@@ -533,13 +537,13 @@ button.ask-row:hover{background:var(--surface-hover)}
 /* 人から人へ */
 .mq{position:relative;padding-top:44px;max-width:640px;width:100%;margin:0 auto}
 .mq .pp{position:absolute;top:0;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;font-size:var(--fs-small);font-weight:var(--fw-medium);color:var(--ink-strong);line-height:1.3;white-space:nowrap}
+.mq .pp>span{max-width:100%;padding:0 2px;overflow:hidden;text-overflow:ellipsis}
 .mq .life{position:absolute;top:42px;bottom:0;width:1px;background:var(--line-grid-beat)}
 .mq .mr{position:relative;height:46px}
 .mq .tx{position:absolute;top:1px;display:flex;transform:translateX(-50%);gap:6px;font-size:var(--fs-small);color:var(--ink-strong);line-height:20px;white-space:nowrap}
 .mq .tx span{background:var(--surface-paper);padding:0 4px}
-.mq .tx .at{color:var(--ink-body);font-feature-settings:"tnum"}
-.mq .end{transform:translateX(6px)}
-.mq .end.to-l{transform:translateX(calc(-100% - 6px))}
+.mq .end{transform:translateX(8px)}
+.mq .end.to-l{transform:translateX(calc(-100% - 8px))}
 .mq .bar{position:absolute;top:32px;height:2px;border-radius:var(--radius-xs);background:var(--line-structure);transform-origin:var(--o) 50%}
 .mq .env{position:absolute;top:24px;margin-left:-9px;background:var(--surface-paper);color:var(--ink-strong);display:flex}
 .mq .end{position:absolute;top:23px;display:flex;align-items:center;gap:4px;height:20px;padding:0 4px;background:var(--surface-paper);font-size:var(--fs-caption);line-height:20px;white-space:nowrap;font-feature-settings:"tnum"}
@@ -567,6 +571,16 @@ button.ask-row:hover{background:var(--surface-hover)}
 .span{position:relative;height:30px}
 .span div{position:absolute;top:4px;height:6px;border-radius:var(--radius-xs);background:var(--meter-over);transform-origin:0 50%}
 .clip .si.k-copy{color:var(--track-3)}
+/* 締め切り: 線を帯の下まで引き、仕事の名前をその線に集める。1 日の帯の箱とは、箱の無い文字で見分ける */
+.fig:has(.day.due){gap:var(--space-2)}
+.day.due .span{height:12px}
+.day.due .lane.dl{height:80px}
+.due-l{position:absolute;top:22px;bottom:28px;width:2px;margin-left:-1px;background:var(--meter-over);pointer-events:none}
+.jobs{position:relative;z-index:1;padding-bottom:var(--space-1)}
+.job{position:relative;display:flex;justify-content:flex-end;height:20px;font-size:var(--fs-small);font-weight:var(--fw-medium);line-height:20px;color:var(--ink-strong)}
+.jobs.to-r .job{justify-content:flex-start}
+.job .nm{position:relative;z-index:1;min-width:0;background:var(--surface-paper);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.job i{position:absolute;top:9px;height:2px;background:var(--meter-over)}
 
 /* 決まりの文 → 分かれる場面 */
 .rule{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--space-5);align-items:center}
@@ -617,9 +631,13 @@ button.rl-l:hover{background:var(--surface-hover)}
 .two .tw{display:grid;grid-template-columns:20px minmax(0,1fr);gap:var(--space-2);align-items:center;margin-bottom:6px;font-weight:var(--fw-semibold);color:var(--ink-strong)}
 
 /* 書類を開く */
-.lb.doc{width:min(420px,92vw)}
-.lb.doc .lb-body{background:var(--surface-paper);padding:var(--space-4)}
-.lb.doc .kv{font-size:var(--fs-body);row-gap:var(--space-2);column-gap:var(--space-5)}
+.lb.sm,.lb-veil.doc .lb{width:min(420px,92vw)}
+.lb.sm .lb-body,.lb-veil.doc .lb-body{background:var(--surface-paper);padding:var(--space-4)}
+.lb.sm .kv,.lb-veil.doc .kv{font-size:var(--fs-body);row-gap:var(--space-2);column-gap:var(--space-5)}
+.lb.sm .kv{align-items:center}
+.lb.sm .sel-wrap,.lb.sm .sel-wrap select{min-width:0;width:100%}
+.lb.sm .sel-wrap select{text-overflow:ellipsis}
+.mo-foot{display:flex;justify-content:flex-end;padding-top:var(--space-3)}
 
 /* 動き。1 回だけ流して、終わりの姿で止まる */
 @keyframes fly{from{opacity:0;transform:translateX(-96px)}30%{opacity:1}}
@@ -636,13 +654,12 @@ button.rl-l:hover{background:var(--surface-hover)}
 .go .hop.mv{animation:show var(--dur-base) var(--ease-out) both;animation-delay:calc(var(--i) * 640ms - 120ms)}
 .go .mr{--w:calc(var(--i) * 700ms)}
 .go .mq .tx,.go .mq .end{animation:show var(--dur-base) var(--ease-out) both;animation-delay:var(--w)}
-.go .mq .end{animation-delay:calc(var(--w) + 560ms)}
-.go .mq .miss .end{animation:stopin var(--dur-base) var(--ease-out) both;animation-delay:calc(var(--w) + 560ms)}
-.go .mq .end{transform:translateX(6px)}
-.mq .end.to-l{transform:translateX(calc(-100% - 6px))}
+.go .mq .end:not(.sent){animation-delay:calc(var(--w) + 560ms)}
+.go .mq .miss .end:not(.sent){animation:stopin var(--dur-base) var(--ease-out) both;animation-delay:calc(var(--w) + 560ms)}
 .mq .bar{animation:growx var(--dur-slow) var(--ease-organic) both;animation-delay:var(--w)}
 .go .mq .env{animation:trip var(--dur-slow) var(--ease-organic) both;animation-delay:var(--w)}
 .go .strain{animation:wipe 1400ms var(--ease-organic) both}
+.go .jobs{animation:show var(--dur-base) var(--ease-out) 700ms both}
 .go .ups .up{animation:show var(--dur-base) var(--ease-out) both;animation-delay:calc(var(--i) * 130ms)}
 .go .span div{animation:growx 1400ms var(--ease-organic) both}
 .go .fork svg.sp{animation:drop var(--dur-slow) var(--ease-organic) both}

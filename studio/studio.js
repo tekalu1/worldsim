@@ -164,12 +164,12 @@ function actText(o) {
   if (a.type === 'finish') return '作業を終えた';
   return actSummary(a);
 }
-function factSummary(f, act) {
+function factSummary(f, act, rv) {
   const skip = new Set(['id', 't', 'tc', 'w', 'type', 'actor', 'step']);
   const parts = [];
   for (const k of Object.keys(f)) {
     if (skip.has(k)) continue;
-    const v = k === 'desc' && act ? act : f[k];
+    const v = k === 'desc' && act ? act : named(rv, f[k]);
     if (v === null || v === undefined) continue;
     parts.push(k + '=' + trunc(typeof v === 'object' ? JSON.stringify(v) : v, 48));
     if (parts.length >= 4) break;
@@ -363,6 +363,11 @@ function renderMode() {
   const st = state.mode === 'studio';
   $('btGroupL').style.visibility = st ? '' : 'hidden';
   $('btGroupC').style.visibility = st ? '' : 'hidden';
+  // 結果を見るタブでは、次の Run の設定を出さない（見ている結果の条件と読まれる）。設定は Run を押して開く窓に出す
+  document.querySelectorAll('.next-run>:not(#btnRun)').forEach((e) => { e.hidden = !st; });
+  const run = $('btnRun');
+  run.title = st ? '選択中の World × Scenario を N 回実行' : '次の Run の設定を開く';
+  if (st) run.removeAttribute('aria-haspopup'); else run.setAttribute('aria-haspopup', 'dialog');
 }
 
 function jobProgressText(j) {
@@ -459,6 +464,8 @@ const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye
 const sizeTxt = ({ of, value, unit }, n) => (of === 'unseen' ? '見ていない' : unit === 'trials' ? (value === n && n > 1 ? '毎回' : n + ' 回中 ' + value + ' 回') : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
 /** 記録の id から人を引く。職場の外の人や部署は、書いてある名前のまま */
 const personOf = (rv, id) => ((rv && rv.people) || []).find((p) => p.id === id) || { id, name: id, role: '' };
+/** 記録の値の中の人の id を名前にする。並びの中の id も替え、ほかの値はそのまま */
+const named = (rv, v) => (typeof v === 'string' ? personOf(rv, v).name : Array.isArray(v) ? v.map((x) => named(rv, x)) : v);
 const whoHtml = (rv, id) => si('i-person', '') + '<span>' + esc(personOf(rv, id).name) + '</span>';
 const whoHead = (rv, id) => { const p = personOf(rv, id); return '<div class="who-h"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg>' + esc(p.name) + '<small>' + esc(p.role) + '</small></div>'; };
 const askGroups = (asks) => [...asks.reduce((g, a) => g.set(a.to, [...(g.get(a.to) || []), a]), new Map())];
@@ -519,6 +526,19 @@ function dayLane(day, from, to, w, ups) {
   return '<div class="lane dl">' + gridHtml(from, to, w) + clips + restHtml(day, from, to) + strainSvg(day, from, to) + (ups ? upsHtml(day, from, to) : '') + '</div>';
 }
 
+/** 締め切りのある仕事の名前。1 つずつ線を引いて、締め切りの線に集める。広く空いている側に並べる */
+function jobsHtml(cases, dues, from, to) {
+  // 名前の前に、送った人の行が付いていることがある。名前は最後の行
+  const names = (cases || []).map((c) => String(c).trim().split('\n').pop().trim()).filter(Boolean);
+  if (!names.length) return '';
+  const a = inSpan(Math.min(...dues), from, to), b = inSpan(Math.max(...dues), from, to), left = b >= 100 - a;
+  // 締め切りが何本もあれば、線は全部にかける。そうすると名前の入る幅が残らないときは、近い 1 本までにする
+  const near = left ? (a >= 40 ? a : b) : 100 - b >= 40 ? b : a, far = left ? b : a;
+  const nm = left ? 'margin-right:calc(' + (100 - near).toFixed(2) + '% + 28px)' : 'margin-left:calc(' + near.toFixed(2) + '% + 28px)';
+  const ln = left ? 'left:calc(' + near.toFixed(2) + '% - 22px);right:' + (100 - far).toFixed(2) + '%' : 'left:' + far.toFixed(2) + '%;right:calc(' + (100 - near).toFixed(2) + '% - 22px)';
+  return '<div class="jobs' + (left ? '' : ' to-r') + '" role="list" aria-label="締め切りのある仕事">' + names.map((n) => '<div class="job" role="listitem"><span class="nm" style="' + nm + '" title="' + esc(n) + '">' + esc(n) + '</span><i style="' + ln + '"></i></div>').join('') + '</div>';
+}
+
 /* --- 根拠の絵。Evidence の種類ごとに 1 つ --- */
 const figTop = (rv, id, text) => '<div class="fig-top">' + whoHtml(rv, id) + '<span class="big">' + esc(text) + '</span></div>';
 /** 書類の絵から開く書類。絵の中の順 */
@@ -533,25 +553,34 @@ const FIG = {
       e.outputs.map((o, i) => '<span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i)).join('') + '</div>';
   },
   messages(rv, is, e, w) {
-    const cols = e.people, X = (id) => ((cols.indexOf(id) + 0.5) / cols.length) * 100, W = Math.min(w, 640), font = w < 520 ? 11 : 12.4;
+    // 両端の人の外側に、時刻の入る幅（72px）を残す
+    const cols = e.people, W = Math.min(w, 640), font = w < 520 ? 11 : 12.4, side = Math.min(50, Math.max(50 / cols.length, (72 / W) * 100));
+    const X = (id) => (cols.length > 1 ? side + (cols.indexOf(id) / (cols.length - 1)) * (100 - 2 * side) : 50), gap = cols.length > 1 ? Math.min(2 * side, (100 - 2 * side) / (cols.length - 1)) : 100;
     // 言葉は矢印の真ん中に置き、枠からはみ出す分だけ内へ寄せる
-    const mid = (text, a, b) => { const half = Math.min(W / 2, (text.length * font + 60) / 2); return clamp(((a + b) / 200) * W, half, W - half).toFixed(0); };
+    const mid = (text, a, b) => { const half = Math.min(W / 2, (text.length * font + 16) / 2); return clamp(((a + b) / 200) * W, half, W - half).toFixed(0); };
     const rows = e.list.map((m, i) => {
       if (m.own) return '<div class="mr own" style="--i:' + i + '"><span class="clip" style="left:clamp(80px,' + X(m.own) + '%,calc(100% - 80px))">' + si((ACT[m.act] || ACT.operate)[1], 'k') + '<span class="tnum">' + fmtM(m.at) + '</span><span class="lbl">' + esc(m.text) + '</span></span></div>';
-      const a = X(m.from), b = X(m.to), miss = m.seen == null, right = b > a, end = miss ? a + (b - a) * 0.55 : b, text = trunc(m.text, Math.max(8, Math.floor((W - 60) / font)));
-      return '<div class="mr' + (miss ? ' miss' : '') + '" style="--i:' + i + '"><div class="tx" style="left:' + mid(text, a, b) + 'px" title="' + esc(m.text) + '"><span class="at">' + fmtM(m.at) + '</span><span>' + esc(text) + '</span></div>' +
-        '<div class="bar" style="left:' + Math.min(a, end) + '%;width:' + Math.abs(end - a) + '%;--o:' + (right ? '0%' : '100%') + '"></div><div class="env" style="--x0:' + a + '%;left:calc(' + end + '% ' + (right ? '- 14px' : '+ 14px') + ')">' + si(PLACE_ICON[m.place], '') + '</div>' +
+      const a = X(m.from), b = X(m.to), miss = m.seen == null, right = b > a, end = miss ? a + (b - a) * 0.55 : b, text = trunc(m.text, Math.max(8, Math.floor((W - 16) / font)));
+      // 送った時刻と見た時刻は、1 本の線の両端に置く（同じ連絡の 2 つの時刻だと分かるように）。線は時刻の所まで届かせる
+      const far = miss ? 0 : 8;
+      return '<div class="mr' + (miss ? ' miss' : '') + '" role="group" aria-label="' + esc(personOf(rv, m.from).name + 'が ' + fmtM(m.at) + ' に送り、' + personOf(rv, m.to).name + (miss ? 'は見ていない' : 'が ' + fmtM(m.seen) + ' に見た')) + '" style="--i:' + i + '"><div class="tx" style="left:' + mid(text, a, b) + 'px" title="' + esc(m.text) + '"><span>' + esc(text) + '</span></div>' +
+        '<div class="end sent' + (right ? ' to-l' : '') + '" style="left:' + a + '%" title="送った">' + fmtM(m.at) + '</div>' +
+        '<div class="bar" style="left:calc(' + Math.min(a, end) + '% - ' + (right ? 8 : far) + 'px);width:calc(' + Math.abs(end - a) + '% + ' + (8 + far) + 'px);--o:' + (right ? '0%' : '100%') + '"></div><div class="env" style="--x0:' + a + '%;left:calc(' + end + '% ' + (right ? '- 14px' : '+ 14px') + ')">' + si(PLACE_ICON[m.place], '') + '</div>' +
         '<div class="end' + (right ? '' : ' to-l') + '" style="left:' + b + '%">' + (miss ? si('k-eyeoff', 'c-over', '見ていない') : si('i-eye', 'c-keep', '見た') + '<span>' + fmtM(m.seen) + '</span>') + '</div></div>';
     }).join('');
-    return (e.wait_min ? figTop(rv, is.actor, minTxt(e.wait_min)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg>' + esc(personOf(rv, c).name) + '</span>').join('') + rows + '</div>';
+    return (e.wait_min ? figTop(rv, is.actor, minTxt(e.wait_min)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%;max-width:' + gap + '%" title="' + esc(personOf(rv, c).name) + '"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg><span>' + esc(personOf(rv, c).name) + '</span></span>').join('') + rows + '</div>';
   },
   day(rv, is, e, w) {
     const day = dayOf(rv, e.trial, e.actor);
     if (!day) return '';
-    const long = is.size.of === 'interrupt' || is.size.of === 'stretch', l = inSpan(e.span.from, e.from, e.to);
-    const ups = upsHtml(day, e.from, e.to, true);
-    return figTop(rv, e.actor, long ? minTxt((e.span.to - e.span.from) / MIN) : sizeTxt(is.size)) + '<div class="day">' + (ups ? '<div class="ups">' + ups + '</div>' : '') +
-      '<div class="span"><div style="left:' + l.toFixed(2) + '%;width:' + (inSpan(e.span.to, e.from, e.to) - l).toFixed(2) + '%"></div></div>' + dayLane(day, e.from, e.to, w, false) + rulerHtml(e.from, e.to, w) + '</div>';
+    const long = is.size.of === 'interrupt' || is.size.of === 'stretch', due = is.size.of === 'due';
+    // 締め切りは、仕事が終わった後に来ることがある。締め切りの線と時刻が枠に入る所まで描く
+    const from = Math.min(e.from, e.span.from), dues = due ? (e.span.dues && e.span.dues.length ? e.span.dues : [e.span.to]) : [], last = Math.max(e.to, e.span.to, ...dues);
+    const room = due && w ? (last - from) * (32 / w) : 0, to = Math.max(last, ...dues.map((t) => t + room)), l = inSpan(e.span.from, from, to);
+    const ups = upsHtml(day, from, to, true);
+    return figTop(rv, e.actor, long ? minTxt((e.span.to - e.span.from) / MIN) : sizeTxt(is.size)) + '<div class="day' + (due ? ' due' : '') + '">' + (ups ? '<div class="ups">' + ups + '</div>' : '') +
+      '<div class="span"><div style="left:' + l.toFixed(2) + '%;width:' + (inSpan(e.span.to, from, to) - l).toFixed(2) + '%"></div></div>' + (due ? jobsHtml(e.span.cases, dues, from, to) : '') + dayLane(day, from, to, w, false) + rulerHtml(from, to, w) +
+      dues.map((t) => '<span class="due-l" style="left:' + inSpan(t, from, to).toFixed(2) + '%"></span>').join('') + '</div>';
   },
   rule(rv, is, e) {
     const doc = issueView(rv).rules.find((r) => r.doc === e.doc);
@@ -828,8 +857,8 @@ function renderTransport() {
   }).join('');
   $('btnSpeed').textContent = state.speed + 'x';
   $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
-  $('btnN').textContent = 'N=' + state.n;
-  $('btnLlm').textContent = state.llm;
+  document.querySelectorAll('[data-set="n"]').forEach((b) => { b.textContent = 'N=' + state.n; });
+  document.querySelectorAll('[data-set="llm"]').forEach((b) => { b.textContent = state.llm; });
 }
 
 /* ================= render: analyze ================= */
@@ -1186,7 +1215,7 @@ function renderIssue({ rv, is }, again) {
   if (is.cluster) { body.innerHTML = evidenceDrawer(ev, is.title, tab).html; return; }
   if (ev.missing) { body.innerHTML = '<div class="pane"><div class="tl-note">この課題の記録が見つからない。</div></div>'; return; }
   body.innerHTML = tab === 'detail'
-    ? '<div class="pane"><div class="lab">Fact</div>' + kvHtml([['回数', is.n + ' 回中 ' + is.trials.length + ' 回' + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + factLines(ev.facts) + '</div>'
+    ? '<div class="pane"><div class="lab">Fact</div>' + kvHtml([['回数', is.n + ' 回中 ' + is.trials.length + ' 回' + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + factLines(ev.facts, rv) + '</div>'
     : '<div class="pane"><div class="file-lab">' + esc(rv.id + '/' + (rv.trials.length > 1 ? 'trial-' + p2(ev.trial) + '/' : '')) + 'facts.jsonl</div>' + ev.facts.map((x) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(x.raw) + '</div>').join('') + '</div>';
 }
 /** 書類の絵から、書類の中身を開く */
@@ -1256,11 +1285,11 @@ function groupDrawer(tm, g) {
   const findings = [...new Map(g.findings.map((x) => [x.f, x])).values()];
   if (state.tab === 'screen') {
     const shots = shotsForClip(tm, last).map((x) => Object.assign(x, { title: rowName + ' · ' + x.label + ' · ' + fmtS(last.t) }));
-    return { title, html: screenHtml(shots, 'この Actor の画面の写真が、この間より前に無い。', [['actor', g.row], ['steps', g.members[0].step + '–' + last.step]], memberList(g) + '<div style="height:12px"></div>') };
+    return { title, html: screenHtml(shots, 'この Actor の画面の写真が、この間より前に無い。', [['actor', rowName], ['steps', g.members[0].step + '–' + last.step]], memberList(g) + '<div style="height:12px"></div>') };
   }
   if (state.tab === 'detail') {
     const warnFacts = g.facts.filter((f) => factSev(f.o));
-    const left = '<div class="lab">Fact</div>' + kvHtml([['time', span], ['actor', g.row], ['手', g.members.length + ' 手（' + kindTxt + '）']]) + factLines(warnFacts) + '<div style="height:12px"></div>' + memberList(g);
+    const left = '<div class="lab">Fact</div>' + kvHtml([['time', span], ['actor', rowName], ['手', g.members.length + ' 手（' + kindTxt + '）']]) + factLines(warnFacts, runCache.get(tm.run)) + '<div style="height:12px"></div>' + memberList(g);
     const right = findings.length ? judgeBlocks(findings) : '';
     return { title, html: '<div class="pane">' + left + '</div>' + (right ? '<div class="pane">' + right + '</div>' : '') };
   }
@@ -1269,9 +1298,9 @@ function groupDrawer(tm, g) {
   return { title, html };
 }
 
-function factLines(facts) {
+function factLines(facts, rv) {
   if (!facts.length) return '';
-  return '<div class="fact-list">' + facts.map((f) => '<div class="fl"><span>' + esc(f.o.tc || '') + '</span><span class="ty">' + esc(f.o.type) + '</span><span class="sm" title="' + esc(factSummary(f.o, f.act)) + '">' + esc(factSummary(f.o, f.act)) + '</span></div>').join('') + '</div>';
+  return '<div class="fact-list">' + facts.map((f) => { const s = esc(factSummary(f.o, f.act, rv)); return '<div class="fl"><span>' + esc(f.o.tc || '') + '</span><span class="ty">' + esc(f.o.type) + '</span><span class="sm" title="' + s + '">' + s + '</span></div>'; }).join('') + '</div>';
 }
 
 function judgeBlocks(items) {
@@ -1355,7 +1384,7 @@ function clipDrawer(tm, c) {
     if (c.variant === 'checkpoint') return { title, html: screenHtml([], 'Checkpoint は世界の状態の保存で、画面は無い（Detail に目録）。', [['time', fmtS(c.t)]]) };
     if (c.kind === 'env') return { title, html: screenHtml([], 'Environment（Scenario の Event）に画面は無い。', [['time', fmtS(c.t)]]) };
     const o = c.line.o;
-    return { title, html: screenHtml(shotsForClip(tm, c).map((x) => Object.assign(x, { title: rowName + ' · ' + x.label + ' · ' + x.name })), 'この Actor の画面の写真が、この手より前に無い（画面が変わったときだけ撮る）。', [['actor', c.row], ['step', o.step], ['action', actText(o)]]) };
+    return { title, html: screenHtml(shotsForClip(tm, c).map((x) => Object.assign(x, { title: rowName + ' · ' + x.label + ' · ' + x.name })), 'この Actor の画面の写真が、この手より前に無い（画面が変わったときだけ撮る）。', [['actor', rowName], ['step', o.step], ['action', actText(o)]]) };
   }
   if (state.tab === 'detail') {
     if (c.variant === 'branch' || c.variant === 'checkpoint') {
@@ -1364,12 +1393,12 @@ function clipDrawer(tm, c) {
     }
     const af = c.facts.filter((f) => f.o.type === 'action_result').map((f) => f.o);
     const others = c.facts.filter((f) => f.o.type !== 'action_result');
-    const kv = [['time', fmtS(c.t)], ['actor', c.kind === 'env' ? 'scenario' : c.row]];
+    const kv = [['time', fmtS(c.t)], ['actor', c.kind === 'env' ? 'scenario' : rowName]], rv = runCache.get(tm.run);
     if (c.kind === 'step') { kv.push(['step', c.line.o.step]); kv.push(['action', actText(c.line.o)]); }
     af.forEach((o) => { kv.push(['ok', String(o.ok)]); if (o.kind === 'desktop') kv.push(['via', 'desktop']); if (o.ms != null) kv.push(['ms', o.ms]); if (o.rtt != null) kv.push(['rtt', o.rtt + ' ms']); if (o.error_code) kv.push(['error_code', o.error_code]); if (o.error_detail) kv.push(['error_detail', trunc(o.error_detail, 160)]); });
-    if (c.kind === 'env') { const o = c.facts[0].o; Object.keys(o).forEach((k) => { if (!['id', 't', 'tc', 'w', 'type'].includes(k)) kv.push([k, typeof o[k] === 'object' ? JSON.stringify(o[k]) : o[k]]); }); }
+    if (c.kind === 'env') { const o = c.facts[0].o; Object.keys(o).forEach((k) => { if (!['id', 't', 'tc', 'w', 'type'].includes(k)) { const v = named(rv, o[k]); kv.push([k, typeof v === 'object' ? JSON.stringify(v) : v]); } }); }
     const ev = c.kind === 'env' && tm.scenario && c.eventId ? (tm.scenario.events || []).find((e) => e.id === c.eventId) : null;
-    let left = '<div class="lab">Fact</div>' + kvHtml(kv) + factLines(c.kind === 'env' ? c.facts.slice(1) : others);
+    let left = '<div class="lab">Fact</div>' + kvHtml(kv) + factLines(c.kind === 'env' ? c.facts.slice(1) : others, rv);
     if (ev) left += '<div class="lab" style="margin-top:12px">Scenario</div>' + kvHtml([['event', ev.id], ['type', ev.type], ['at', ev.at]].concat(ev.action ? [['kind', ev.action.kind], ['subject', ev.action.subject]] : []));
     let right = '';
     if (c.kind === 'step') {
@@ -1393,15 +1422,15 @@ function clipDrawer(tm, c) {
 function evidenceDrawer(ev, titleText, tab, extraDetail) {
   if (!ev) return { title: titleText, html: '<div class="pane"><div class="tl-note">読み込み中…</div></div>' };
   if (ev.missing) return { title: titleText, html: '<div class="pane"><div class="tl-note">この摩擦の根拠（Judge の記録）が見つからない。</div></div>' };
-  const f = ev.finding;
+  const f = ev.finding, rv = runCache.get(ev.runId), actor = f.actor && personOf(rv, f.actor).name;
   const title = titleText + ' · ' + ev.runId + ' #' + ev.trial;
   if (tab === 'screen') {
     const shots = ev.shots.map((p) => { const name = p.split('/').pop(); const sh = ev.tm.shots.find((x) => x.name === name); const label = sh ? shotLabel(ev.tm, sh) : name.replace(/\.(jpe?g|png)$/, ''); return { name, url: shotUrl(ev.runId, ev.trial, name), label, info: sh ? sh.info : null, title: ev.runId + ' #' + ev.trial + ' · ' + label + ' · ' + name }; });
-    return { title, html: screenHtml(shots, 'この摩擦に画面の写真は付いていない。', [['evidence', ev.time], ['actor', f.actor]]) };
+    return { title, html: screenHtml(shots, 'この摩擦に画面の写真は付いていない。', [['evidence', ev.time], ['actor', actor]]) };
   }
   if (tab === 'detail') {
     const c = ev.cluster;
-    const left = '<div class="lab">Fact</div>' + kvHtml([['cluster', c.id], ['title', c.title], ['cause', causeText(c.cause)], ['severity', c.severity], ['k/N', rateTxt(c)], ['trials', (c.trials || []).map((n) => '#' + n).join(' ')], ['time', ev.time], ['actor', f.actor], ['steps', (f.steps || []).join(', ')]]) + factLines(ev.facts) + (extraDetail || '');
+    const left = '<div class="lab">Fact</div>' + kvHtml([['cluster', c.id], ['title', c.title], ['cause', causeText(c.cause)], ['severity', c.severity], ['k/N', rateTxt(c)], ['trials', (c.trials || []).map((n) => '#' + n).join(' ')], ['time', ev.time], ['actor', actor], ['steps', (f.steps || []).join(', ')]]) + factLines(ev.facts, rv) + (extraDetail || '');
     const right = judgeBlocks([{ f, cluster: c }]);
     return { title, html: '<div class="pane">' + left + '</div><div class="pane">' + right + '</div>' };
   }
@@ -1531,9 +1560,7 @@ async function openClip(runId, trial, key) {
     const nums = rv.trials.length ? rv.trials.map((t) => t.trial) : [1];
     const n = nums.includes(trial) ? trial : nums[0];
     const tm = await loadTrial(runId, n);
-    const e = runEntry(runId);
-    if (e && e.world) state.world = e.world;
-    if (e && e.scenario) state.scenario = e.scenario;
+    pickDefsOf(runId);
     state.runId = runId; state.trial = n; state.mode = 'studio'; state.err = null; state.sel.analyze = null;
     const c = clipByKey(tm, key) || nearestClip(tm);
     state.sel.studio = c ? { kind: 'clip', run: runId, trial: n, key: c.key } : null;
@@ -1609,12 +1636,19 @@ async function openDef(type, id) {
   renderAll();
 }
 
+/** 開いた Run の World と Scenario を選ぶ。一覧に無ければ、どれも選ばない（関係の無いものを、見ている結果の条件に見せない） */
+function pickDefsOf(id) {
+  const e = runEntry(id) || {}, ix = state.index || { worlds: [], scenarios: [] };
+  const inList = (list, x) => (list.some((d) => d.id === x) ? x : null);
+  state.world = inList(ix.worlds, e.world);
+  state.scenario = inList(ix.scenarios, e.scenario);
+}
+
 async function openRun(id, mode) {
   setPlaying(false);
   state.runId = id; state.trial = 1; state.err = null;
   const e = runEntry(id);
-  if (e && e.world) state.world = e.world;
-  if (e && e.scenario) state.scenario = e.scenario;
+  pickDefsOf(id);
   state.sel.studio = null; state.sel.analyze = null; state.open.studio = false; state.open.analyze = false; state.trace = null;
   state.mode = mode || (state.mode === 'compare' ? (e && e.analyzed ? 'analyze' : 'studio') : state.mode);
   state.clause = null; state.issueTab = 'ev'; state.fresh = true;
@@ -1632,9 +1666,7 @@ async function jumpTo(ev) {
   if (!ev || ev.missing) return;
   setPlaying(false);
   state.runId = ev.runId; state.trial = ev.trial;
-  const e = runEntry(ev.runId);
-  if (e && e.world) state.world = e.world;
-  if (e && e.scenario) state.scenario = e.scenario;
+  pickDefsOf(ev.runId);
   state.mode = 'studio';
   const tm = await loadTrial(ev.runId, ev.trial);
   state.t = ev.t != null ? ev.t : tm.start;
@@ -1708,12 +1740,32 @@ function pollJob(id) {
   tick();
 }
 
+const jobRunning = () => !!(state.job && state.job.status === 'running');
+/** 流し始めたら true */
 function doRun() {
-  if (state.job && state.job.status === 'running') return;
-  if (!state.world || !state.scenario) { state.jobMsg = { text: 'World と Scenario を左で選ぶ' }; renderAll(); return; }
-  if (state.llm === 'claude' && !window.confirm('実際の LLM（claude）で ' + state.n + ' 試行を走らせる。費用がかかる。続ける？')) return;
+  if (jobRunning()) return false;
+  if (!state.world || !state.scenario) { state.jobMsg = { text: 'World と Scenario を左で選ぶ' }; renderAll(); return false; }
+  if (state.llm === 'claude' && !window.confirm('実際の LLM（claude）で ' + state.n + ' 試行を走らせる。費用がかかる。続ける？')) return false;
   startJob('/run', { world: state.world, scenario: state.scenario, n: state.n, llm: state.llm });
+  return true;
 }
+
+/* --- 次の Run の窓。結果を見るタブから流すとき、何を流すかを見せてから流す --- */
+const runOpen = () => $('runVeil').classList.contains('on');
+function renderRunWin() {
+  const ix = state.index || { worlds: [], scenarios: [] };
+  for (const [id, list, cur] of [['rwWorld', ix.worlds, state.world], ['rwScenario', ix.scenarios, state.scenario]]) {
+    $(id).innerHTML = (cur ? '' : '<option value="">選ぶ</option>') + list.map((x) => '<option value="' + esc(x.id) + '">' + esc(x.id) + '</option>').join('');
+    $(id).value = cur || '';
+  }
+  $('btnRunGo').disabled = !state.world || !state.scenario;
+}
+function openRunWin() {
+  if (jobRunning()) return;
+  renderRunWin(); $('runVeil').classList.add('on'); $('app').inert = true;
+  (state.world ? state.scenario ? $('btnRunGo') : $('rwScenario') : $('rwWorld')).focus();
+}
+function closeRunWin() { $('runVeil').classList.remove('on'); $('app').inert = false; $('btnRun').focus(); }
 
 /* --- ズームとシーク --- */
 function setPpm(v, anchorPx) {
@@ -1791,9 +1843,14 @@ function closeLightbox() { $('lbVeil').classList.remove('on', 'doc'); $('lbBody'
 
 /* ================= events ================= */
 $('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
-$('btnN').addEventListener('click', () => { const seq = [1, 2, 3, 5]; state.n = seq[(seq.indexOf(state.n) + 1) % seq.length]; renderTransport(); });
-$('btnLlm').addEventListener('click', () => { state.llm = state.llm === 'scripted' ? 'claude' : 'scripted'; renderTransport(); });
-$('btnRun').addEventListener('click', doRun);
+document.querySelectorAll('[data-set="n"]').forEach((b) => b.addEventListener('click', () => { const seq = [1, 2, 3, 5]; state.n = seq[(seq.indexOf(state.n) + 1) % seq.length]; renderTransport(); }));
+document.querySelectorAll('[data-set="llm"]').forEach((b) => b.addEventListener('click', () => { state.llm = state.llm === 'scripted' ? 'claude' : 'scripted'; renderTransport(); }));
+$('btnRun').addEventListener('click', () => { if (state.mode === 'studio') doRun(); else openRunWin(); });
+$('btnRunGo').addEventListener('click', () => { if (doRun()) closeRunWin(); });
+$('btnRunClose').addEventListener('click', closeRunWin);
+$('runVeil').addEventListener('click', (e) => { if (e.target === $('runVeil')) closeRunWin(); });
+$('rwWorld').addEventListener('change', (e) => { state.world = e.target.value; renderBrowser(); renderRunWin(); });
+$('rwScenario').addEventListener('change', (e) => { state.scenario = e.target.value; renderBrowser(); renderRunWin(); });
 $('btnExport').addEventListener('click', openExport);
 $('btnTheme').addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'));
 $('btnBrowser').addEventListener('click', () => { state.browserOpen = !state.browserOpen; renderBrowser(); if (state.mode === 'studio') renderStudio(); });
@@ -1957,6 +2014,7 @@ $('lbVeil').addEventListener('click', (e) => { if (e.target === $('lbVeil')) clo
 
 document.addEventListener('keydown', (e) => {
   const tag = e.target && e.target.tagName;
+  if (runOpen()) { if (e.key === 'Escape') closeRunWin(); return; }
   if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
   if (e.key === 'Escape') {
     if ($('lbVeil').classList.contains('on')) { closeLightbox(); return; }

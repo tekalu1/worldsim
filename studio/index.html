@@ -85,8 +85,8 @@
     <div class="top-r">
       <div class="next-run" role="group" aria-label="次の Run">
       <span class="nr-l">次の Run</span>
-      <button type="button" class="pill mono" id="btnLlm" title="Actor の LLM。scripted は費用ゼロの台本、claude は実際の LLM（費用がかかる）">scripted</button>
-      <button type="button" class="pill tnum" id="btnN" title="試行回数（1 / 2 / 3 / 5）">N=1</button>
+      <button type="button" class="pill mono" id="btnLlm" data-set="llm" title="Actor の LLM。scripted は費用ゼロの台本、claude は実際の LLM（費用がかかる）">scripted</button>
+      <button type="button" class="pill tnum" id="btnN" data-set="n" title="試行回数（1 / 2 / 3 / 5）">N=1</button>
       <button type="button" class="btn-primary" id="btnRun" title="選択中の World × Scenario を N 回実行"><svg class="i"><use href="#i-play"/></svg><span id="runLabel">Run</span></button>
       </div>
       <button type="button" class="ib" id="btnExport" title="Export"><svg class="i"><use href="#i-export"/></svg></button>
@@ -205,6 +205,20 @@
       <button type="button" class="ib" id="btnExClose" title="閉じる (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
     </div>
     <div class="mo-body"><div class="pre wrap" id="exBody"></div></div>
+  </div>
+</div>
+
+<!-- ===== 次の Run（結果を見るタブから流すとき） ===== -->
+<div class="veil" id="runVeil">
+  <div class="lb sm" role="dialog" aria-modal="true" aria-labelledby="rwTitle">
+    <div class="mo-head"><span class="mo-title" id="rwTitle">次の Run</span><span class="dr-sp"></span><button type="button" class="ib" id="btnRunClose" title="閉じる (Esc)"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="lb-body kv">
+      <label class="k" for="rwWorld">World</label><span class="sel-wrap"><select id="rwWorld"></select><svg class="i" aria-hidden="true"><use href="#i-chev"/></svg></span>
+      <label class="k" for="rwScenario">Scenario</label><span class="sel-wrap"><select id="rwScenario"></select><svg class="i" aria-hidden="true"><use href="#i-chev"/></svg></span>
+      <span class="k" id="rwLlmL">LLM</span><span><button type="button" class="pill mono" id="rwLlm" data-set="llm" aria-labelledby="rwLlmL rwLlm" title="Actor の LLM。scripted は費用ゼロの台本、claude は実際の LLM（費用がかかる）">scripted</button></span>
+      <span class="k" id="rwNL">試行回数</span><span><button type="button" class="pill tnum" id="rwN" data-set="n" aria-labelledby="rwNL rwN" title="試行回数（1 / 2 / 3 / 5）">N=1</button></span>
+    </div>
+    <div class="mo-foot"><button type="button" class="btn-primary" id="btnRunGo"><svg class="i"><use href="#i-play"/></svg>Run</button></div>
   </div>
 </div>
 
