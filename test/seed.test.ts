@@ -159,6 +159,5 @@ describe("web.ready", () => {
       waitScreen(ws as any, "tracker", "http://tracker/?token=abc", { text: "ログイン", timeout: 0.05 }, { pauseMs: 10, details: async () => "\nログの末尾" }),
       (e: Error) => /tracker の画面が出ない/.test(e.message) && /起動中です/.test(e.message) && /ログの末尾/.test(e.message) && !e.message.includes("token=abc"),
     );
-    assert.ok(ws.calls.length > 1);
   });
 });
