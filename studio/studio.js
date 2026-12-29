@@ -545,30 +545,33 @@ function jobsHtml(cases, dues, from, to) {
 const figTop = (rv, id, text) => '<div class="fig-top">' + whoHtml(rv, id) + '<span class="big">' + esc(text) + '</span></div>';
 /** 書類の絵から開く書類。絵の中の順 */
 const docsOf = (e) => (e && e.type === 'docs' ? e.sources.concat(e.outputs.map((o) => o.doc)) : []);
+/** 決め手の言葉（words の範囲）に印を付けた文。from は、出し始める位置 */
+const marked = (text, words, from) => { let at = from || 0, h = ''; for (const [a, b] of (words || []).slice().sort((x, y) => x[0] - y[0])) if (b > at) { h += esc(text.slice(at, a)) + '<mark>' + esc(text.slice(Math.max(at, a), b)) + '</mark>'; at = b; } return h + esc(text.slice(at)); };
 const FIG = {
   docs(rv, is, e) {
-    const many = e.sources.length > 1, n = e.sources.length, sum = Math.round(e.outputs.reduce((s, o) => s + o.min, 0));
+    // 引用は 1 つの物に 3 つまで。それより多いのは中身の並びなので、物が 3 つ以上並ぶときは初めの 2 つだけ出す（残りは押すと見える）
+    const n = e.sources.length, some = (d) => d.fields.slice(0, d.fields.length > 3 && Math.max(n, e.outputs.length) > 2 ? 2 : 4), sum = Math.round(e.outputs.reduce((s, o) => s + o.min, 0));
     const card = (d, at, i) => '<button type="button" class="card" data-doc="' + at + '" title="' + esc(d.title) + '"><span class="cd-h">' + si(PLACE_ICON[d.place], '') + '<span>' + esc(d.title) + '</span></span>' +
-      d.fields.slice(0, many && i < 0 ? 2 : 4).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + esc(f.text) + '</span>').join('') + '</button>';
+      some(d).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + marked(f.text, f.words) + '</span>').join('') + '</button>';
     const line = '<svg class="ln" viewBox="0 0 48 10" aria-hidden="true"><path d="M1 5h45M41.5 1L46 5l-4.5 4"/></svg>';
-    return figTop(rv, e.actor, (n && e.times > 1 ? minTxt(sum) + ' × ' + e.times + ' 件' : /^min/.test(is.size.unit) ? minTxt(is.size.value) : sizeTxt(is))) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
-      e.outputs.map((o, i) => '<span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i)).join('') + '</div>';
+    return figTop(rv, e.actor, (n && e.times > 1 ? minTxt(sum) + ' × ' + e.times + ' 件' : /^min/.test(is.size.unit) ? minTxt(is.size.value) : sizeTxt(is))) + '<div class="cards">' + (n ? '<div class="srcs">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
+      '<div class="outs">' + e.outputs.map((o, i) => '<div class="out"><span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i) + '</div>').join('') + '</div></div>';
   },
   messages(rv, is, e, w) {
     // 両端の人の外側に、時刻の入る幅（72px）を残す
     const cols = e.people, W = Math.min(w, 640), font = w < 520 ? 11 : 12.4, side = Math.min(50, Math.max(50 / cols.length, (72 / W) * 100));
     const X = (id) => (cols.length > 1 ? side + (cols.indexOf(id) / (cols.length - 1)) * (100 - 2 * side) : 50), gap = cols.length > 1 ? Math.min(2 * side, (100 - 2 * side) / (cols.length - 1)) : 100;
-    // 言葉は矢印の真ん中に置き、枠からはみ出す分だけ内へ寄せる
-    const mid = (text, a, b) => { const half = Math.min(W / 2, (text.length * font + 16) / 2); return clamp(((a + b) / 200) * W, half, W - half).toFixed(0); };
+    // 言葉は矢印の真ん中に置き、枠からはみ出す分だけ内へ寄せる。枠より長い文は折り返す
+    const mid = (text, a, b, max, pad) => { const half = Math.min(max / 2, (Math.max(...text.split('\n').map((l) => l.length)) * font + pad) / 2); return clamp(((a + b) / 200) * W, half, W - half).toFixed(0); };
     const rows = e.list.map((m, i) => {
-      if (m.own) return '<div class="mr own" style="--i:' + i + '"><span class="clip" style="left:clamp(80px,' + X(m.own) + '%,calc(100% - 80px))">' + si((ACT[m.act] || ACT.operate)[1], 'k') + '<span class="tnum">' + fmtM(m.at) + '</span><span class="lbl">' + esc(m.text) + '</span></span></div>';
-      const a = X(m.from), b = X(m.to), miss = m.seen === null, known = m.seen !== undefined, right = b > a, end = miss ? a + (b - a) * 0.55 : b, text = trunc(m.text, Math.max(8, Math.floor((W - 16) / font)));
+      if (m.own) return '<div class="mr own" style="--i:' + i + '"><span class="clip" style="left:' + mid(m.text, X(m.own), X(m.own), Math.min(W, 320), 80) + 'px">' + si((ACT[m.act] || ACT.operate)[1], 'k') + '<span class="tnum">' + fmtM(m.at) + '</span><span class="lbl">' + marked(m.text, m.words) + '</span></span></div>';
+      const a = X(m.from), b = X(m.to), miss = m.seen === null, known = m.seen !== undefined, right = b > a, end = miss ? a + (b - a) * 0.55 : b;
       // 送った時刻と見た時刻は、1 本の線の両端に置く（同じ連絡の 2 つの時刻だと分かるように）。線は時刻の所まで届かせる
       const far = miss || !known ? 0 : 8, from = personOf(rv, m.from).name, to = personOf(rv, m.to).name;
-      return '<div class="mr' + (miss ? ' miss' : '') + '" role="group" aria-label="' + esc(from + 'が ' + fmtM(m.at) + ' に' + (known ? '送り、' + to + (miss ? (m.place === 'voice' ? 'に' : 'は') + unseenTxt(m) : 'が ' + fmtM(m.seen) + ' に見た') : to + 'へ送った')) + '" style="--i:' + i + '"><div class="tx" style="left:' + mid(text, a, b) + 'px" title="' + esc(m.text) + '"><span>' + esc(text) + '</span></div>' +
+      return '<div class="mr' + (miss ? ' miss' : '') + '" role="group" aria-label="' + esc(from + 'が ' + fmtM(m.at) + ' に' + (known ? '送り、' + to + (miss ? (m.place === 'voice' ? 'に' : 'は') + unseenTxt(m) : 'が ' + fmtM(m.seen) + ' に見た') : to + 'へ送った')) + '" style="--i:' + i + '"><div class="tx" style="left:' + mid(m.text, a, b, W, 16) + 'px"><span>' + marked(m.text, m.words) + '</span></div><div class="wire">' +
         '<div class="end sent' + (right ? ' to-l' : '') + '" style="left:' + a + '%" title="送った">' + fmtM(m.at) + '</div>' +
         '<div class="bar" style="left:calc(' + Math.min(a, end) + '% - ' + (right ? 8 : far) + 'px);width:calc(' + Math.abs(end - a) + '% + ' + (8 + far) + 'px);--o:' + (right ? '0%' : '100%') + '"></div><div class="env" style="--x0:' + a + '%;left:calc(' + end + '% ' + (right ? '- 14px' : '+ 14px') + ')">' + si(PLACE_ICON[m.place], '') + '</div>' +
-        (known ? '<div class="end' + (right ? '' : ' to-l') + '" style="left:' + b + '%">' + (miss ? si('k-eyeoff', 'c-over', unseenTxt(m)) : si('i-eye', 'c-keep', '見た') + '<span>' + fmtM(m.seen) + '</span>') + '</div>' : '') + '</div>';
+        (known ? '<div class="end' + (right ? '' : ' to-l') + '" style="left:' + b + '%">' + (miss ? si('k-eyeoff', 'c-over', unseenTxt(m)) : si('i-eye', 'c-keep', '見た') + '<span>' + fmtM(m.seen) + '</span>') + '</div>' : '') + '</div></div>';
     }).join('');
     return (e.wait_min ? figTop(rv, is.actor, minTxt(e.wait_min)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%;max-width:' + gap + '%" title="' + esc(personOf(rv, c).name) + '"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg><span>' + esc(personOf(rv, c).name) + '</span></span>').join('') + rows + '</div>';
   },
@@ -590,10 +593,9 @@ const FIG = {
     const cur = doc.clauses.find((c) => c.id === (state.clause || e.clause)) || doc.clauses[0], ways = cur.ways || [];
     // 文の頭に番号が書いてあれば、それを番号の欄に出す。無ければ並びの番号
     const numOf = (c) => /^\s*(\d+)\s*[.．)）、]\s*/.exec(c.text);
-    const marked = (c) => { const n = numOf(c); let at = n ? n[0].length : 0, h = ''; for (const [a, b] of (c.words || []).slice().sort((x, y) => x[0] - y[0])) if (b > at) { h += esc(c.text.slice(at, a)) + '<mark>' + esc(c.text.slice(Math.max(at, a), b)) + '</mark>'; at = b; } return h + esc(c.text.slice(at)); };
     const level = (n) => '<span class="sure" role="img" aria-label="質問の来やすさ ' + n + ' / 3">' + [1, 2, 3].map((i) => '<i' + (i <= n ? ' class="on"' : '') + '></i>').join('') + '</span>';
     const lines = doc.clauses.map((c, i) => {
-      const n = numOf(c), inner = '<span class="tnum">' + (n ? n[1] : i + 1) + '</span><span>' + marked(c) + '</span>' + (c.level ? level(c.level) : '<span></span>');
+      const n = numOf(c), inner = '<span class="tnum">' + (n ? n[1] : i + 1) + '</span><span>' + marked(c.text, c.words, n ? n[0].length : 0) + '</span>' + (c.level ? level(c.level) : '<span></span>');
       return c.ways && c.ways.length ? '<button type="button" class="rl-l" data-clause="' + esc(c.id) + '" aria-pressed="' + (c === cur) + '">' + inner + '</button>' : '<div class="rl-l">' + inner + '</div>';
     }).join('');
     const fork = ways.map((_, i) => { const x = ((i + 0.5) / ways.length) * 100; return '<path d="M50 6C50 28 ' + x + ' 18 ' + x + ' 40"/>'; }).join('');

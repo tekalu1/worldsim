@@ -12,7 +12,8 @@ const finding = { ...body, cause: str, work_process_kind: str, actor: str, steps
   evidence: object({ facts: strings, screenshots: strings, time: str }, ["facts"]), asks: array(object({ to: str, text: str })) };
 const findingList = array(object(finding, ["title", "signature", "observed", "impact", "root_cause", "fix", "effect", "cause", "actor", "steps", "evidence", "asks"]));
 const findings = object({ findings: findingList });
-const shows = array(object({ fact: str, quote: str, lacks: str }, ["fact", "quote"]));
+const shows = array(object({ fact: str, quote: str, key: str, lacks: str,
+  undone: object({ who: str, did: { type: "string", enum: ["open", "send"] }, to: str, before: str, about: str }, ["who", "did", "to"]) }, ["fact", "quote"]));
 /** 課題の前に埋める控え（judge.ts の WORK_CHECKS）。 */
 const checks = object({
   rules: array(object({ rule: str, requires: str, actual: str, ok: bool })),

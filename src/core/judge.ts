@@ -431,7 +431,7 @@ work_process の種類（work_process_kind）が違うときは、work_process_k
 残す候補（split の parts も）のうち work_process のものには、shows も書きます。
 - shows: 直した後の ${showsAsk(" title ")}
 
-答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"...","shows":[{"fact":"f0012","quote":"…"},{"fact":"f0042","quote":"","lacks":"…"}]},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]},"shows":[{"fact":"f0007","quote":"…"}]},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
+答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"...","shows":[{"fact":"f0012","quote":"…","key":"…"},{"fact":"f0042","quote":"","lacks":"…"}]},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]},"shows":[{"fact":"f0007","quote":"…"}]},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
 
 function clockNotice(meta: any): string {
   const names = meta?.unsynced_clocks;

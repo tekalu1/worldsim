@@ -67,7 +67,7 @@ const SYSTEM = `あなたは業務ソフトの使いやすさを調べる記録�
 - shows: occurred が true のとき、differs の所をこの記録のとおりに言い直した${showsAsk("見出し")}
 
 答えは JSON だけ（前後に説明を書かない）。一覧の全部の id に 1 件ずつ答える:
-{"results":[{"id":"p1","reached":true,"differs":"","occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く","shows":[{"fact":"f0012","quote":"…"},{"fact":"f0042","quote":"","lacks":"…"}]}]}`;
+{"results":[{"id":"p1","reached":true,"differs":"","occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く","shows":[{"fact":"f0012","quote":"…","key":"…"},{"fact":"f0042","quote":"","lacks":"…"}]}]}`;
 
 const AnswerSchema = z.object({
   id: z.string(),

@@ -519,6 +519,21 @@ async function passIssues(theme) {
     await page.click('#anBody [data-kind="all"]');
 
     // ---------- 根拠と質問 ----------
+    /** 引用のある絵を開き、文が 1 つも切れないことと、決め手の言葉だけに印が付くことを見る。最後に、書類が 5 つ並ぶ絵を開いたままにする */
+    const wholeQuotes = async (at) => {
+      const five = VIEW.issues.find((x) => x.evidence.type === "docs" && x.evidence.sources.length + x.evidence.outputs.length === 5), cut = [];
+      for (const x of [...VIEW.issues.filter((x) => x.evidence.type === "messages"), five]) {
+        await page.click(`#anBody [data-is="${x.id}"]`);
+        await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()));
+        cut.push(...(await page.evaluate(() => {
+          const fig = document.querySelector("#fig").getBoundingClientRect();
+          return [...document.querySelectorAll("#fig .fld, #fig .tx, #fig .own .lbl")].filter((e) => { const r = e.getBoundingClientRect(); return !e.textContent || e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1 || r.left < fig.left - 1 || r.right > fig.right + 1; }).map((e) => e.textContent);
+        })));
+      }
+      eq(`${at}で、根拠の文が切れない`, cut, []);
+      const docs = [...five.evidence.sources, ...five.evidence.outputs.map((o) => o.doc)].flatMap((d) => d.fields);
+      eq(`${at}で、引用の全部が出て、決め手の言葉だけに印が付く`, [await page.locator("#fig .fld").allTextContents(), await page.locator("#fig .fld mark").allTextContents()], [docs.map((f) => f.text), docs.map((f) => f.text.slice(...f.words[0]))]);
+    };
     const FIG = { docs: ".cards .card", messages: ".mq .mr", day: ".day .lane .clip", rule: ".rule .rl-l", screen: ".cap img" };
     const bad = [];
     for (const x of VIEW.issues) {
@@ -529,6 +544,9 @@ async function passIssues(theme) {
       if (!(await text("#drTitle")).includes(x.title)) bad.push(`${x.id} の題`);
     }
     eq("全部の課題で、根拠の絵と次に聞くことが出る", bad, []);
+    await wholeQuotes("1280 幅");
+    check("書類が 5 つ並んでも、1280 幅では送らずに全部見える", await page.evaluate(() => { const box = document.querySelector("#fig .cards").getBoundingClientRect(), all = [...document.querySelectorAll("#fig .card")].map((e) => e.getBoundingClientRect()); return all.length === 5 && box.bottom <= innerHeight && all.every((r) => r.top >= box.top - 1 && r.bottom <= box.bottom + 1); }));
+    await shot("quotes");
     await page.click(`#anBody [data-is="${VIEW.issues.find((x) => x.kind === "app").id}"]`);
     await imgLoaded(page, "#fig .cap img");
     await page.click("#fig .cap");
@@ -689,6 +707,8 @@ async function passIssues(theme) {
       await page.waitForSelector(`#view${m[0].toUpperCase() + m.slice(1)}.on`);
       eq(`360 幅で横にはみ出さない（${m}）`, await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     }
+    await wholeQuotes("360 幅");
+    await shot("narrow");
     await page.click('#anBody [data-is="i2"]');
     check("360 幅では根拠だけが出て、聞くことは切り替えで見る", (await page.locator("#drBody .ev").isVisible()) && !(await page.locator("#drBody .next").isVisible()));
     await page.click('#drTabs [data-tab="next"]');
