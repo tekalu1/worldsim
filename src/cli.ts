@@ -4,7 +4,7 @@ import { DOCKER_EVENT_KINDS } from "./infra/docker-env.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { loadScenario, loadWorld, resolveWorld, ValidationError, type ResolvedWorld } from "./load.ts";
+import { loadScenario, loadWorld, needsContainers, resolveWorld, ValidationError, type ResolvedWorld } from "./load.ts";
 import { gitResolveRef, Infra } from "./infra/infra.ts";
 import { loadCheckpoint, parseCheckpointSpecs, type CheckpointSpec } from "./checkpoint.ts";
 import type { RunOptions } from "./run.ts";
@@ -18,6 +18,7 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
   worldsim run --world <world.yaml> --scenario <scenario.yaml> --out <runs/run_id> [--runs N] [--concurrency K]
                [--llm api|cli|scripted] [--model haiku] [--profile isolated|inherit] [--max-llm-calls n] [--max-wall-minutes m] [--max-cost-usd x]
                [--max-run-cost-usd x] [--keep]
+      対象のアプリの無い World（メールと共有フォルダーだけ）は、Docker なしで動く
       --llm      api = Claude API を直接（鍵は WORLDSIM_ANTHROPIC_API_KEY か ANTHROPIC_API_KEY）/ cli = claude コマンド / scripted = 台本（AI なし）。
                  省くと、鍵があれば api・無ければ cli（WORLDSIM_LLM でも指定できる。analyze・compare も同じ）
       --max-cost-usd は 1 試行の上限。--max-run-cost-usd は試行の合計と、後の analyze の評価役を合わせた上限
@@ -239,9 +240,9 @@ async function main(): Promise<number> {
   if (cmd === "validate") {
     const rw = resolveWorld(world, baseDir, gitResolveRef);
     if (values.scenario) {
-      const bad = unsupportedEvents(loadScenario(values.scenario, world), { eventKinds: DOCKER_EVENT_KINDS });
+      const bad = unsupportedEvents(loadScenario(values.scenario, world), { eventKinds: needsContainers(world) ? DOCKER_EVENT_KINDS : new Set() });
       if (bad.length) {
-        console.error(`コンテナの実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
+        console.error(`この世界の実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
         return 1;
       }
     }
@@ -290,7 +291,7 @@ async function main(): Promise<number> {
     } catch (e) {
       return (console.error((e as Error).message), 2);
     }
-    const error = await startupError(values);
+    const error = await startupError({ ...values, containers: needsContainers(world) });
     if (error) return (console.error(error), 2);
     const common = {
       world,
