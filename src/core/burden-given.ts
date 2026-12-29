@@ -33,6 +33,18 @@ const words = (s: string) => s.replace(/[\s\p{P}\p{S}\p{Cc}]/gu, "").toLowerCase
 /** 件名から期限の話を除いた、中身の語。「（15:00 まで）」「【至急】」だけが違う件名は、同じ件名とみなす。 */
 const topic = (subject: string) => words(subject.replace(CLOCK, "").replace(DUE_WORD, "").replace(/まで|必着/g, ""));
 
+// ---- 人の顔ぶれ ----
+
+/** 全部の試行の人の顔ぶれをそろえる。片側にしかいない人は、もう片側では、その日の仕事も届いた連絡も無い人になる。 */
+export function alignPeople(works: Work[]): Work[] {
+  const everyone = [...new Set(works.flatMap((w) => w.days.map((d) => d.actor)))];
+  return works.map((w) => {
+    const missing = everyone.filter((id) => !w.days.some((d) => d.actor === id));
+    const arrivals: Work["arrivals"] = new Map([...missing.map((id): [string, []] => [id, []]), ...w.arrivals]);
+    return missing.length ? { ...w, days: [...w.days, ...missing.map((actor) => ({ actor, visits: [] }))], arrivals } : w;
+  });
+}
+
 // ---- 用件の対応づけ ----
 
 const grams = (s: string) => {
@@ -144,7 +156,7 @@ export function touchedCases(a: Work[], b: Work[]): Set<string> {
     if (all.some((w) => visitsOf(w, k).some((v) => v.work.some((x) => away.has(x.name))))) out.add(k);
   }
   // 人の設定が違えば、その人が当たる用件は同じとみなせない
-  for (const id of changedActors(a[0], b[0])) for (const w of all) for (const v of w.days.find((d) => d.actor === id)?.visits ?? []) out.add(v.case);
+  for (const id of changedActors(a[0], b[0])) for (const w of all) for (const v of w.days.find((d) => d.actor === id)!.visits) out.add(v.case);
   return out;
 }
 
