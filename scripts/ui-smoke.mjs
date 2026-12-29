@@ -200,9 +200,10 @@ async function pass(theme) {
     await page.waitForFunction(() => document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
     await page.click('#modeSeg [data-mode="studio"]');
     await page.waitForTimeout(SWAP);
-    await page.click("#btnRun");
+    // 1 回目の「失敗した」が消えるのを見てから、2 回目の終わりを待つ（残っている間に先へ進まない）
+    await Promise.all([page.waitForFunction(() => !document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 }), page.click("#btnRun")]);
     check("Run: Studio のタブでは、窓を開かずに流れる", (await page.locator("#runVeil.on").count()) === 0);
-    await page.waitForFunction(() => /失敗した|Run/.test(document.getElementById("ctxName").textContent) && document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
+    await page.waitForFunction(() => document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
     const ctxName = await text("#ctxName");
     check("Run: ボタンでジョブが始まり、失敗はヘッダーに赤の線画アイコンで出る", ctxName.includes("失敗した") && (await page.locator("#ctxName svg.c-over").count()) === 1, ctxName);
     check("Run: 失敗した Run のフォルダーは一覧に増えない", (await page.locator("#listRuns .item").count()) === 2);
