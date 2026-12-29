@@ -9,9 +9,11 @@ import { createParts } from "../dist/src/core/parts.js";
 import { runWorld } from "../dist/src/core/run.js";
 import { parseClock } from "../dist/src/core/schema.js";
 import { parseScenario, parseWorld } from "../dist/src/core/validate.js";
+import { office } from "../dist/src/embed/office.js";
 
 export const CASE_DIR = new URL("../fixtures/judge-dev/", import.meta.url);
-const addr = (id) => (String(id).includes("@") ? String(id) : `${id}@office.example.test`);
+const DOMAIN = "office.example.test";
+const addr = (id) => (String(id).includes("@") ? String(id) : `${id}@${DOMAIN}`);
 
 export function caseNames(dir = CASE_DIR) {
   return fs
@@ -25,31 +27,14 @@ export function caseNames(dir = CASE_DIR) {
 export function loadCase(name, dir = CASE_DIR) {
   const c = parse(fs.readFileSync(new URL(`${name}.yaml`, dir), "utf8"));
   const parts = createParts();
-  const directory = `職場の人のメールアドレス: ${c.people.map((p) => `${p.name}（${p.role}）${addr(p.id)}`).join("、")}。共有フォルダーは /mnt/shared。`;
-  // 同じ部屋に誰がいるかは、人なら知っている。渡さないと、声の届かない相手に話しかける無駄な手ばかりになる
-  const roommates = (p) => {
-    const here = c.people.filter((x) => x.room === p.room && x.id !== p.id).map((x) => x.name);
-    return here.length ? `同じ部屋にいるのは${here.join("・")}。ほかの人とはメールでやり取りする。` : "この部屋にほかの人はいない。ほかの人とはメールでやり取りする。";
-  };
   const world = parseWorld(
-    {
+    office({
       name,
-      infrastructure: {
-        services: {},
-        workstations: Object.fromEntries(c.people.map((p) => [`pc-${p.id}`, { kind: "browser", apps: ["mail-cli"], location: p.room, mail: addr(p.id) }])),
-      },
-      actors: c.people.map((p) => ({
-        id: p.id,
-        name: p.name,
-        role: p.role,
-        goal: p.goal,
-        behavior: p.behavior ?? "active",
-        tool_proficiency: { browser: "mid", files: "mid", mail: "mid" },
-        initial_knowledge: [directory, roommates(p), ...(p.knows ?? [])],
-        workstation: `pc-${p.id}`,
-      })),
-      topology: { locations: Object.entries(c.rooms).map(([id, n]) => ({ id, name: n })) },
-    },
+      rooms: c.rooms,
+      domain: DOMAIN,
+      introduce: true,
+      people: c.people.map((p) => ({ id: p.id, name: p.name, role: p.role, goal: p.goal, behavior: p.behavior ?? "active", room: p.room, knowledge: p.knows ?? [] })),
+    }),
     parts,
   );
   const scenario = parseScenario(

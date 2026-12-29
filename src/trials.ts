@@ -9,7 +9,7 @@ import { gitResolveRef, Infra } from "./infra/infra.ts";
 import { docker } from "./infra/docker.ts";
 import { projectName } from "./infra/compose.ts";
 import { loadCheckpoint } from "./checkpoint.ts";
-import { resolveWorld, type ResolvedWorld } from "./load.ts";
+import { needsContainers, resolveWorld, type ResolvedWorld } from "./load.ts";
 import { runSimulation, type RunOptions, type TrialSummary } from "./run.ts";
 
 export interface TrialsOptions extends Omit<RunOptions, "outDir" | "runId" | "trial" | "imagesReady"> {
@@ -41,6 +41,8 @@ export interface RunsSummary {
  * claude.exe は 1 本 240〜295 MB で同時に 2 本まで（Actor は順に走る + AI の代役）。~1.2 GB に余裕を見て 1500。
  */
 export const TRIAL_MEMORY_MB = 1500;
+/** コンテナなしの 1 試行。claude の 1 本分に余裕を見た値。 */
+const MEMORY_TRIAL_MB = 500;
 
 export function autoConcurrency(runs: number, freeMb = os.freemem() / 2 ** 20, perTrialMb = TRIAL_MEMORY_MB): { n: number; reason: string } {
   const reserve = 6000; // ほかのアプリと Docker の VM の余白
@@ -58,16 +60,16 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const say = o.log ?? ((m: string) => console.error(m));
   const t0 = Date.now();
   const freeStart = os.freemem() / 2 ** 20;
-  const conc = o.concurrency ? { n: Math.max(1, Math.min(o.runs, o.concurrency)), reason: "指定" } : autoConcurrency(o.runs, freeStart);
-  say(`[runs ${id}] ${o.runs} 試行を ${conc.n} 本ずつ（${conc.reason}）`);
-
-  // イメージは 1 回だけ用意する（並べた試行でビルドを重ねない）
   // 分岐（--from）は Checkpoint の中の World の解決結果をそのまま使う（runSimulation と同じ）
   const rw = o.from ? (JSON.parse(loadCheckpoint(o.from).resolvedWorldJson) as ResolvedWorld) : (o.resolved ?? resolveWorld(o.world, o.baseDir, gitResolveRef));
+  const containers = needsContainers(rw.world);
+  const conc = o.concurrency ? { n: Math.max(1, Math.min(o.runs, o.concurrency)), reason: "指定" } : autoConcurrency(o.runs, freeStart, containers ? TRIAL_MEMORY_MB : MEMORY_TRIAL_MB);
+  say(`[runs ${id}] ${o.runs} 試行を ${conc.n} 本ずつ（${conc.reason}）`);
   // 起こせない出来事のある Scenario は、イメージを作る前に止める
-  const bad = unsupportedEvents(o.scenario, { eventKinds: DOCKER_EVENT_KINDS });
-  if (bad.length) throw new Error(`コンテナの実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
-  await new Infra(rw, `${id}-prep`, path.join(outDir, ".prep")).prepareImages((m) => say(`[infra] ${m}`));
+  const bad = unsupportedEvents(o.scenario, { eventKinds: containers ? DOCKER_EVENT_KINDS : new Set() });
+  if (bad.length) throw new Error(`${containers ? "コンテナ" : "コンテナなし"}の実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
+  // イメージは 1 回だけ用意する（並べた試行でビルドを重ねない）
+  if (containers) await new Infra(rw, `${id}-prep`, path.join(outDir, ".prep")).prepareImages((m) => say(`[infra] ${m}`));
 
   // メモリの見張り（ホストの空き・この Run のコンテナの和）
   const mem = { min: freeStart, peak: null as number | null, samples: 0 };
@@ -75,7 +77,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const watcher = (async () => {
     while (watching) {
       mem.min = Math.min(mem.min, os.freemem() / 2 ** 20);
-      const r = await docker(["stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"], { timeoutMs: 30_000 }).catch(() => null);
+      const r = containers && (await docker(["stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"], { timeoutMs: 30_000 }).catch(() => null));
       if (r && r.code === 0) {
         let sum = 0;
         for (const line of r.stdout.split("\n")) {
@@ -126,7 +128,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const workers: Promise<void>[] = [];
   for (let i = 0; i < conc.n; i++) {
     workers.push(worker());
-    await sleep(4000);
+    if (containers) await sleep(4000);
   }
   await Promise.all(workers);
   watching = false;

@@ -163,6 +163,8 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 
 ### Docker の構成（`compose.ts`）
 
+対象のアプリの service が無い World（メールと共有フォルダーだけ）は、Docker を使わず、メモリの上の実行環境（`core/memory-env.ts`）で流す。Checkpoint と分岐は使えない。ここから下は、アプリのある World の話。
+
 - ネットワークはすべて `internal: true`（アプリも Workstation もインターネットに出られない）。`ports:` は 1 つも書かない。制御は `docker exec -i <ws> node /opt/ws/agent.mjs` の標準入出力（ホストに開くポートは 0 個）。
 - アプリ（`kind: app` と `kind: pleiad`）はどちらも同じ形（`AppSpec`）にしてから立てる。画面のコンテナは `world` ネットワークにサービスの id の名前で、ほかのコンテナ（データベースなど）は `<id>-<名前>` でアプリごとの `app-<id>` ネットワークに置く（Workstation からは見えない。中では compose に書いた名前で通じる）。Mailpit は全部のネットワークにいる。Workstation の対象 host（`outside_target` の判定）には、アプリの id が入る。世界の中は http だけなので、対象のアプリの画面（`http://<id>:<port>`）だけは、Workstation のブラウザーが安全な接続として扱う（本番の https と同じように、`crypto.randomUUID`・クリップボード・Service Worker などが使える）。
 - 状態は名前付きボリュームだけ: `<id>-<名前>`（アプリ）/ `mailpit-data` / `shared` / `home-<ws>`。イメージが `VOLUME` を宣言していて書いていない置き場にも名前を付ける（匿名のボリュームは控えと分岐に残らないので）。`down -v` で全部が初期状態に戻る。

@@ -20,8 +20,12 @@ function readYaml(file: string): unknown {
   }
 }
 
+/** メールと共有フォルダーだけの世界は、メモリの上で動く。それ以外の部品（対象のアプリ）があれば、コンテナが要る。 */
+export const needsContainers = (world: World): boolean => Object.values(world.infrastructure.services).some((s) => s.kind !== "mailpit" && s.kind !== "shared_folder");
+
 export function parseWorld(raw: unknown, file = "world"): World {
   const w = parseCoreWorld(raw, defaultParts(), file);
+  if (!needsContainers(w)) return w;
   // コンテナの実行環境は、メール・共有フォルダーと、対象のアプリがそろった世界だけを立てる
   const kinds = new Set(Object.values(w.infrastructure.services).map((s) => s.kind));
   const errs = ["mailpit", "shared_folder"].filter((k) => !kinds.has(k)).map((k) => `services に ${k} が要る（コンテナの実行環境）`);

@@ -14,10 +14,11 @@ import { withBudget, type CostBudget } from "./core/budget.ts";
 import type { LlmProvider } from "./core/llm.ts";
 import { runWorld } from "./core/run.ts";
 import { parseClock, type Scenario, type World } from "./core/schema.ts";
+import { MemoryEnvironment } from "./core/memory-env.ts";
 import { DockerEnvironment } from "./infra/docker-env.ts";
 import { gitResolveRef, Infra, toSlash } from "./infra/infra.ts";
 import { actorTuning, createProvider, type ProviderOptions } from "./llm/index.ts";
-import { resolveWorld, type ResolvedWorld } from "./load.ts";
+import { needsContainers, resolveWorld, type ResolvedWorld } from "./load.ts";
 import { fsStore } from "./store-fs.ts";
 
 export { renderTemplate } from "./core/run.ts";
@@ -82,6 +83,15 @@ export interface TrialSummary {
   script_failures?: string[];
 }
 
+/** コンテナの要らない世界の実行環境。共有フォルダーの初めのファイルを持つ。 */
+function memoryEnvironment(rw: ResolvedWorld): MemoryEnvironment {
+  const files = rw.resolved.shared_files.map((f) => {
+    if (f.content === undefined) throw new Error(`コンテナなしの世界には文字のファイルだけを置けます: ${f.path}`);
+    return [`/mnt/shared/${f.path}`, f.content];
+  });
+  return new MemoryEnvironment(rw.world, { files: Object.fromEntries(files) });
+}
+
 export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
   const say = o.log ?? ((m: string) => console.error(m));
   const outDir = path.resolve(o.outDir);
@@ -112,23 +122,28 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
       }
     : null;
 
-  const infra = new Infra(rw, runId, outDir);
-  const si = infra.standIn;
+  const inMemory = !needsContainers(rw.world);
+  if (inMemory && (cp || o.checkpoints?.length)) throw new Error("コンテナなしの世界では、Checkpoint と分岐はまだ使えません");
   const llm = withBudget(makeProvider(o, { scenario: scenario.name, actors: state?.actors }), o.budget);
-  // AI の代役の返事を作る口（relay）。Actor とは別の呼び出しとして数える
-  const scripted = llm.name === "scripted" || Boolean(o.provider);
-  const relayLlm = si && si.mode === "relay" && !scripted ? withBudget(createProvider({ kind: o.llm, model: si.model, profile: "isolated" }), o.budget) : null;
-  const env = new DockerEnvironment({
-    rw,
-    infra,
-    store,
-    outDir,
-    relayLlm,
-    imagesReady: o.imagesReady,
-    keep: o.keep,
-    ...(o.checkpoints?.length ? { checkpoints: { plan: new CheckpointPlan(o.checkpoints), stopWhenDone: Boolean(o.checkpointStop) } } : {}),
-    ...(cp && state && branchInfo ? { restore: { cp, state, branch: branchInfo } } : {}),
-  });
+  const containers = () => {
+    const infra = new Infra(rw, runId, outDir);
+    const si = infra.standIn;
+    // AI の代役の返事を作る口（relay）。Actor とは別の呼び出しとして数える
+    const scripted = llm.name === "scripted" || Boolean(o.provider);
+    const relayLlm = si && si.mode === "relay" && !scripted ? withBudget(createProvider({ kind: o.llm, model: si.model, profile: "isolated" }), o.budget) : null;
+    return new DockerEnvironment({
+      rw,
+      infra,
+      store,
+      outDir,
+      relayLlm,
+      imagesReady: o.imagesReady,
+      keep: o.keep,
+      ...(o.checkpoints?.length ? { checkpoints: { plan: new CheckpointPlan(o.checkpoints), stopWhenDone: Boolean(o.checkpointStop) } } : {}),
+      ...(cp && state && branchInfo ? { restore: { cp, state, branch: branchInfo } } : {}),
+    });
+  };
+  const env = inMemory ? memoryEnvironment(rw) : containers();
 
   const r = await runWorld({
     world: rw.world,
