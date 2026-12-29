@@ -19,6 +19,7 @@ import { RECORD_VERSION } from "./analyze.ts";
 import { withoutIds, withOutsiders, type Named } from "./names.ts";
 import { formatLongDate } from "./schema.ts";
 import type { WorldParts } from "./parts.ts";
+import { ShownSchema, showsAsk } from "./shows.ts";
 import { readJson, readJsonl, subStore, writeJson, type RecordStore } from "./store.ts";
 import { buildWorkTrace } from "./trace.ts";
 import { buildWorkFlow, handoffsCited, hasExchange, renderWorkFlow, type Handoff, type WorkFlow } from "./work-flow.ts";
@@ -68,6 +69,8 @@ const FindingSchema = z.object({
   evidence: z.object({
     facts: z.array(z.string()).default([]),
     quotes: z.array(z.string()).optional(),
+    /** 題が言うことを示す、記録の中の文。 */
+    shows: z.array(ShownSchema).optional().catch(undefined),
     screenshots: z.array(z.string()).default([]),
     time: z.string().optional(),
   }),
@@ -421,8 +424,10 @@ ${CAUSE_DEFS}
 - possible: どの作りがどう効いた疑いがあるかを、記録を挙げて reason に具体的に書ける。cause は実物の課題としての値を書く。
 - no: それ以外。実物で試していないというだけの一般的な疑いは no。
 work_process の種類（work_process_kind）が違うときは、work_process_kind に正しい値を書きます。
+残す候補（split の parts も）のうち work_process のものには、shows も書きます。
+- shows: 直した後の ${showsAsk(" title ")}
 
-答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"..."},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]}},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
+答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"...","shows":[{"fact":"f0012","quote":"…"},{"fact":"f0042","quote":"","lacks":"…"}]},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]},"shows":[{"fact":"f0007","quote":"…"}]},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
 
 function clockNotice(meta: any): string {
   const names = meta?.unsynced_clocks;
@@ -637,7 +642,7 @@ export async function verifyFindings(
         if (part?.effect === "screen_only") return [];
         const proposed = part.cause ?? v.cause ?? f.cause;
         const cause = f.simulation === "explained" ? "simulation_artifact" : proposed;
-        const p = FindingSchema.safeParse({ ...f, ...part, cause, severity: undefined, evidence: { ...f.evidence, facts: facts.length ? facts : f.evidence.facts } });
+        const p = FindingSchema.safeParse({ ...f, ...part, cause, severity: undefined, evidence: { ...f.evidence, facts: facts.length ? facts : f.evidence.facts, shows: part.shows } });
         if (!p.success || typeof part?.title !== "string") return [];
         const revision = { before: RevisionFields.parse(f), reason: String(v.reason || "別々の原因に分割") };
         return [{ ...p.data, signature: String(part.signature ?? part.title), revision }];
@@ -666,6 +671,8 @@ export async function verifyFindings(
       f.cause = cause;
       out.cause_changed++;
     } else f.cause_check = { result: "kept" };
+    const shows = ShownSchema.array().safeParse(v?.shows);
+    if (shows.success) f.evidence.shows = shows.data;
     if (f.cause !== "work_process") delete f.work_process_kind;
     else if ((WORK_PROCESS_KINDS as readonly string[]).includes(v?.work_process_kind)) f.work_process_kind = v.work_process_kind;
     out.findings.push(f);
@@ -1329,10 +1336,11 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
       usage.error = `試行 ${trial} の割合を判定できなかった（${check.llm.error}）`;
       return;
     }
-    for (const { differs = "", ...answer } of check.results) {
+    for (const { differs = "", shows, ...answer } of check.results) {
       const c = issues.find(c => c.id === answer.key)!;
       const f = c.members.filter(m => m.trial === trial).map(findingOf)[0];
       // 挙げた回は、起きたことが確かめてある。見直しで起きたと言えなければ、題と違う疑いがあるとして題を直す係に回す
+      if (f && shows) f.evidence.shows = shows;
       if (f) scenes.get(c)!.push({ trial, as: "見つけた", observed: f.observed, differs: answer.result === "occurred" ? differs : differs || answer.reason || "確かめられなかった", facts: [...new Set([...f.evidence.facts, ...answer.facts])], steps: f.steps });
       else {
         (c.rechecks ??= []).push({ ...answer, trial });

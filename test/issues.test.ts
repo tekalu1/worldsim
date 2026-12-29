@@ -7,7 +7,7 @@ import test from "node:test";
 import { findBurdens } from "../src/core/burden-find.ts";
 import type { DoubtReport } from "../src/core/doubts.ts";
 import { awayAt, checker, type Event } from "../src/core/issue-check.ts";
-import { findIn, lostIn, readTrial, type TrialRecord } from "../src/core/issue-finds.ts";
+import { findIn, lostIn, messageOf, quotedIn, readTrial, sheetsOf, type TrialRecord } from "../src/core/issue-finds.ts";
 import { buildIssues, order, rulesOf, sizeText, type Issue, type Size, type Weighed } from "../src/core/issues.ts";
 import type { Finding, RunJudgement } from "../src/core/judge.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
@@ -140,14 +140,11 @@ test("欄の名前の半分より多くが同じ物を 3 回書いたら課題�
 
 test("時刻の「:」では文を切らない。連絡の題は、本文に同じ言葉があっても付ける", async () => {
   const body = "帰り: 17:00 に会場を出て、17:45 ごろ着く";
-  const r = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("予定", `${body}\n30 分前に鍵を返す`), send("takahashi", "予定の確認", "佐藤です。予定の確認をお願いします。")] });
-  const step = (type: string) => r.steps.find((s) => (s.action as { type: string }).type === type)!.step;
-  const shown = (type: string) => find([r], judged({ steps: [step(type)], facts: [], kind: "miscommunication" })).find((i) => i.cluster)!.evidence;
-  const docs = shown("write_file");
+  const r = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("予定", list(body, 5)), write("控え", list(body, 5)), send("takahashi", "予定の確認", "佐藤です。予定の確認をお願いします。")] });
+  const docs = find([r]).find((i) => i.size.of === "copy")!.evidence;
   assert.ok(docs?.type === "docs");
   assert.deepEqual(docs.outputs[0].doc.fields[0], { name: "帰り", text: "17:00 に会場を出て、17:45 ごろ着く" });
-  const talk = shown("send_mail");
-  assert.ok(talk?.type === "messages" && "text" in talk.list[0] && talk.list[0].text.startsWith("予定の確認\n佐藤です"));
+  assert.ok(messageOf(r, r.trace.productions.find((p) => p.subject === "予定の確認")!).text.startsWith("予定の確認\n佐藤です"));
 });
 
 const PEOPLE: Named[] = [{ id: "sato", name: "佐藤", mail: "sato@example.test" }, { id: "desk@example.org", name: "受付の森", outside: true }];
@@ -436,6 +433,10 @@ test("AI が 1 日を見て挙げた負担は、測った量を大きさにし�
   const added = issues.find((i) => i.title === said.title)!;
   assert.deepEqual([added.kind, added.actor, added.work, added.size.of, added.note?.text, added.trials], ["effort", "sato", "備品の申請", "type", "佐藤 が 6 つの品目を台帳にもう一度打つ。", [1]]);
   assert.ok(added.size.value > own.size.value && added.refs[0].steps.length >= 2);
+  // 絵には、AI が挙げた引用そのものを出し、その仕事で書いた物は名前だけを添える
+  assert.ok(added.evidence?.type === "docs");
+  assert.deepEqual(added.evidence.sources, [{ title: "備品の申請", place: "mail", fields: [{ text: "台帳にも書いてください" }] }]);
+  assert.deepEqual(added.evidence.outputs.map((o) => [o.doc.title, o.doc.fields]), [["申請書", []], ["台帳", []]]);
   const weights = issues.map((i) => i.weight!);
   assert.ok(weights[0] === 1 && weights.every((w) => w > 0 && w <= 1), `挙げた負担も、並べるのに使った値を持つ: ${weights}`);
   assert.deepEqual(added.asks, [{ to: "sato", text: said.ask }]);
@@ -448,9 +449,16 @@ test("AI が 1 日を見て挙げた負担は、測った量を大きさにし�
   const [found] = await findBurdens([records[0].work!], new ScriptedProvider({ "burden-find": [{ burdens: [said] }] }), () => {});
   const over = (kind: "effort" | "strain") => find(records, { ...NONE, burdens: [{ ...found, kind, trial: 1 }] }).filter((i) => i.title === said.title).map((i) => i.trials);
   assert.deepEqual([over("effort"), over("strain")], [[[1, 2]], []]);
+  // 引用が席を離れてした仕事の名前なら、書類にせず、時刻の順に並べる。書き終えた時刻に始まれば、書いた物の後
+  const [day] = records;
+  const { t } = day.trace.productions.find((p) => p.place.kind === "file")!;
+  day.facts.push({ id: "f9999", type: "work_time", actor: "sato", t, start: formatClock(t), minutes: 20, name: "棚の品を数える" } as unknown as (typeof day.facts)[number]);
+  const { evidence } = find([day], { ...NONE, burdens: [{ ...found, trial: 1, quotes: ["棚の品を数える", ITEMS[0], ...said.quotes] }] }).find((i) => i.title === said.title)!;
+  assert.ok(evidence?.type === "messages");
+  assert.deepEqual(evidence.list.map((m) => ["own" in m ? m.act : m.from, "text" in m && m.text]), [["受付の森", "台帳にも書いてください"], ["type", ITEMS[0]], ["away", "棚の品を数える"]]);
 });
 
-test("書いた物の中身の話は、元の資料と、抜けた中身を根拠にする。社員でない人が挙がっていれば、手を動かした社員が困る人になる", async () => {
+test("書いた物の中身の話は、引用が無ければ、元の資料と書いた物の名前だけを根拠にする。社員でない人が挙がっていれば、手を動かした社員が困る人になる", async () => {
   const src = "品目 / 数 / 置き場\n折りたたみ椅子 / 10 脚 / 倉庫\n油性ペン / 20 本 / 棚\n来客用のカップ / 6 個 / 給湯室";
   const r = await trial([{ ...ORDER, body: `次の一覧を台帳に写してください。\n${src}` }], { sato: [{ mail: "備品の申請" }, write("台帳", "品目と数\n折りたたみ椅子 10 脚\n来客用のカップ 6 個")] });
   const steps = r.steps.filter((s) => ["read_mail", "write_file"].includes((s.action as { type: string }).type)).map((s) => s.step);
@@ -468,17 +476,54 @@ test("書いた物の中身の話は、元の資料と、抜けた中身を根�
   assert.deepEqual(i.asks, [{ to: "受付の森", text: "受付の森 は、台帳をいつ見ますか" }, { to: "sato", text: "台帳は 佐藤 が直しますか" }]);
   assert.ok(i.evidence?.type === "docs");
   assert.deepEqual([i.evidence.sources.map((d) => d.title), i.evidence.outputs.map((o) => o.doc.title)], [["備品の申請"], ["台帳"]]);
-  assert.deepEqual(i.evidence.outputs[0].doc.fields[0], { name: "油性ペン", text: "「油性ペン」が無い" });
+  assert.deepEqual([...i.evidence.sources, ...i.evidence.outputs.map((o) => o.doc)].flatMap((d) => d.fields), []);
   // 書いた後に開いた物は、元にしない
   const late = await trial([ORDER, { ...ORDER, at: "10:00", subject: "数の一覧", body: src }], { sato: [{ mail: "備品の申請" }, write("台帳", "品目と数\n折りたたみ椅子 10 脚\n来客用のカップ 6 個"), { at: "10:10", mail: "数の一覧" }] });
   const after = find([late], judged({ steps: late.steps.map((s) => s.step), facts: [], kind: "duplicate_or_rework", more: { observed: "台帳に油性ペンの行が無い。" } })).find((x) => x.cluster)!.evidence;
   assert.ok(after?.type === "docs" && !after.sources.some((d) => d.title === "数の一覧"));
-  assert.ok(i.evidence.sources[0].fields.some((f) => f.text.includes("油性ペン")));
-  // 評価役が挙げていない違いと、書いてある物は「無い」と言わない
-  for (const said of ["台帳の書き方が分かりにくい。", "台帳に折りたたみ椅子の置き場が無い。"]) {
-    const { evidence } = one(said);
-    assert.ok(evidence?.type === "docs" && !evidence.outputs[0].doc.fields.some((f) => f.text.endsWith("が無い")), said);
-  }
+});
+
+test("根拠の絵に出すのは、評価役が写した文のうち、記録と 1 字ずつ合うものだけ。「無い」は、名指しされた言葉が本当に無いときだけ", async () => {
+  const src = "折りたたみ椅子 / 10 脚 / 倉庫\n油性ペン / 20 本 / 棚";
+  const day = (no: number) => trial([{ ...ORDER, body: `次の一覧を台帳に写してください。\n${src}` }], { sato: [{ mail: "備品の申請" }, write("台帳", "品目と数\n折りたたみ椅子 10 脚"), send("takahashi", "台帳の確認", "台帳を書きました。確認をお願いします。")] }, no);
+  const records = [await day(1), await day(2)];
+  const [read, wrote, sent] = ["read_mail", "write_file", "send_mail"].map((type) => {
+    const { step } = records[0].steps.find((s) => (s.action as { type: string }).type === type)!;
+    return records[0].facts.find((f) => f.step === step)!.id!;
+  });
+  const shown = (...runs: object[][]) => {
+    const j = judged({ steps: [], facts: [wrote], kind: "miscommunication", more: { effect: "detour" } });
+    const [f] = j.trials[0].findings;
+    j.trials = runs.map((shows, i) => ({ ...j.trials[0], trial: i + 1, findings: [{ ...f, evidence: { ...f.evidence, shows } }] })) as unknown as RunJudgement["trials"];
+    Object.assign(j.clusters[0], { members: runs.map((_, i) => ({ trial: i + 1, index: 0 })), trials: runs.map((_, i) => i + 1), n: runs.length });
+    const e = find(records.slice(0, runs.length), j).find((i) => i.cluster)!.evidence;
+    if (e?.type === "docs") return [e.trial, ...[...e.sources, ...e.outputs.map((o) => o.doc)].map((d) => [d.title, ...d.fields.map((x) => x.text)])];
+    return e?.type === "messages" ? [e.trial, ...e.list.map((m) => ("text" in m ? m.text : ""))] : null;
+  };
+  const asks = { fact: read, quote: "油性ペン / 20 本" };
+  assert.deepEqual(shown([asks, { fact: wrote, lacks: "油性ペン", quote: "" }]), [1, ["備品の申請", "油性ペン / 20 本"], ["台帳", "「油性ペン」が無い"]]);
+  // 食い違いは、両方の文。空白と改行の違いは見ず、記録の字のまま出す
+  assert.deepEqual(shown([{ fact: read, quote: "折りたたみ椅子/10脚/倉庫" }, { fact: wrote, quote: "折りたたみ椅子 10 脚" }]), [1, ["備品の申請", "折りたたみ椅子 / 10 脚 / 倉庫"], ["台帳", "折りたたみ椅子 10 脚"]]);
+  // 言い換え・書いてある物の「無い」・ほかの引用に出てこない言葉の「無い」は、出さない
+  for (const wrong of [{ fact: read, quote: "油性ペンを 20 本" }, { fact: wrote, quote: "", lacks: "折りたたみ椅子" }, { fact: wrote, quote: "", lacks: "名札" }])
+    assert.deepEqual(shown([asks, wrong]), shown([asks]), JSON.stringify(wrong));
+  assert.deepEqual(shown([{ fact: read, quote: "油性ペンを 20 本" }]), [1, ["備品の申請"], ["台帳"]], "使える引用が無ければ、名前だけ");
+  // 指した行が違っても、文が記録にあれば、書いてある物の名前で出す
+  assert.deepEqual(shown([{ fact: sent, quote: "品目と数" }]), [1, ["台帳", "品目と数"]]);
+  assert.deepEqual(shown([{ fact: sent, quote: "確認をお願いします" }]), [1, "確認をお願いします"], "連絡だけなら、やり取りの形");
+  // 引用が全部合った回から取る
+  assert.deepEqual(shown([asks, { fact: wrote, quote: "品目の数" }], [asks]), [2, "油性ペン / 20 本"]);
+});
+
+test("書いた物が連絡だけの絵は、後から返事をした人ではなく、課題の人が書いた物にする", async () => {
+  const r = await trial([], {
+    sato: [send("takahashi", "日取りの伺い", "5 日の 14 時はいかがですか。")],
+    takahashi: [{ mail: "日取りの伺い" }, send("sato", "Re: 日取りの伺い", "5 日は出られません。")],
+  });
+  const { found } = quotedIn(r, ["5 日の 14 時はいかがですか。", "5 日は出られません。"].map((quote) => ({ fact: "", quote })));
+  const by = (who?: string) => { const e = sheetsOf(r, found, who); return [e.actor, e.outputs.map((o) => o.doc.fields[0].text)]; };
+  assert.deepEqual(by("sato"), ["sato", ["5 日の 14 時はいかがですか。"]]);
+  assert.deepEqual(by(), ["takahashi", ["5 日は出られません。"]]);
 });
 
 test("時間が測れない課題の大きさは、起きた回で言う", () => {
