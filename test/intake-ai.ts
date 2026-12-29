@@ -28,6 +28,13 @@ const READ: Record<string, object> = {
     say("trouble", "三浦は部屋が空いたかを 1 日に 4 回見に行く", "部屋が空いたかを 1 日に 4 回は見に行っている。"),
   ] },
 };
+const PLANS = "今週の予定.md";
+/** 見本に足して使う 1 件。留守と、決まりの食い違いが入っている。 */
+export const EXTRA = { name: PLANS, text: ["# 今週の予定", "", "- 受付の岡は、10:00 から 11:00 まで席を外します。", "- 会議室の申し込みは、使う日の 2 日前までにお願いします。", ""].join("\n") };
+READ[PLANS] = { type: "file", use: "inside", about: "own", date: "2026-10-12", names: [person("岡")], claims: [
+  say("time", "岡は 10:00 から 11:00 まで席を外す", "受付の岡は、10:00 から 11:00 まで席を外します。"),
+  say("rule", "申し込みは、使う日の 2 日前まで", "会議室の申し込みは、使う日の 2 日前までにお願いします。"),
+] };
 /** 上に無い資料。仕事は 1 つも書いていない。 */
 const OTHER = { type: "file", use: "inside", about: "own", date: null, names: [], claims: [] };
 
@@ -39,7 +46,7 @@ function draft(prompt: string) {
     const c = known.find((k) => k.text.includes(word));
     return c ? { from: [c.id], guess: "" } : { from: [], guess: GUESS };
   };
-  const g = { from: [], guess: GUESS };
+  const g = { from: [], guess: GUESS }, away = by("席を外す"), rules = [by("前日 17:00"), by("2 日前")].flatMap((r) => r.from);
   return {
     name: "会議室の予約", people: [
       { id: "ishida", name: "石田", role: "管理係", ...by("会議室の申し込みを受ける"), goal: { text: "会議室の申し込みを受け、予約表に書き込んで返事をする", ...by("予約表に書き込んで") }, waits: true, knows: [] },
@@ -50,15 +57,14 @@ function draft(prompt: string) {
     place: { name: "事務室", ...g }, start: { at: "09:00", ...by("受付は 9:00") }, stop: { at: "12:00", ...g }, files: [],
     events: [
       { kind: "mail", time: { at: "09:20", ...by("9:20 に届く") }, sender: "aoki", sender_name: "青木", to: ["ishida"], subject: "会議室の予約", body: "明日の 14:00 から 15:30 まで、大会議室をお願いします。", ...by("予約の依頼") },
-      { kind: "absence", time: { at: "10:00", ...g }, sender: "", sender_name: "", to: ["eguchi"], subject: "", body: "", ...g },
+      ...[["absence", "10:00"], ["return", "11:00"]].map(([kind, at]) => ({ kind, time: { at, ...away }, sender: "", sender_name: "", to: ["eguchi"], subject: "", body: "", ...away })),
       { kind: "mail", time: { at: "10:40", ...g }, sender: "ueno", sender_name: "上野", to: ["ishida"], subject: "明日の部屋", body: "明日の 14:00 から 1 時間、大会議室は空いていますか。", ...by("空きの問い合わせ") },
-      { kind: "return", time: { at: "11:00", ...g }, sender: "", sender_name: "", to: ["eguchi"], subject: "", body: "", ...g },
     ],
     tasks: [
       { name: "予約の返事をする", done: { sender: "ishida", to: "aoki", words: [] }, ...by("予約表に書き込んで") },
       { name: "空きの問い合わせに答える", done: { sender: "ishida", to: "ueno", words: [] }, ...by("空きの問い合わせ") },
     ],
-    cannot: [{ what: "使い終わった机を元に戻す", why: "体を使う作業" }], conflicts: [],
+    cannot: [{ what: "使い終わった机を元に戻す", why: "体を使う作業" }], conflicts: rules.length === 2 ? [{ text: "会議室の申し込みの締め切りが、資料によって違う", from: rules }] : [],
   };
 }
 

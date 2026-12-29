@@ -77,7 +77,7 @@ export function intakeApi(base: string) {
   const list = () =>
     listIntakes(base).map((s) => ({
       name: s.name, title: s.place?.world.name ?? null, state: s.progress.state, read: s.progress.read.length, total: s.progress.total, files: s.sources.length,
-      days: s.place ? [{ name: s.place.scenario.name }] : [],
+      own: own(s.dir, s), updated: Date.parse(s.progress.updated), days: s.place ? [{ name: s.place.scenario.name }] : [],
     }));
 
   function create(): { name: string } {

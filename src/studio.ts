@@ -25,7 +25,7 @@ import { killTree } from "./kill.ts";
 import { actorTuning, createProvider } from "./llm/index.ts";
 import { listRuns } from "./mcp.ts";
 import { fsStore } from "./store-fs.ts";
-import { HttpError, intakeApi, statusOf } from "./studio-intake.ts";
+import { HttpError, intakeApi, LIMITS, statusOf } from "./studio-intake.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, "cli.js");
@@ -234,7 +234,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         };
       })
       .sort((a, b) => b.mtime - a.mtime);
-    return { worlds: defs(worldsDir), scenarios: defs(scenariosDir), runs, intakes: intakes.list(), jobs: [...jobs.values()].map(jobView) };
+    return { worlds: defs(worldsDir), scenarios: defs(scenariosDir), runs, intakes: intakes.list(), intake_limits: LIMITS, jobs: [...jobs.values()].map(jobView) };
   }
 
   function runView(id: string) {

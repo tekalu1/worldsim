@@ -97,7 +97,9 @@ describe("ファイルを受け取る", () => {
     const left = (await post(`/api/intake/${name}/remove`, { title: "手順/空.txt" })).body;
     assert.deepEqual(left.sources.map((s: any) => s.title).sort(), ["手順/使い方.md", "打ち合わせ.m4a"].sort());
     assert.equal(ai.steps.length, calls);
-    assert.deepEqual((await get("/api/index")).body.intakes.find((x: any) => x.name === name), { name, title: null, state: "ready", read: 0, total: 1, files: 2, days: [] });
+    const { updated, ...row } = (await get("/api/index")).body.intakes.find((x: any) => x.name === name);
+    assert.ok(Math.abs(Date.now() - updated) < 60_000);
+    assert.deepEqual(row, { name, title: null, state: "ready", read: 0, total: 1, files: 2, own: true, days: [] });
   });
 
   test("コマンドで作った取り込みの資料は、足すことも外すこともできない", async () => {

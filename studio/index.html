@@ -67,6 +67,15 @@
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4.5h11l3 3V19a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M8 4.5V9h7V4.5"/><path d="M8 20v-5.5h8V20"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><rect x="3" y="6.5" width="18" height="11" rx="2"/><path d="M7 10.5h.01M10 10.5h.01M13 10.5h.01M16 10.5h.01M8 14h8"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 18V6.5a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19A1.5 1.5 0 0 1 20.5 9v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M5 20V6.5L14 4v16"/><path d="M14 9.5h5V20"/><path d="M3 20h18"/><path d="M8.5 9h2M8.5 12.5h2M8.5 16h2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M3.5 9.700h17M3.5 14.300h17M9.5 5v14"/></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4.5v15M16 8v8M20 10.5v3"/></symbol>
+    <symbol id="m-approx" viewBox="0 0 24 24"><path d="M4 9.5c2.700-3 5.300-3 8 0s5.300 3 8 0"/><path d="M4 16.5c2.700-3 5.300-3 8 0s5.300 3 8 0"/></symbol>
+    <symbol id="m-person" viewBox="0 0 24 24"><circle cx="9" cy="7.5" r="3.600"/><path d="M2.5 19.5c.6-3.700 3.200-5.800 6.5-5.800 1.300 0 2.5.3 3.5.9"/><path d="M13.5 17.5l3 3 5.5-6"/></symbol>
+    <symbol id="m-q" viewBox="0 0 24 24"><path d="M8 8.5a4 4 0 1 1 6.300 3.300c-1.5 1-2.300 1.800-2.300 3.400"/><path d="M12 19.5h.01"/></symbol>
+    <symbol id="m-quote" viewBox="0 0 24 24"><path d="M5 17.5c-1.600-.8-2.5-2.400-2.5-4.700 0-3.700 2.200-6.700 6.200-8.300l1 2c-2.200 1-3.5 2.300-3.800 4 .4-.2.9-.3 1.400-.3 1.900 0 3.200 1.300 3.200 3.300 0 2.200-1.5 4.5-3.5 4.5-.7 0-1.400-.2-2-.5z"/><path d="M16 17.5c-1.600-.8-2.5-2.400-2.5-4.700 0-3.700 2.200-6.700 6.200-8.300l1 2c-2.200 1-3.5 2.300-3.800 4 .4-.2.9-.3 1.400-.3 1.900 0 3.200 1.300 3.200 3.300 0 2.200-1.5 4.5-3.5 4.5-.7 0-1.400-.2-2-.5z"/></symbol>
   </defs>
 </svg>
 
@@ -110,7 +119,7 @@
   <!-- ===== Left browser ===== -->
   <aside class="browser" id="browser">
     <div class="grp" id="grpWorlds">
-      <div class="grp-h"><span>Worlds</span><span class="tnum" id="cntWorlds"></span></div>
+      <div class="grp-h"><span>Worlds</span><button type="button" class="ib" id="btnNew" title="資料を入れる" hidden><svg class="i"><use href="#i-plus"/></svg></button><span class="tnum" id="cntWorlds"></span></div>
       <div id="listWorlds"></div>
     </div>
     <div class="grp" id="grpScenarios">
@@ -135,6 +144,14 @@
           <div class="tl-body" id="tlBody"></div>
         </div>
       </div>
+    </section>
+
+    <!-- 資料を入れる → 読み取り → 職場 → 直す（intake.js） -->
+    <section class="view" id="viewIntake">
+      <div class="w-head" id="wHead" hidden></div>
+      <div class="w-body" id="wBody"></div>
+      <div class="w-foot" id="wFoot" hidden></div>
+      <div class="sr" id="live" aria-live="polite"></div>
     </section>
 
     <!-- Analyze -->
@@ -232,6 +249,7 @@
   </div>
 </div>
 
+<script src="intake.js"></script>
 <script src="studio.js"></script>
 </body>
 </html>
