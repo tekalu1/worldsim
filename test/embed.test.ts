@@ -337,7 +337,7 @@ test("途中の変化: 組み込みの口でも、世界の日付と欠勤・復
   const r = await simulate({ world, scenario: away, app: expenseApp(5000), model, judge: false });
   assert.match(prompts[0], /2026 年 12 月 25 日（金）09:00/);
   // 新着の知らせには、そのまま read_mail で開ける番号が付く
-  assert.ok(prompts.some((p) => /新着: \[\S+\] 差出人 .+承認の依頼/.test(p)));
+  assert.ok(prompts.some((p) => /新着: id "\S+" 差出人 .+承認の依頼/.test(p)));
   const [submitted, approved] = r.trials[0].goals;
   assert.ok(submitted.atMinutes! < 5);
   assert.ok(approved.atMinutes! >= 120, `承認は復帰（11:00）の後: ${approved.atMinutes}`);

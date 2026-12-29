@@ -6,7 +6,7 @@ import type { LlmProvider } from "./llm.ts";
 import { maskSecrets, type ActorStepRecord, type ObservationRecord, type Omission, type RunLog } from "./records.ts";
 import { addPace, noPace, Pacer, paceMs, roundPace, surfaceOf, type Pace, type Surface } from "./pace.ts";
 import { actionMemo, recipients, upsertReadMemory, type ReadMemoryEntry } from "./memory.ts";
-import { buildPrompt, buildSystem, type HistoryEntry } from "./prompt.ts";
+import { buildPrompt, buildSystem, mailRef, type HistoryEntry } from "./prompt.ts";
 import type { WorkstationEvent, WorkstationPort, WorkstationResponse } from "./environment.ts";
 import { formatClock, worldTime, type Actor, type Limits, type World } from "./schema.ts";
 
@@ -707,7 +707,7 @@ export class ActorRuntime implements EngineActor {
       case "inbox": {
         const ms = res.messages as { id: string; from: string; from_name: string; subject: string }[];
         for (const m of ms) this.listedMail.add(m.id);
-        const lines = ms.map((m) => `- [${m.id}] ${this.readMail.has(m.id) ? "" : "（未読）"}差出人: ${m.from_name || m.from} <${m.from}> / 件名: ${m.subject}`);
+        const lines = ms.map((m) => `- ${mailRef(m.id)} ${this.readMail.has(m.id) ? "" : "（未読）"}差出人: ${m.from_name || m.from} <${m.from}> / 件名: ${m.subject}`);
         return { ...base, ok: true, text: ms.length ? `受信メール ${ms.length} 通:\n${lines.join("\n")}` : "受信メールはありません。" };
       }
       case "read_mail": {

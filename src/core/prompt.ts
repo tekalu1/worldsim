@@ -147,11 +147,14 @@ export interface ObservationInput {
 /** 「読んだもの」の節。中身は Actor に返った文字列そのまま（足したり直したりしない）。 */
 export function renderReadMemory(entries: ReadMemoryEntry[], date: string): string {
   const blocks = entries.map((e) => {
-    const head = e.kind === "mail" ? `### メール [${e.key}] ${e.label}` : `### ファイル ${e.label}`;
+    const head = e.kind === "mail" ? `### メール ${mailRef(e.key)} ${e.label}` : `### ファイル ${e.label}`;
     return `${head}（${formatDateClock(date, e.t)} に読んだ${e.truncated ? "・途中まで" : ""}）\n${e.content}`;
   });
   return `## 読んだもの（読んだときの中身。ここで見返せる）\n${blocks.join("\n\n")}`;
 }
+
+/** メールの番号は、操作に書く形のまま見せる。角かっこで囲むと、4m で始まる番号が文字の飾り（ESC[4m）の残りに見えて、外されてしまう。 */
+export const mailRef = (id: string) => `id "${id}"`;
 
 export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: string; observation: string } {
   const obs: string[] = [];
@@ -162,7 +165,7 @@ export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: 
   const news: string[] = [];
   if (o.newMailCount > 0) {
     news.push(`新しいメールが ${o.newMailCount} 通届いています。`);
-    for (const m of o.newMail ?? []) news.push(`  新着: [${m.id}] 差出人 ${m.from} / 件名「${m.subject}」`);
+    for (const m of o.newMail ?? []) news.push(`  新着: ${mailRef(m.id)} 差出人 ${m.from} / 件名「${m.subject}」`);
   }
   for (const h of o.heard) news.push(`${h.from}が${h.to ? `${h.to}に` : ""}話しかけてきました: 「${h.text}」`);
   if (o.screenChanged) news.push("開いているブラウザーの画面が変わりました。");

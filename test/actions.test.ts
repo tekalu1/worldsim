@@ -71,7 +71,7 @@ test("screenSignature: 入力値・属性が変わっても同じ画面、見出
 
 test("renderTemplate / pickMailId / pickUrl", () => {
   assert.equal(renderTemplate("開く: {{service.pleiad.url}} と {{service.zzz.url}}", { pleiad: "http://pleiad:7420/?token=t" }), "開く: http://pleiad:7420/?token=t と {{service.zzz.url}}");
-  const inbox = "- [m1] 2026 from: a@b.test 件名: Pleiad のご案内\n- [m2] 2026 from: c@d.test 件名: 定例会議の案内文の作成";
+  const inbox = '- id "m1" 差出人: a <a@b.test> / 件名: Pleiad のご案内\n- id "m2" （未読）差出人: c <c@d.test> / 件名: 定例会議の案内文の作成';
   assert.equal(pickMailId(inbox, /定例会議/), "m2");
   assert.equal(pickMailId(inbox, /存在しない/), "unknown");
   assert.equal(pickUrl("URL は http://pleiad:7420/?token=ab12-cd です。"), "http://pleiad:7420/?token=ab12-cd");
