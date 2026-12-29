@@ -16,6 +16,7 @@ import { maskSecrets } from "./core/records.ts";
 import type { RecordStore } from "./core/store.ts";
 import { buildWorkTrace, type WorkTrace } from "./core/trace.ts";
 import { recordsOf } from "./core/trace-input.ts";
+import { buildWorkFlow, unopened, type WorkFlow } from "./core/work-flow.ts";
 import { listRuns } from "./mcp.ts";
 import { fsStore } from "./store-fs.ts";
 
@@ -266,25 +267,27 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   }
 
   /**
-   * 人から人への連絡と、相手が見た時刻。記録の終わりまで見ていなければ seen は null。
-   * 見たかどうかが記録から言えないものは出さない（流し終わっていない試行の、まだ見ていない連絡も）。
+   * 人から人への連絡と、相手が見た時刻。最後まで開かず、返事もしていなければ seen は null（課題と同じ判断）。
+   * 開かずに返事をした連絡と、見たかどうかが記録に無い連絡には、seen を入れない。
+   * 流し終わっていない試行では、見たと分かっている連絡だけを出す。
    * 連絡は足せるときだけ足すもの。組み立てられない記録でも、試行は開ける。
    */
   function messagesOf(dir: string) {
-    let trace: WorkTrace, finished: boolean;
+    let trace: WorkTrace, flow: WorkFlow, finished: boolean;
     try {
       const records = recordsOf(growingStore(dir));
       finished = records.facts.some((f) => f.type === "run_finished");
       trace = buildWorkTrace(records);
+      flow = buildWorkFlow(trace);
     } catch {
       return [];
     }
     return trace.expectations.flatMap((e) => {
       const p = trace.productions.find((x) => x.id === e.production);
       const d = trace.deliveries.find((x) => x.expectation === e.id);
-      if (!p?.actor || p.actor === e.to || !d || d.result === "unknown" || (d.result === "not_seen" && !finished)) return [];
-      const seen = d.result === "seen" ? trace.exposures.find((x) => x.id === d.exposure)?.t ?? null : null;
-      return [{ from: p.actor, to: e.to, at: p.t, seen, text: p.subject ?? p.text, place: p.place.kind, facts: p.source.facts }];
+      if (!p?.actor || p.actor === e.to || !d || (d.result !== "seen" && !finished)) return [];
+      const seen = d.result === "seen" ? trace.exposures.find((x) => x.id === d.exposure)?.t : d.result === "not_seen" && unopened(trace, flow, p) ? null : undefined;
+      return [{ from: p.actor, to: e.to, at: p.t, ...(seen === undefined ? {} : { seen }), text: p.subject ?? p.text, place: p.place.kind, facts: p.source.facts }];
     });
   }
 

@@ -139,7 +139,7 @@ describe("読む API", () => {
 });
 
 describe("人から人への連絡", () => {
-  test("相手が見た時刻を付け、見ていない連絡は null、言えない連絡は出さない", async () => {
+  test("相手が見た時刻を付け、開いていない連絡は null、開かずに返事をした連絡と記録に無い連絡は欄を入れない", async () => {
     const run = path.join(fx.runsDir, "fx-mail"), dir = path.join(run, "trial-01"), nine = 9 * 3600_000;
     const body = "椅子を 12 脚お願いします", seen = `差出人: tanaka
 
@@ -156,7 +156,10 @@ ${body}`;
       runId: "fx-mail-t01",
       actors: [{ id: "tanaka", name: "田中", role: "営業" }, { id: "sato", name: "佐藤", role: "総務" }],
       facts: [
-        mail("m1", nine, ["sato"]), mail("m2", nine + 300_000, ["sato"]), mail("m3", nine + 300_000, ["sato", "tanaka"]),
+        mail("m1", nine, ["sato"]),
+        // 開かずに返事をした。返事を田中が見たかどうかは、田中の手が無いので分からない
+        mail("m4", nine + 200_000, ["sato"]), { ...mail("r4", nine + 250_000, ["tanaka"]), actor: "sato", from: "sato", subject: "Re: 件名 m4" },
+        mail("m2", nine + 300_000, ["sato"]), mail("m3", nine + 300_000, ["sato", "tanaka"]),
         { t: nine + 120_000, type: "action_result", actor: "sato", step: 1, action: "read_mail", ok: true },
         { t: nine + 180_000, type: "action_result", actor: "sato", step: 2, action: "finish", ok: true },
         { t: nine + 460_000, type: "action_result", actor: "sato", step: 3, action: "finish", ok: true },
@@ -173,6 +176,8 @@ ${body}`;
       const t = await json(await get("/api/run/fx-mail/trial/1"));
       assert.deepEqual(t.messages.map((m: any) => [m.from, m.to, m.at, m.seen, m.text, m.facts]), [
         ["tanaka", "sato", nine, nine + 120_000, "件名 m1", ["f-m1"]],
+        ["tanaka", "sato", nine + 200_000, undefined, "件名 m4", ["f-m4"]],
+        ["sato", "tanaka", nine + 250_000, undefined, "Re: 件名 m4", ["f-r4"]],
         ["tanaka", "sato", nine + 300_000, null, "件名 m2", ["f-m2"]],
       ]);
       const r = await json(await get("/api/run/fx-mail"));
@@ -193,7 +198,7 @@ ${body}`;
         ["終わっていない記録", { "facts.jsonl": unfinished }, ["件名 m1"]],
         ["事実の最後が書きかけ", { "facts.jsonl": unfinished + lines.at(-1)!.slice(0, 40) }, ["件名 m1"]],
         ["手の最後が書きかけ", { "facts.jsonl": unfinished, "actors.jsonl": steps + '{"step":4,"t":' }, ["件名 m1"]],
-        ["最後の行に改行が無いだけの記録", { "facts.jsonl": facts.trimEnd() }, ["件名 m1", "件名 m2"]],
+        ["最後の行に改行が無いだけの記録", { "facts.jsonl": facts.trimEnd() }, ["件名 m1", "件名 m4", "Re: 件名 m4", "件名 m2"]],
         ["途中の行が壊れた記録", { "facts.jsonl": lines[0].slice(0, 40) + "\n" + lines.slice(1).join("\n") + "\n" }, []],
         ["職場がまだ無い記録", { "resolved_world.json": null }, []],
         ["職場が書きかけの記録", { "resolved_world.json": world.slice(0, 40) }, []],

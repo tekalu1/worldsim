@@ -2,7 +2,7 @@
 // 1 人ずつの手の並びでは見えにくい「頼んで、返事まで長く待った」「返事が無い」「同じ用件を何度も・何人にも送った」
 // 「同じ仕事を 2 人がした」「問い合わせが 1 人に集まった」を、事実の id を付けた行にして評価役に渡す。
 // ここで出すのは目安であって、問題の判定ではない（理由のある待ちや、分担どおりの仕事も同じ形になる）。
-import type { WorkTrace } from "./trace.ts";
+import type { Production, WorkTrace } from "./trace.ts";
 import { formatClock } from "./schema.ts";
 
 /** 返事までがこれ以上かかった依頼は、目安に挙げる（仮想の分）。 */
@@ -299,6 +299,12 @@ export function buildWorkFlow(input: WorkTrace): WorkFlow {
     signals.push({ kind: "copy", facts, people: [e.actor], text: `${e.actor} が ${e.place.object} から ${p.place.object} へ ${c.match.by === "file_copy" ? "複製" : `${c.chars} 字を転記`}（${facts.join(" ")}）` });
   }
   return { people: input.people, messages, files, signals, changes };
+}
+
+/** 開かずに終わったと言える連絡か。返事をしていれば、開いていなくても中身は届いている。 */
+export function unopened(trace: WorkTrace, flow: WorkFlow, p: Production): boolean {
+  const m = flow.messages.find((x) => p.source.facts.includes(x.id));
+  return !m?.reply && !m?.uncertainReply && trace.deliveries.some((d) => d.result === "not_seen" && trace.expectations.some((x) => x.id === d.expectation && x.production === p.id));
 }
 
 /** 2 人以上が関わるやり取りがある（人をまたいだ流れを見る意味がある）。 */

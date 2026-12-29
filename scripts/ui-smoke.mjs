@@ -658,6 +658,8 @@ async function passIssues(theme) {
     await page.click('#drTabs [data-tab="next"]');
     check("360 幅で「聞くこと」に切り替えられる", (await page.locator("#drBody .next").isVisible()) && !(await page.locator("#drBody .ev").isVisible()));
     await page.emulateMedia({ reducedMotion: "reduce" });
+    // 設定の前に始まった動き（Studio の連絡が届く動き）が終わってから、新しく始まる動きだけを見る
+    await page.waitForFunction(() => document.getAnimations().length === 0);
     await page.click('#drTabs [data-tab="ev"]');
     await page.click('#drBody [data-act="again"]');
     eq("動きを減らす設定では、動きが 0", await page.evaluate(() => document.getAnimations().length), 0);
