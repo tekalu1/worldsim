@@ -25,17 +25,17 @@ const scenario = parseScenario({ name: "朝", start: "09:00", stop: { at: "09:30
 
 test("アプリの無い World を、docker を呼ばずに流す。共有フォルダーの初めの書類が読める", async (t) => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-memory-"));
-  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(out, { recursive: true, force: true }));
   assert.equal(needsContainers(world), false);
   assert.equal(await startupError({ llm: "scripted", containers: false }, () => assert.fail("docker を呼んだ")), undefined);
   const actions = [{ type: "read_file", path: "/mnt/shared/手順.md" }, { type: "finish" }];
   const prompts: string[] = [];
   const provider = { name: "fake", complete: async (req) => (prompts.push(req.prompt), { text: JSON.stringify({ thought: "", action: actions.shift() ?? { type: "finish" } }), usage: zeroUsage(), costUsd: 0, wallMs: 0 }) } as LlmProvider;
-  const s = await runTrials({ world, baseDir: out, scenario, outDir: path.join(out, "run"), runs: 1, provider, log: () => {} });
+  const s = await runTrials({ world, baseDir: out, scenario, outDir: path.join(out, "朝の記録"), runs: 1, provider, log: () => {} });
   assert.equal(s.trials[0].status, "ok", s.trials[0].error);
   assert.equal(s.memory.containers_peak_mb, null);
   assert.ok(prompts.some((p) => p.includes("届いた順に返事をする。")));
-  const facts = fs.readFileSync(path.join(out, "run", "trial-01", "facts.jsonl"), "utf8");
+  const facts = fs.readFileSync(path.join(out, "朝の記録", "trial-01", "facts.jsonl"), "utf8");
   assert.match(facts, /"mail_received"/);
   await assert.rejects(runTrials({ world, baseDir: out, scenario: { ...scenario, events: [{ id: "e2", type: "deploy", at: "09:01", action: { kind: "app_version", service: "shared", ref: "x" } }] } as typeof scenario, outDir: path.join(out, "bad"), runs: 1, provider, log: () => {} }), /まだ起こせない出来事/);
 });

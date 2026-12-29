@@ -191,6 +191,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
     totals,
   };
   fs.writeFileSync(file, JSON.stringify(summary, null, 2));
-  fs.rmSync(path.join(outDir, ".prep"), { recursive: true, force: true });
+  // rmSync は、Windows の Node 23.5 では、日本語を含むパスだと、消す物が無くても処理ごと落ちる
+  await fs.promises.rm(path.join(outDir, ".prep"), { recursive: true, force: true });
   return summary;
 }
