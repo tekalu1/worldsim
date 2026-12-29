@@ -15,7 +15,7 @@ import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
 import { lostIn, readTrial, type TrialRecord } from "./issue-finds.ts";
 import { causeKeysOfFindings, extractCauseKey, type CauseHints, type CauseKey } from "./cause-key.ts";
-import { RECORD_VERSION } from "./analyze.ts";
+import { RECORD_VERSION, type Metrics } from "./analyze.ts";
 import { withoutIds, withOutsiders, type Named } from "./names.ts";
 import { formatLongDate } from "./schema.ts";
 import type { WorldParts } from "./parts.ts";
@@ -940,10 +940,11 @@ export async function judgeTrial(store: RecordStore, llm: LlmProvider, modelName
   const target = describeTarget(world, opts.parts) + clockNotice(meta);
   const flow = workFlowOf(store, world, facts, steps);
   const ledger = flow ? renderWorkFlow(flow) : undefined;
+  const missed = readJson<Metrics>(store, "metrics.json")?.cut?.missed ?? [];
   const scene = `${describePeople(world, known.filter((p) => p.outside))}
 
 ${meta.date ? `## 世界の日付\n${formatLongDate(meta.date)}。記録の時刻は、この日の時刻です。\n\n` : ""}## 終わり方
-${describeEnd(meta.stop_reason)}（${(facts.find((f) => f.type === "run_finished") as any)?.tc ?? ""}）`;
+${describeEnd(meta.stop_reason)}（${(facts.find((f) => f.type === "run_finished") as any)?.tc ?? ""}）${missed.length ? `\nまだ届いていない予定の出来事: ${missed.map((m) => `${m.at}${m.subject ? `「${m.subject}」` : ` ${m.kind}`}（${m.to.join("、")}へ）`).join("、")}。これが届けば済んだ用を、済まなかったことにしない` : ""}`;
   const header = `## 対象のソフトと道具
 ${target}
 
