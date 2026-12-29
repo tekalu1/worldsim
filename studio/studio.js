@@ -456,7 +456,7 @@ const PLACE_ICON = { file: 'i-doc', mail: 'i-mail', app: 'i-window', voice: 'i-s
 const minTxt = (v) => { const m = Math.round(v), h = Math.floor(m / 60); return h ? h + ' 時間' + (m % 60 ? ' ' + (m % 60) + ' 分' : '') : m + ' 分'; };
 /** 困る大きさ: 何の大きさかはアイコン、値は文字 */
 const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', asked: 'i-say', blocked: 'i-err' };
-const sizeTxt = ({ of, value, unit }) => (of === 'unseen' ? '見ていない' : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
+const sizeTxt = ({ of, value, unit }, n) => (of === 'unseen' ? '見ていない' : unit === 'trials' ? (value === n && n > 1 ? '毎回' : n + ' 回中 ' + value + ' 回') : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
 /** 記録の id から人を引く。職場の外の人や部署は、書いてある名前のまま */
 const personOf = (rv, id) => ((rv && rv.people) || []).find((p) => p.id === id) || { id, name: id, role: '' };
 const whoHtml = (rv, id) => si('i-person', '') + '<span>' + esc(personOf(rv, id).name) + '</span>';
@@ -529,7 +529,7 @@ const FIG = {
     const card = (d, at, i) => '<button type="button" class="card" data-doc="' + at + '" title="' + esc(d.title) + '"><span class="cd-h">' + si(PLACE_ICON[d.place], '') + '<span>' + esc(d.title) + '</span></span>' +
       d.fields.slice(0, many && i < 0 ? 2 : 4).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + esc(f.text) + '</span>').join('') + '</button>';
     const line = '<svg class="ln" viewBox="0 0 48 10" aria-hidden="true"><path d="M1 5h45M41.5 1L46 5l-4.5 4"/></svg>';
-    return figTop(rv, e.actor, (n && e.times > 1 ? minTxt(sum) + ' × ' + e.times + ' 件' : /^min/.test(is.size.unit) ? minTxt(is.size.value) : minTxt(sum))) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
+    return figTop(rv, e.actor, (n && e.times > 1 ? minTxt(sum) + ' × ' + e.times + ' 件' : /^min/.test(is.size.unit) ? minTxt(is.size.value) : sizeTxt(is.size, is.n))) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
       e.outputs.map((o, i) => '<span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i)).join('') + '</div>';
   },
   messages(rv, is, e, w) {
@@ -872,7 +872,7 @@ function openFirstIssue() {
 function issueRow(rv, is, no) {
   const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id;
   return '<div class="fr-row is" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '"><span class="no tnum">' + no + '</span>' + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + '</span>' +
-    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + si(SIZE_ICON[is.size.of], '') + esc(sizeTxt(is.size)) + '</span>' +
+    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + si(SIZE_ICON[is.size.of], '') + esc(sizeTxt(is.size, is.n)) + '</span>' +
     (is.refs.length ? '<button type="button" class="ib" data-jump-is="' + esc(is.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button>' : '<span></span>') + '</div>';
 }
 const allAsks = (rv) => issueView(rv).issues.flatMap((is) => is.asks.map((a) => ({ ...a, is })));
@@ -991,7 +991,7 @@ const rowCause = (f) => (f.b || f.a).cause;
 /* --- 天秤: 手間と疲れの重い方へ傾く。横に、効いた順の理由と両側の値 --- */
 const WEIGH = {
   read: ['読む時間', 'i-eye'], type: ['書く時間', 'i-type'], copy: ['書き写す時間', 'i-copy'], operate: ['操作する時間', 'i-click'], speak: ['話す時間', 'i-say'], away: ['席を離れる時間', 'k-walk'],
-  stretch: ['続けて働いた時間', 'i-wait'], late: ['18 時を過ぎた仕事', 'k-late'], long_day: ['1 日の長さ', 'k-strain'], interrupt: ['割り込み', 'i-event'], due: ['締め切り', 'i-flag'],
+  stretch: ['続けて働いた時間', 'i-wait'], late: ['18 時を過ぎた仕事', 'k-late'], long_day: ['1 日の長さ', 'k-strain'], interrupt: ['仕事の途中で届いた連絡', 'i-mail'], due: ['締め切り', 'i-flag'],
 };
 function weighHtml(b) {
   const heavy = b.verdict === 'a' ? 'A' : b.verdict === 'b' ? 'B' : null, deg = heavy ? (heavy === 'A' ? -9 : 9) : 0;

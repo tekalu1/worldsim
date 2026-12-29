@@ -1,8 +1,9 @@
 // 画面と書き出しに出す課題を、記録・評価役のまとまり・決まりの迷いから組み立てる。新しい AI の呼び出しはしない。
 // 時刻は仮想ミリ秒、長さは分。
 import type { DoubtReport } from "./doubts.ts";
-import { caseTitle, daysOf, docsOf, findIn, length, messageOf, spentOn, type Found, type TrialRecord } from "./issue-finds.ts";
+import { caseTitle, citedSteps, daysOf, docsOf, findIn, length, messageOf, repeats, spentOn, type Found, type TrialRecord } from "./issue-finds.ts";
 import { SEVERITY_RULES, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
+import { withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
 import { SLOW_REPLY_MIN } from "./work-flow.ts";
 
@@ -11,7 +12,7 @@ export type IssueKind = "effort" | "strain" | "doubt" | "gap" | "app";
 /** 大きさの記号と単位。1 つの記号の単位は 1 つ。時間の記号は、何に使った時間かを表す。 */
 interface UnitOf {
   copy: "min_per_day"; type: "min"; find: "min"; read: "min"; wait: "min"; away: "min"; late: "min"; stretch: "min";
-  interrupt: "times"; due: "times"; asked: "times"; blocked: "times"; ways: "ways"; unseen: null;
+  interrupt: "times"; due: "times"; asked: "times"; blocked: "trials"; ways: "ways"; unseen: null;
 }
 export type Size = { [K in keyof UnitOf]: { of: K; value: number; unit: UnitOf[K] } }[keyof UnitOf];
 export interface Doc { title: string; place: "file" | "mail" | "app"; fields: { name?: string; text: string }[] }
@@ -93,8 +94,8 @@ function gather(found: Found[], n: number): Weighed[] {
   });
 }
 
-/** まとまりの大きさ。何に使った時間か・見ていないことを記録で確かめ、確かめられなければ、つまずいた手の数にする。 */
-function sizeOfCluster(kind: IssueKind, members: { trial: number; f: Finding }[], records: Map<number, TrialRecord>, evidence: Evidence | null): Size {
+/** まとまりの大きさ。何に使った時間か・見ていないことを記録で確かめ、確かめられなければ、起きた回の数にする。 */
+function sizeOfCluster(c: Cluster, kind: IssueKind, members: { trial: number; f: Finding }[], records: Map<number, TrialRecord>, evidence: Evidence | null): Size {
   const spent = members.flatMap(({ trial, f }) => (records.has(trial) ? [spentOn(records.get(trial)!, f.steps, f.evidence.facts)] : []));
   const minutes = (of: "wait" | "type" | "read") => (spent.length ? Math.round(median(spent.map((x) => x[of]))) : 0);
   if (kind === "gap") {
@@ -106,7 +107,7 @@ function sizeOfCluster(kind: IssueKind, members: { trial: number; f: Finding }[]
     const of = minutes("read") > minutes("type") ? "read" : "type";
     if (minutes(of)) return { of, value: minutes(of), unit: "min" };
   }
-  return { of: "blocked", value: Math.max(1, median(members.map(({ f }) => new Set(f.steps).size))), unit: "times" };
+  return { of: "blocked", value: c.trials.length, unit: "trials" };
 }
 
 /** 評価役のまとまりを課題の形にする。根拠は、まとまりが挙げた手と事実から引く。 */
@@ -116,39 +117,58 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
     return f ? [{ trial: m.trial, f }] : [];
   });
   if (!members.length) return undefined;
-  const work = members.map(({ f }) => f.work_process_kind).find(Boolean);
-  const kind: IssueKind = c.cause !== "work_process" ? "app" : work === "duplicate_or_rework" ? "effort" : "gap";
   const { trial, f } = members[0];
   const record = records.get(trial);
+  // 手間と呼ぶのは、回り道をしたか、同じことの繰り返しが記録にあるときだけ。書き落としや計算の間違いは、やり直しの種類でも手間ではない
+  const again = members.some((m) => m.f.effect === "detour" || (records.has(m.trial) && repeats(records.get(m.trial)!, m.f.steps, m.f.evidence.facts)));
+  const work = members.map((m) => m.f.work_process_kind).find(Boolean);
+  const kind: IssueKind = c.cause !== "work_process" ? "app" : work === "duplicate_or_rework" && again ? "effort" : "gap";
   const refs = members.map((m) => ({ trial: m.trial, steps: m.f.steps, facts: m.f.evidence.facts }));
   const minutes = Math.round(median(members.map((m) => m.f.detour?.minutes ?? 0)));
-  const actor = f.actor && (!record || record.trace.people.some((p) => p.id === f.actor)) ? f.actor : null;
-  const seg = record?.trace.segments.find((s) => (!actor || s.actor === actor) && s.steps.some((x) => f.steps.includes(x)));
-  const evidence = evidenceOf(kind, f, record);
+  // 評価役が社員でない人を挙げたら、挙げた手を一番多くした社員にする
+  const known = f.actor && (!record || record.trace.people.some((p) => p.id === f.actor));
+  const actor = known ? f.actor! : most((record?.steps ?? []).filter((s) => f.steps.includes(s.step)).map((s) => s.actor)) ?? null;
+  const about = record && most([
+    ...record.trace.segments.flatMap((s) => (s.case === null ? [] : s.steps.filter((x) => citedSteps(record, f.steps, f.evidence.facts).includes(x)).map(() => s.case!))),
+    ...record.trace.productions.filter((p) => p.source.facts.some((x) => f.evidence.facts.includes(x))).flatMap((p) => record.trace.cases.find((x) => x.messages.includes(p.id))?.key ?? []),
+  ]);
+  const evidence = evidenceOf(kind, c, f, record);
+  const text = (s: string) => (record ? withNames(record.people, s) : s);
   return {
     issue: {
-      kind, title: c.title, actor, work: record && seg ? caseTitle(record, seg.case) : null,
-      size: sizeOfCluster(kind, members, records, evidence), evidence, asks: f.asks ?? [],
+      kind, title: text(c.title), actor, work: record && about ? caseTitle(record, about) : null,
+      size: sizeOfCluster(c, kind, members, records, evidence), evidence, asks: (f.asks ?? []).map((a) => ({ to: record ? record.who(a.to) : a.to, text: text(a.text) })),
       trials: [...c.trials].sort((a, b) => a - b), n: c.n, refs, cluster: c.id,
     },
     loss: Math.max(minutes, { high: SEVERITY_RULES.high_minutes, medium: SEVERITY_RULES.medium_steps, low: 1 }[c.severity]),
   };
 }
 
-function evidenceOf(kind: IssueKind, f: Finding, r: TrialRecord | undefined): Evidence | null {
+/** 一番多く出る値。同じ数なら、先に出た方。 */
+function most(xs: string[]): string | undefined {
+  const n = new Map<string, number>();
+  for (const x of xs) n.set(x, (n.get(x) ?? 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+/** 根拠の形は、挙げられた事実の種類で決める。書いた物があれば物の中身を、連絡だけか、返事や読まれるのを待つ話ならやり取りを見せる。 */
+function evidenceOf(kind: IssueKind, c: Cluster, f: Finding, r: TrialRecord | undefined): Evidence | null {
   if (!r) return null;
   const shots = f.evidence.screenshots.length ? f.evidence.screenshots : r.steps.flatMap((s) => (f.steps.includes(s.step) && s.screenshot ? [s.screenshot] : []));
   const screen: Evidence | null = shots.length ? { type: "screen", trial: r.trial, shots: [...new Set(shots)].slice(0, 4) } : null;
   if (kind === "app") return screen;
-  const docs = kind === "effort" ? docsOf(r, f.steps, f.evidence.facts) : null;
-  if (docs) return docs;
+  const near = citedSteps(r, f.steps, f.evidence.facts);
+  const wrote = r.trace.productions.some((p) => p.status === "committed" && (p.place.kind === "file" || p.place.kind === "app") && near.includes(p.source.step!));
   const list = r.trace.productions
     .filter((p) => p.status === "committed" && p.to?.length && (p.source.facts.some((id) => f.evidence.facts.includes(id)) || f.steps.includes(p.source.step!)))
     .map((p) => messageOf(r, p));
+  const open = f.work_process_kind === "waiting_for_confirmation" || list.some((m) => m.seen === null && r.trace.people.some((p) => p.id === m.to));
+  const docs = kind === "effort" || (wrote && !open) ? docsOf(r, f.steps, f.evidence.facts, [c.title, f.observed, f.root_cause].join("\n")) : null;
+  if (docs) return docs;
   return list.length ? { type: "messages", trial: r.trial, people: [...new Set(list.flatMap((m) => [m.from, m.to]))], list } : screen;
 }
 
-/** 同じ出来事を指すものを 1 件にする。測った値と根拠は記録から、つながりは評価役から取る。 */
+/** 同じ種類で同じ出来事を指すものを 1 件にする。測った値と根拠は記録から、つながりは評価役から取る。 */
 function merge(recorded: Weighed[], judged: Weighed[], artifacts: Issue["refs"][], records: Map<number, TrialRecord>): Weighed[] {
   const marks = new Map(recorded.map((w) => [w, marksOf(records, w.issue.refs)]));
   const simulated = artifacts.map((refs) => marksOf(records, refs));
@@ -159,7 +179,7 @@ function merge(recorded: Weighed[], judged: Weighed[], artifacts: Issue["refs"][
   const out = recorded.filter((w) => w.issue.kind === "strain");
   for (const c of judged) {
     const mine = marksOf(records, c.issue.refs);
-    const same = c.issue.kind === "app" ? [] : [...left].map((w) => ({ w, v: overlap(marks.get(w)!, mine) })).filter((x) => x.v >= SAME_EVENT).sort((a, b) => b.v - a.v || b.w.loss - a.w.loss).map((x) => x.w);
+    const same = [...left].filter((w) => w.issue.kind === c.issue.kind).map((w) => ({ w, v: overlap(marks.get(w)!, mine) })).filter((x) => x.v >= SAME_EVENT).sort((a, b) => b.v - a.v || b.w.loss - a.w.loss).map((x) => x.w);
     if (!same.length) {
       out.push(c);
       continue;
@@ -222,7 +242,7 @@ function fromDoubts(report: DoubtReport<RuleText>, records: TrialRecord[]): Weig
     return {
       issue: {
         kind: "doubt" as const, title: `「${d.quote.length > 24 ? `${d.quote.slice(0, 24)}…` : d.quote}」が、2 通りに読める`, actor: refs[0]?.actor ?? null, work: null,
-        size: { of: "ways" as const, value: 2, unit: "ways" as const }, evidence: { type: "rule" as const, doc: docOf(r.path), clause: r.id }, asks: [{ to: d.ask_whom, text: d.ask_what }],
+        size: { of: "ways" as const, value: 2, unit: "ways" as const }, evidence: { type: "rule" as const, doc: docOf(r.path), clause: r.id }, asks: [{ to: records[0]?.who(d.ask_whom) ?? d.ask_whom, text: d.ask_what }],
         trials: refs.map((x) => x.trial), n: records.length, refs: refs.map(({ trial, steps, facts }) => ({ trial, steps, facts })),
       },
       loss: SLOW_REPLY_MIN * r.score,
@@ -252,8 +272,9 @@ export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: Do
   };
 }
 
-/** 課題の大きさを、人が読む 1 語にする。 */
-export function sizeText({ of, value, unit }: Issue["size"]): string {
+/** 課題の大きさを、人が読む 1 語にする。n は全部の回の数。 */
+export function sizeText({ of, value, unit }: Issue["size"], n: number): string {
+  if (unit === "trials") return value === n && n > 1 ? "毎回" : `${n} 回中 ${value} 回`;
   if (unit === "min") return length(value);
   if (unit === "min_per_day") return `1 日 ${length(value)}`;
   if (unit === "ways") return `${value} 通り`;

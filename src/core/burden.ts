@@ -594,7 +594,7 @@ function why(verdict: "a" | "b", wa: Work[], wb: Work[], la: Load[], lb: Load[],
     continuous: () => `続けて働く時間が長い。休まずに続いた一番長い時間は${both((l) => l.longest, " 分")}、10 分以上の休みは${both((l) => l.breaks, " 回")}。休みで疲れが戻らないまま次の仕事に入るので、同じ量でも後の仕事ほど重くなる`,
     late: () => `遅い時刻まで働く。18 時より後の仕事は${both((l) => l.late, " 分")}（${H} は ${clock(mid(lh, (l) => l.to))} まで、${L} は ${clock(mid(ll, (l) => l.to))} まで）。疲れのたまった遅い時刻は、同じ量でも負担と間違いが増える`,
     long_day: () => `1 日が長い。始めから終わりまで${both((l) => (l.to - l.from) / MIN, " 分")}`,
-    interruption: () => `作業の途中で割り込みが入る。仕事の途中に、すぐ片付けられる別の用件が届いた回数（続けて届いた物は 1 回。速い人から遅い人までの平均）は${both((l) => stopsOf(l.interruptions), " 回", 1)}。${names(lh, heavy, "case")}の途中に${names(lh, heavy, "by")}が入り、中断と再開をくり返して頭の負担が増える`,
+    interruption: () => `仕事の途中で連絡が届く。すぐ片付けられる別の用件が、仕事の途中に届いた回数（続けて届いた物は 1 回。速い人から遅い人までの平均）は${both((l) => stopsOf(l.interruptions), " 回", 1)}。${names(lh, heavy, "case")}の途中に${names(lh, heavy, "by")}が届き、中断と再開をくり返すと頭の負担が増える`,
     deadline: () => `締め切りが重なる。${H} の締め切りは ${[...new Set(lh.flatMap((l) => l.dues))].sort((x, y) => x - y).map(clock).join("・") || "無し"}、${L} は ${[...new Set(ll.flatMap((l) => l.dues))].sort((x, y) => x - y).map(clock).join("・") || "無し"}。締め切りまでの時間を残りの仕事が埋め、追われて働く時間は${both((l) => l.pressed, " 分")}相当`,
   };
   for (const f of FACTORS) out.push({ more: mid(lh, (l) => l.extra[f]) - mid(ll, (l) => l.extra[f]), kind: f, text: texts[f]() });
@@ -685,11 +685,11 @@ function common(wa: Work[], wb: Work[]): BurdenReason[] {
   return [{
     kind: "amount",
     minutes: 0,
-    text: `どちらにも同じ仕事がある: ${both.slice(0, 4).map((c) => `「${c.title}」（${mins(c.minutes)}）`).join("、")}。働く時間は ${mins(s.worked)}（読む字 ${sum("read_chars")}、打つ字 ${sum("typed_chars")}）、続けて働く一番長い時間は ${mins(s.longest)}、10 分以上の休みは ${s.breaks} 回、割り込みは ${s.interruptions} 回、終わりは ${clock(median(works.map((w) => loadOf(w).to)))}`,
+    text: `どちらにも同じ仕事がある: ${both.slice(0, 4).map((c) => `「${c.title}」（${mins(c.minutes)}）`).join("、")}。働く時間は ${mins(s.worked)}（読む字 ${sum("read_chars")}、打つ字 ${sum("typed_chars")}）、続けて働く一番長い時間は ${mins(s.longest)}、10 分以上の休みは ${s.breaks} 回、仕事の途中で届いた連絡は ${s.interruptions} 回、終わりは ${clock(median(works.map((w) => loadOf(w).to)))}`,
   }];
 }
 
-const FACTOR_TEXT: Record<Factor, string> = { continuous: "続けて働いた長さ", late: "遅い時刻", long_day: "長い 1 日", interruption: "割り込み", deadline: "締め切り" };
+const FACTOR_TEXT: Record<Factor, string> = { continuous: "続けて働いた長さ", late: "遅い時刻", long_day: "長い 1 日", interruption: "仕事の途中で届いた連絡", deadline: "締め切り" };
 
 /** 疲れの内訳と、係数の幅・出どころ。 */
 export function burdenLines(s: BurdenSummary): string[] {
@@ -697,7 +697,7 @@ export function burdenLines(s: BurdenSummary): string[] {
   const pct = (n: number) => `${round(n * 100)}%`;
   return [
     `- 負担 ${s.total} 分（係数の幅を取ると ${s.range[0]}〜${s.range[1]} 分）= 働いた時間 ${s.worked} 分${used.map((f) => ` + ${FACTOR_TEXT[f]} ${s.extra[f]} 分`).join("")}`,
-    `- 続けて働いた一番長い時間 ${s.longest} 分、10 分以上の休み ${s.breaks} 回、割り込み ${s.interruptions} 回、18 時より後 ${s.late} 分`,
+    `- 続けて働いた一番長い時間 ${s.longest} 分、10 分以上の休み ${s.breaks} 回、仕事の途中で届いた連絡 ${s.interruptions} 回、18 時より後 ${s.late} 分`,
     ...used.map((f) => {
       const c: Coefficient = STRAIN[f];
       return `- ${FACTOR_TEXT[f]}: 最大で ${pct(c.value)} 増える（${pct(c.range[0])}〜${pct(c.range[1])}。[出どころ](${c.source})${c.assumed ? `。測られていない置き方: ${c.assumed}` : ""}）`;

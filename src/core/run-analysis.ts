@@ -4,9 +4,10 @@ import { burdenLines, summarizeBurden, type BurdenSummary } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
 import { CAUSE_TEXT, causeText, ISSUE_KIND_TEXT, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
-import { readTrial } from "./issue-finds.ts";
+import { readTrial, type TrialRecord } from "./issue-finds.ts";
 import { buildIssues, sizeText, type Issue, type IssueView } from "./issues.ts";
 import type { LlmProvider } from "./llm.ts";
+import { personOf, withNames, type Named } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
 import { formatClock } from "./schema.ts";
 import { readJson, writeJson, type RecordStore } from "./store.ts";
@@ -158,7 +159,7 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
   const ag = aggregate(runId, ms, j, sp, doubts?.llm.cost_usd);
   const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, ...(works.length === records.length ? { burden: summarizeBurden(works) } : {}), issues: buildIssues(records, j, doubts), specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null };
   writeJson(store, "analysis.json", out);
-  store.write("digest.md", renderRunDigest(store.label, out, j));
+  store.write("digest.md", renderRunDigest(store.label, out, j, peopleOf(records)));
   return out;
 }
 
@@ -168,7 +169,12 @@ const hhmm = (ms: number) => formatClock(ms).slice(0, 5);
 const clip = (s: string) => (s.length > 80 ? `${s.slice(0, 80)}…` : s);
 const testLabel = (status: string) => ({ adopted: "採用（直す前の版で失敗した）", rejected: "不採用", written: "書いただけ（走らせていない）", error: "作れなかった" })[status] ?? status;
 
-export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgement): string {
+/** 全部の回に出る人。 */
+const peopleOf = (records: TrialRecord[]) => records.flatMap((r) => r.people).filter((p, i, all) => all.findIndex((x) => x.id === p.id) === i);
+
+export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgement, people: Named[] = []): string {
+  const name = (id: string) => personOf(people, id)?.name ?? id;
+  const text = (s: string) => withNames(people, s.replace(/\n/g, " "));
   const g = a.aggregate;
   const L: string[] = [];
   L.push(`# Friction Digest — ${g.run_id}（${g.n} 試行）`);
@@ -195,11 +201,11 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
       const f = t?.findings[m.index];
       if (!t || !f) continue;
       const rel = (t.dir.startsWith(runLabel) ? t.dir.slice(runLabel.length).replace(/^[\\/]/, "") : t.dir).replace(/\\/g, "/");
-      L.push(`- **trial ${m.trial}**（${f.actor || "-"}・${f.evidence.time ?? ""}・手 ${f.steps.join(", ") || "-"}）: ${f.observed.replace(/\n/g, " ")}`);
+      L.push(`- **trial ${m.trial}**（${f.actor ? name(f.actor) : "-"}・${f.evidence.time ?? ""}・手 ${f.steps.join(", ") || "-"}）: ${text(f.observed)}`);
       if (f.simulation === "possible") L.push("  - **模擬の作りが原因かもしれない。実物で確かめる。**");
-      if (f.actor_view) L.push(`  - 本人の受け取り方（主観）: ${f.actor_view.replace(/\n/g, " ")}`);
+      if (f.actor_view) L.push(`  - 本人の受け取り方（主観）: ${text(f.actor_view)}`);
       if (f.effect === "screen_only") L.push("  - 画面の食い違い（この回では誰も止まらなかった）");
-      else if (f.impact) L.push(`  - 失ったもの: ${f.impact.replace(/\n/g, " ")}`);
+      else if (f.impact) L.push(`  - 失ったもの: ${text(f.impact)}`);
       if (f.evidence.quotes?.length) L.push(`  - 画面の引用: ${f.evidence.quotes.map(q => `「${q}」`).join("、")}`);
       L.push(`  - 根拠: ${f.evidence.facts.map((id) => `${rel}/facts.jsonl#${id}`).join(", ")}${f.evidence.screenshots.length ? ` / 画面: ${f.evidence.screenshots.map((s) => `[${s}](${rel}/${s})`).join(", ")}` : ""}`);
     }
@@ -210,7 +216,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   /** 記録から測ったことを 1 行にする。 */
   const measured = (e: Issue["evidence"]): string => {
     if (e?.type === "docs") return `${e.sources.map((d) => `「${d.title}」`).join("")}${e.sources.length ? " → " : ""}${e.outputs.map((o) => `「${o.doc.title}」${o.min} 分`).join("、")}（trial ${e.trial}）`;
-    if (e?.type === "messages") return `${e.list.map((m) => ("own" in m ? `${hhmm(m.at)} ${m.own} ${oneLine(m.text)}` : `${hhmm(m.at)} ${m.from}→${m.to}「${clip(oneLine(m.text))}」（${m.seen === null ? "見ていない" : `${hhmm(m.seen)} に見た`}）`)).join(" / ")}（trial ${e.trial}）`;
+    if (e?.type === "messages") return `${e.list.map((m) => ("own" in m ? `${hhmm(m.at)} ${name(m.own)} ${oneLine(m.text)}` : `${hhmm(m.at)} ${name(m.from)}→${name(m.to)}「${clip(oneLine(m.text))}」（${m.seen === null ? "見ていない" : `${hhmm(m.seen)} に見た`}）`)).join(" / ")}（trial ${e.trial}）`;
     if (e?.type === "day") return `${hhmm(e.span.from)}〜${hhmm(e.span.to)}（trial ${e.trial}）`;
     if (e?.type === "rule") return `${e.doc}「${clip(oneLine(rules.find((r) => r.doc === e.doc)?.clauses.find((c) => c.id === e.clause)?.text ?? ""))}」`;
     return "";
@@ -219,15 +225,15 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   if (!issues.length) L.push("", "課題は見つかりませんでした。");
   for (const i of issues) {
     const c = a.clusters.find((x) => x.id === i.cluster);
-    const size = sizeText(i.size);
+    const size = i.size.unit === "trials" ? "" : sizeText(i.size, i.n); // 起きた回は、題の後にもう書いてある
     L.push("", `### ${i.id}. ${i.title} — ${i.kind === "doubt" && !i.trials.length ? "この試行では誰も通らなかった" : occurrenceText({ ...(c && String(i.trials) === String(c.trials) ? c : { k: i.trials.length, n: i.n }) })}（${[ISSUE_KIND_TEXT[i.kind], size].filter(Boolean).join("、")}）`, "");
-    if (i.actor || i.work) L.push(`- 困る人・仕事: ${[i.actor, i.work && `「${i.work}」`].filter(Boolean).join("、")}`);
+    if (i.actor || i.work) L.push(`- 困る人・仕事: ${[i.actor && name(i.actor), i.work && `「${i.work}」`].filter(Boolean).join("、")}`);
     // 評価役だけが見つけたものは、下に根拠の全部が出る
     const what = i.title === c?.title ? "" : measured(i.evidence);
     if (what) L.push(`- 記録: ${what}`);
-    for (const x of i.asks) L.push(`- 聞く（${x.to}）: ${oneLine(x.text)}`);
+    for (const x of i.asks) L.push(`- 聞く（${name(x.to)}）: ${oneLine(x.text)}`);
     if (c) {
-      L.push(`- 評価役: ${c.id}. ${c.title}（${causeText(c.cause)}${kindOf(c)} / ${c.severity}）`);
+      L.push(`- 評価役: ${c.id}. ${text(c.title)}（${causeText(c.cause)}${kindOf(c)} / ${c.severity}）`);
       judged(c);
     } else if (i.refs.length) L.push(`- 根拠の手: ${i.refs.map((x) => `trial ${x.trial} の ${x.steps.join(", ")}`).join(" / ")}`);
   }
@@ -236,13 +242,13 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     L.push("");
     L.push(`## 模擬の都合で起きたもの（課題の数に入れない、${artifacts.length} まとまり）`);
     L.push("");
-    for (const c of artifacts) L.push(`- ${c.id}. ${c.title} — ${occurrenceText(c)}`);
+    for (const c of artifacts) L.push(`- ${c.id}. ${text(c.title)} — ${occurrenceText(c)}`);
   }
   if (a.burden) {
     const cell = (s: string) => s.replace(/\|/g, "｜").replace(/\s+/g, " ");
     L.push("", "## 手間と疲れ", "", ...burdenLines(a.burden), "");
-    L.push("| 人 | 用件 | 分 | 読んだ字 | 打った字 | うち写した字 | 探した場所 | 切り替え | 割り込み | 待ち（分） | 席を離れた仕事（分） |", "|---|---|---|---|---|---|---|---|---|---|---|");
-    for (const c of a.burden.cases) L.push(`| ${[c.actor, cell(c.title), c.minutes, c.read_chars, c.typed_chars, c.copied_chars, c.scanned, c.switches, c.interruptions, c.waited_min, c.away_min].join(" | ")} |`);
+    L.push("| 人 | 用件 | 分 | 読んだ字 | 打った字 | うち写した字 | 探した場所 | 切り替え | 途中で届いた連絡 | 待ち（分） | 席を離れた仕事（分） |", "|---|---|---|---|---|---|---|---|---|---|---|");
+    for (const c of a.burden.cases) L.push(`| ${[name(c.actor), cell(c.title), c.minutes, c.read_chars, c.typed_chars, c.copied_chars, c.scanned, c.switches, c.interruptions, c.waited_min, c.away_min].join(" | ")} |`);
   }
   if (a.specs) {
     // specs の理由は JSON の値なので、ここで読む書き方にする
