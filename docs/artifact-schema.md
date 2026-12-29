@@ -134,6 +134,7 @@ Finding {
   evidence { facts: string[] /* facts.jsonl の id。1 つ以上 */, screenshots: string[], time, quotes?: string[] },
   observed /* 事実から言えること */, actor_view /* Actor の考え（主観） */, impact,
   root_cause, fix,                        // 何がそうさせたか（1 件に 1 つ）と、防ぐために変える 1 つのこと。まとめるかはこの 2 つで決める
+  asks?: {to, text}[],                    // 現場の誰に、何を聞けば確かめられるか
   detour?: { steps, minutes },            // steps に挙げた手の数と、その手に使った仮想の分（同じ Actor の次の手までの時間の合計）
   severity_basis?: string,                // 重さをどの基準で決めたか（文）
   severity_by_judge?: "high" | "medium" | "low",   // Judge が書いた重さが基準と違ったときだけ残す（古い Judge の出力を読んだとき）
