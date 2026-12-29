@@ -245,7 +245,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     const what = i.title === c?.title ? "" : measured(i.evidence);
     if (what) L.push(`- 記録: ${what}`);
     for (const p of i.paper ?? []) L.push(`- 資料: ${p.doc} ${p.at}「${clip(oneLine(p.quote))}」`);
-    if (i.guess) L.push(`- **推測を含む: ${i.guess.join("、")}**`);
+    if (i.guess) L.push(`- **推測を含む: ${i.guess.map((g) => g.text).join("、")}**`);
     if (i.note) L.push(`- 中身: ${oneLine(i.note.text)}（trial ${i.note.trial}）`);
     for (const x of i.asks) L.push(`- 聞く（${name(x.to)}）: ${oneLine(x.text)}`);
     if (c) {

@@ -50,9 +50,9 @@ export interface Issue {
   /** どこで見つけたか（資料から作った職場だけ）。run: 動かして。paper: 資料に。both: 両方。elsewhere: よその職場の資料に。 */
   seen?: "run" | "paper" | "both" | "elsewhere";
   /** 資料の中の、同じ困りごとの文。 */
-  paper?: { doc: string; at: string; quote: string }[];
-  /** この課題が上に立っている、推測で置いた連絡・書類。 */
-  guess?: string[];
+  paper?: { source: string; doc: string; at: string; quote: string }[];
+  /** この課題が上に立っている推測。path は、職場の項目のパス（根拠の表の鍵）。 */
+  guess?: { text: string; path?: string }[];
   /** 表に出さず畳んでおくもの。 */
   folded?: true;
 }
@@ -316,13 +316,13 @@ function fromDoubts(report: DoubtReport<RuleText>, records: TrialRecord[]): Weig
 
 /** 動かして見つけた課題に、資料の同じ困りごとと、上に立っている推測を付ける。残りの困りごとは、資料だけの課題にする。 */
 function withPaper(found: Weighed[], paper: PaperReport, records: TrialRecord[], doubts: Weighed[]): Weighed[] {
-  const quotes = (ts: PaperTrouble[]) => ts.flatMap((t) => t.from.map(({ title, at, quote }) => ({ doc: title, at, quote })));
+  const quotes = (ts: PaperTrouble[]) => ts.flatMap((t) => t.from.map(({ source, title, at, quote }) => ({ source, doc: title, at, quote })));
   const matched = (title: string | undefined) => paper.troubles.filter((t) => paper.matches?.some((m) => m.trouble === t.id && m.issue === title));
   const tag = (w: Weighed): Weighed => {
     const same = matched(w.issue.title), own = same.filter((t) => t.about === "own");
     const guesses = guessesUnder(w.issue, paper, records);
-    const asks = [...new Set(guesses.map((g) => g.ask))].map((text) => ({ to: w.issue.actor ?? w.issue.asks[0]?.to ?? records[0].people[0].id, text }));
-    return { ...w, issue: { ...w.issue, asks: [...asks, ...w.issue.asks], seen: own.length || (w.issue.evidence?.type === "source" && w.issue.trials.length) ? "both" : w.issue.trials.length ? "run" : "paper", ...(same.length ? { paper: quotes(same) } : {}), ...(guesses.length ? { guess: guesses.map((g) => g.text) } : {}) } };
+    const asks = guesses.filter((g, i) => guesses.findIndex((x) => x.ask === g.ask) === i).map((g) => ({ to: g.actor ?? w.issue.actor ?? w.issue.asks[0]?.to ?? records[0].people[0].id, text: g.ask }));
+    return { ...w, issue: { ...w.issue, asks: [...asks, ...w.issue.asks], seen: own.length || (w.issue.evidence?.type === "source" && w.issue.trials.length) ? "both" : w.issue.trials.length ? "run" : "paper", ...(same.length ? { paper: quotes(same) } : {}), ...(guesses.length ? { guess: guesses.map(({ text, path }) => ({ text, path })) } : {}) } };
   };
   const titles = new Set([...found, ...doubts].map((w) => w.issue.title));
   const alone = paper.troubles.filter((t) => !paper.matches?.some((m) => m.trouble === t.id && m.issue && titles.has(m.issue))).map((t): Weighed => {
@@ -332,7 +332,7 @@ function withPaper(found: Weighed[], paper: PaperReport, records: TrialRecord[],
         kind: min && !t.conflict ? "effort" : "gap", title: t.text, actor: null, work: null,
         size: min ? { of: "told", value: min, unit: "min" } : { of: "blocked", value: 0, unit: "trials" },
         evidence: { type: "source", doc: q.title, at: q.at, quote: q.quote }, asks: t.about === "other" ? [{ to: records[0].people[0].id, text: `「${t.text}」は、ここでも起きますか。` }] : [], trials: [], n: records.length, refs: [],
-        seen: t.about === "other" ? "elsewhere" : "paper", paper: quotes([t]), ...(t.status === "guess" ? { guess: ["元の文だけからは言えない読み取り"] } : {}),
+        seen: t.about === "other" ? "elsewhere" : "paper", paper: quotes([t]), ...(t.status === "guess" ? { guess: [{ text: "元の文だけからは言えない読み取り" }] } : {}),
       },
       loss: min ?? UNMEASURED.minor, rate: 1,
     };
@@ -344,14 +344,21 @@ function withPaper(found: Weighed[], paper: PaperReport, records: TrialRecord[],
   return [...found.map(tag), ...measured, ...bare.map((w) => (keep.has(w.issue.title) || w.issue.seen === "both" ? w : { ...w, issue: { ...w.issue, folded: true as const } }))];
 }
 
-/** 課題の根拠が、推測で置いた連絡・書類に触れているもの。 */
+/** 課題の根拠が、推測で置いた物に触れているもの。連絡・書類は、挙げた手がそれを扱ったとき。人の仕事は、挙げた手の用件を、その人が自分から始めたとき（届いた連絡への返事は、仕事の書き方がどう効いたかを記録から言えないので、付けない）。 */
 function guessesUnder(issue: Weighed["issue"], paper: PaperReport, records: TrialRecord[]): PaperReport["guesses"] {
   type F = { id?: string; step?: number | null; by?: string; mail_id?: string; path?: string; desc?: string };
   const near = records.flatMap((r) => {
     const ref = issue.refs.find((x) => x.trial === r.trial), facts = r.facts as F[];
-    return ref ? [{ facts, used: facts.filter((f) => (f.id && ref.facts.includes(f.id)) || (f.step && ref.steps.includes(f.step))) }] : [];
+    if (!ref) return [];
+    const steps = citedSteps(r, ref.steps, ref.facts);
+    const began = new Set(r.trace.segments.filter((s) => s.steps.some((x) => steps.includes(x))).map((s) => {
+      const first = r.trace.cases.find((c) => c.key === s.case)?.messages[0];
+      return first ? r.trace.productions.find((p) => p.id === first)?.actor : s.actor;
+    }));
+    return [{ facts, began, used: facts.filter((f) => (f.id && ref.facts.includes(f.id)) || (f.step && ref.steps.includes(f.step))) }];
   });
-  return paper.guesses.filter((g) => near.some(({ facts, used }) => {
+  return paper.guesses.filter((g) => near.some(({ facts, began, used }) => {
+    if (g.actor) return began.has(g.actor);
     if (g.file) return used.some((f) => f.path?.endsWith(`/${g.file}`) || f.desc?.includes(`/${g.file}`));
     const mails = new Set(facts.filter((f) => f.by === `event:${g.event}`).map((f) => f.mail_id));
     return used.some((f) => (f.mail_id && mails.has(f.mail_id)) || [...mails].some((m) => f.desc === `read_mail ${m}`)) || Boolean(g.subject && issue.work?.includes(g.subject));

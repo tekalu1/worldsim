@@ -509,13 +509,15 @@ DoubtReport {
 
 | ファイル | 中身 |
 |---|---|
+| `progress.json` | 進み具合: `state(ready/running/stopped/failed/done), stage(read/build), total, read[], reading[], folder, to, chars, started, updated, pid, error?{code, message}`。落ちた処理は `running` のまま残るので、`readIntake`（`src/intake-store.ts`）で読む |
 | `sources/<id>.txt` | 文字にした原文の控え |
-| `sources.jsonl` | 資料 1 件ずつ: `id, title, type(file/mail/chat/event/ticket/url), at, got_by, about(own/other), use(inside/outside), date, sha256, by?(person), unread?(読めなかった理由)` |
-| `claims.jsonl` | 言えること 1 件ずつ: `id, kind(person/role/task/message/document/rule/time/place/trouble), text, status(fact/guess/unknown), from[{source, at, quote}], why?, by(ai/person)`。`fact` は引用を 1 つ以上持つ |
+| `sources.jsonl` | 資料 1 件ずつ: `id, title, type(file/mail/chat/event/ticket/url), at, got_by, about(own/other), use(inside/outside), date, sha256, chars, fixed?[](人が決めた欄), unread?{code, message}(読めなかった理由)`。`id` は、資料を足しても変わらない |
+| `reads.jsonl` | 読み終えた資料の控え（`sha256` とモデルが同じなら、読み直さない） |
+| `claims.jsonl` | 言えること 1 件ずつ: `id(s2.5 は資料 s2 の 5 件目・u1 は不明・p1 は人が足した物), kind(person/role/task/message/document/rule/time/place/trouble), text, status(fact/guess/unknown), from[{source, at, quote}], why?, by(ai/person), was?(人が直す前の文)`。`fact` は引用を 1 つ以上持つ |
 | `names.json` | 実在の名前 → 架空の名前 |
 | `world.yaml`・`scenario.yaml` | 作った職場。`worldsim run` にそのまま渡せる |
 | `basis.json` | World・Scenario の項目（例 `events[0].at`）→ `{text, status, from[], why?, by}` |
-| `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・推測で置いた連絡と書類 `guesses`・動かせない範囲 `cannot`（名前は架空）。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
+| `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・取り込みの名前 `name`・推測で置いた連絡と書類と人の仕事 `guesses`（`path` は `basis.json` の項目）・動かせない範囲 `cannot`（名前は架空）。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
 | `sent.jsonl` | AI に送った記録: `at, to, what, sources[], chars` |
 
-**`sources/`・`sources.jsonl`・`claims.jsonl`・`names.json`・`sent.jsonl` には実在の名前が入る。共有・commit しない。** Run のフォルダーの記録は架空の名前だが、仕事の中身から職場が分かりうるので、同じに扱う。
+**`sources/`・`sources.jsonl`・`reads.jsonl`・`claims.jsonl`・`names.json`・`sent.jsonl` には実在の名前が入る。共有・commit しない。** Run のフォルダーの記録は架空の名前だが、仕事の中身から職場が分かりうるので、同じに扱う。

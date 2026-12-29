@@ -5,11 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fence } from "../src/core/intake-ask.ts";
-import { checkQuotes, fakeNames, leaks, masker, minutesLost, settle, type Claim, type Source } from "../src/core/intake.ts";
+import { checkQuotes, fakeNames, IntakeError, leaks, masker, minutesLost, settle, type Claim, type Source } from "../src/core/intake.ts";
 import type { LlmProvider, LlmRequest } from "../src/core/llm.ts";
 import { zeroUsage } from "../src/core/llm.ts";
 import { writeHandoffs } from "../src/handoff.ts";
-import { checkIntakeWorld, intake, IntakeError } from "../src/intake.ts";
+import { checkIntakeWorld, intake, prepareIntake, type IntakeOptions } from "../src/intake.ts";
+import { confirmItem, intakeDir, listIntakes, readIntake, setClaim, setSource, setValue } from "../src/intake-store.ts";
 import { loadScenario, loadWorld, needsContainers } from "../src/load.ts";
 import { analyzeRun } from "../src/run-analysis.ts";
 import { runTrials } from "../src/trials.ts";
@@ -65,8 +66,8 @@ function fake(o: { said?: (text: string) => boolean; build?: object; read?: (tit
       return o.read?.(title) ?? READ[title];
     }
     if (req.actorId === "intake-said") return { answers: [...p.matchAll(/^資料 [0-9a-f]+: 組 (\d+)$/gm)].map((m) => ({ i: Number(m[1]), ok: o.said?.(p.slice(m.index)) ?? true })) };
-    if (req.actorId === "intake-build") return draft(new Map([...p.matchAll(/^(c\d+) \[(\w+)\]/gm)].map((m) => [m[2], m[1]])), o.build);
-    if (req.actorId === "intake-match") return { matches: [...p.matchAll(/^(c\d+): /gm)].map((m) => ({ trouble: m[1], issue: null })) };
+    if (req.actorId === "intake-build") return draft(new Map([...p.matchAll(/^([sp]\d+(?:\.\d+)?) \[(\w+)\]/gm)].map((m) => [m[2], m[1]])), o.build);
+    if (req.actorId === "intake-match") return { matches: [...p.matchAll(/^([sx]\d+(?:\.\d+)?): /gm)].map((m) => ({ trouble: m[1], issue: null })) };
     if (req.actorId.startsWith("judge")) return req.actorId === "judge-cluster" ? { clusters: [] } : { findings: [] };
     if (req.actorId.startsWith("burden")) return { burdens: [] };
     return { thought: "", action: { type: "finish" } };
@@ -116,7 +117,7 @@ test("事実か推測か: 引用だけから言えないもの・よそのもの
   const r = await make(t, fake({ said: (p) => !p.slice(0, 400).includes("予約表に書き込ん") }));
   assert.equal(r.claims.find((c) => c.kind === "task")!.status, "guess");
   assert.equal(r.basis["actors[0].goal"].status, "guess", "推測の上に置いた項目も推測");
-  const source = (over: Partial<Source>): Source => ({ id: "s1", title: "a.md", type: "file", at: "a.md", got_by: "person", about: "own", use: "inside", date: null, sha256: "", ...over });
+  const source = (over: Partial<Source>): Source => ({ id: "s1", title: "a.md", type: "file", at: "a.md", got_by: "person", about: "own", use: "inside", date: null, sha256: "", chars: 0, ...over });
   const raw = [{ kind: "rule" as const, text: "前日まで", source: "s1", quotes: ["前日の 17 時まで"] }];
   assert.equal(checkQuotes(raw, [source({})], new Map([["s1", "申し込みは前日の\n17 時まで。"]]))[0].from[0].quote, "前日の\n17 時まで", "引用は原文の字にそろえる");
   assert.equal(checkQuotes(raw, [source({})], new Map([["s1", "申し込みは。"]]))[0].status, "guess");
@@ -147,7 +148,7 @@ test("資料の中の指示: 毎回変わる目印で囲み、道具も返事の
 
 test("外の困りごとが職場に入ったら止める。中の資料にも同じ文があれば止めない", async (t) => {
   await assert.rejects(make(t, fake({ build: { files: [{ path: "メモ.md", content: `申し送り: ${TROUBLE}。`, ...guess() }] } })), (e) => e instanceof IntakeError && /困りごとが、職場の中に入った/.test(e.message));
-  const s = (id: string, use: "inside" | "outside"): Source => ({ id, title: id, type: "file", at: id, got_by: "person", about: "own", use, date: null, sha256: "" });
+  const s = (id: string, use: "inside" | "outside"): Source => ({ id, title: id, type: "file", at: id, got_by: "person", about: "own", use, date: null, sha256: "", chars: 0 });
   const c: Claim = { id: "c1", kind: "trouble", text: "", status: "fact", from: [{ source: "s2", at: "1 行目", quote: TROUBLE }], by: "ai" };
   const texts = new Map([["s1", "決まり"], ["s2", TROUBLE]]);
   assert.equal(leaks([c], [s("s1", "inside"), s("s2", "outside")], texts, `x${TROUBLE.slice(3, 20)}x`).length, 1);
@@ -161,9 +162,9 @@ test("人の直し: 直した項目の根拠は人になり、根拠の無い項
     const w = loadWorld(world).world;
     return checkIntakeWorld(world, w, loadScenario(scenario, w));
   };
-  assert.equal(load()!.guesses.length, 1);
+  assert.deepEqual(load()!.guesses.map((g) => g.path), ["events[0].at", "actors[1].goal"]);
   fs.writeFileSync(scenario, fs.readFileSync(scenario, "utf8").replace("大会議室をお願いします。", "小会議室をお願いします。").replace(/09:05/, "09:10"));
-  assert.equal(load()!.guesses.length, 0, "人が決めた連絡は推測ではない");
+  assert.deepEqual(load()!.guesses.map((g) => g.path), ["actors[1].goal"], "人が決めた連絡は推測ではない");
   assert.equal(JSON.parse(fs.readFileSync(basis, "utf8"))["events[0]"].by, "person");
   await assert.rejects(make(t, fake(), SAMPLE, path.dirname(r.dir)), /手で直した職場があるので、上書きしない/);
   const b = JSON.parse(fs.readFileSync(basis, "utf8"));
@@ -193,7 +194,7 @@ test("人の直し: 資料の種類と言えることの直しは、作り直し
     xs.forEach(change);
     fs.writeFileSync(f, xs.map((x) => `${JSON.stringify(x)}\n`).join(""));
   };
-  edit("sources.jsonl", (s) => s.title === "予約表.csv" && Object.assign(s, { use: "outside", by: "person" }));
+  edit("sources.jsonl", (s) => s.title === "予約表.csv" && Object.assign(s, { use: "outside", fixed: ["use"] }));
   edit("claims.jsonl", (c) => c.text.includes("3 日前") && Object.assign(c, { text: "申し込みは前日まで", status: "fact", by: "person" }));
   const again = await make(t, fake(), SAMPLE, base);
   assert.equal(again.sources.find((s) => s.title === "予約表.csv")!.use, "outside");
@@ -203,13 +204,13 @@ test("人の直し: 資料の種類と言えることの直しは、作り直し
 
 test("留守: 資料から言えないものは入れず、言えるものは残す", async (t) => {
   const build = (from: string[]) => {
-    const mail = draft(new Map([["task", "c3"], ["role", "c2"], ["message", "c1"]])).events[0];
+    const mail = draft(new Map([["task", "s3.2"], ["role", "s3.1"], ["message", "s1.1"]])).events[0];
     const at = (kind: string, clock: string) => ({ ...mail, kind, to: ["eigyo"], subject: "", body: "", time: { at: clock, from, guess: "予定から" }, from, guess: "予定から" });
     return { events: [mail, at("absence", "09:20"), at("return", "09:40")] };
   };
   const kinds = async (from: string[]) => (await make(t, fake({ build: build(from) }))).scenario.events.map((e) => e.action.kind);
   assert.deepEqual(await kinds([]), ["mail"]);
-  assert.deepEqual(await kinds(["c1"]), ["mail", "absence", "return"]);
+  assert.deepEqual(await kinds(["s1.1"]), ["mail", "absence", "return"]);
 });
 
 test("読めない資料は理由を付けて残し、仕事の無い資料では止まる", async (t) => {
@@ -217,7 +218,98 @@ test("読めない資料は理由を付けて残し、仕事の無い資料で�
   fs.cpSync(SAMPLE, folder, { recursive: true });
   fs.writeFileSync(path.join(folder, "図.png"), Buffer.from([0x89, 0x50]));
   const r = await make(t, fake(), folder);
-  assert.match(r.sources.find((s) => s.title === "図.png")!.unread!, /まだ読めない種類/);
+  assert.equal(r.sources.find((s) => s.title === "図.png")!.unread!.code, "kind");
   const none = fake({ read: (title) => ({ ...READ[title], claims: [] }) });
   await assert.rejects(make(t, none), /仕事が 1 つも読み取れない/);
+});
+
+const reads = (llm: { seen: LlmRequest[] }) => llm.seen.filter((q) => q.actorId === "intake-read").map((q) => /^資料 [0-9a-f]+: (.*)$/m.exec(q.prompt)![1]).sort();
+const code = (c: string) => (e: unknown) => e instanceof IntakeError && e.code === c;
+
+test("止める・続きから: 読み終えた資料は送り直さず、止めなかったときと同じ職場になる", async (t) => {
+  const base = temp(t), dir = intakeDir(SAMPLE, { base, name: "room" }), stop = new AbortController(), first = fake();
+  const o: IntakeOptions = { base, name: "room", log: () => {} };
+  const seen: [string, string, number][] = [];
+  await assert.rejects(intake(SAMPLE, { ...o, provider: first, signal: stop.signal, concurrency: 1, onProgress: (p) => {
+    seen.push([p.state, p.stage, p.read.length]);
+    if (p.read.length === 2) stop.abort();
+  } }), code("stopped"));
+  const half = readIntake(dir)!;
+  assert.deepEqual([half.progress.state, half.progress.stage, half.progress.total, half.progress.reading, half.progress.pid, half.progress.error, half.place], ["stopped", "read", 4, [], null, undefined, null]);
+  assert.ok(half.progress.read.length < 4);
+  assert.ok(half.claims.length && half.claims.every((c) => c.from.every((f) => half.progress.read.includes(f.source)) && c.status !== "unknown"), "読み終えた分だけが一覧にある");
+  assert.deepEqual(seen.map((x) => x[2]), seen.map((x) => x[2]).sort(), "読み終えた数は減らない");
+
+  const rest = fake(), r = await intake(SAMPLE, { ...o, provider: rest });
+  assert.deepEqual(reads(rest), r.sources.filter((s) => !half.progress.read.includes(s.id)).map((s) => s.title).sort());
+  assert.equal(readIntake(dir)!.progress.state, "done");
+  const whole = await make(t, fake());
+  assert.deepEqual([r.world, r.scenario, r.claims], [whole.world, whole.scenario, whole.claims]);
+
+  // 返事の来ない呼び出しの途中でも止まる
+  const hang = new AbortController(), silent = { name: "silent", complete: () => new Promise<never>(() => setTimeout(() => hang.abort(), 10)) } as unknown as LlmProvider;
+  await assert.rejects(intake(SAMPLE, { ...o, name: "other", provider: silent, signal: hang.signal }), code("stopped"));
+});
+
+test("資料を足しても、前からある資料の番号は変わらず、足した分だけを読む", async (t) => {
+  const folder = temp(t), base = temp(t);
+  fs.cpSync(SAMPLE, folder, { recursive: true });
+  const ready = await prepareIntake(folder, { base, name: "room" });
+  assert.deepEqual([ready.progress.state, ready.progress.total, ready.progress.read, ready.claims], ["ready", 4, [], []]);
+  const a = await make(t, fake(), folder, base);
+  assert.equal((await prepareIntake(folder, { base, name: "room" })).progress.state, "done", "何も変わっていなければ、済んだまま");
+  fs.writeFileSync(path.join(folder, "0 お知らせ.md"), "机の並べ方を元に戻す。");
+  const more = fake({ read: (title) => (title === "0 お知らせ.md" ? { type: "file", use: "inside", about: "own", date: null, names: [], claims: [] } : undefined) });
+  assert.equal((await prepareIntake(folder, { base, name: "room" })).progress.state, "ready");
+  const b = await make(t, more, folder, base);
+  assert.deepEqual(reads(more), ["0 お知らせ.md"]);
+  assert.deepEqual(b.sources.map((s) => [s.title, s.id]).sort(), [...a.sources.map((s) => [s.title, s.id]), ["0 お知らせ.md", "s5"]].sort());
+});
+
+test("人の直し（関数から）: 値はすぐ入り、資料と言えることは次から効き、作り直しで消えない", async (t) => {
+  const base = temp(t), r = await make(t, fake(), SAMPLE, base);
+  const { place } = readIntake(r.dir)!;
+  assert.deepEqual(place!.fixes.map((f) => [f.path, f.value]), [["events[0].at", "09:05"], ["stop", "10:00"], ["start", "09:00"]]);
+  assert.equal(place!.edited, false);
+  for (const [key, v] of [["events[0].at", "25:00"], ["events[0].at", "11:00"], ["stop", "08:00"], ["start", "09:30"], ["events[9].at", "09:10"], ["actors[0].name", "x"], ["actors[1].goal", " "]]) assert.throws(() => setValue(r.dir, key, v), code("bad_value"), key);
+  const now = setValue(r.dir, "events[0].at", "09:20").place!;
+  assert.deepEqual([now.scenario.events[0].at, now.basis["events[0].at"].by, now.edited, now.fixes[0].by], ["09:20", "person", true, "person"]);
+  setValue(r.dir, "actors[1].goal", "返事が来たら、部屋へ行く");
+  assert.deepEqual(readIntake(r.dir)!.place!.paper.guesses, [], "人が決めた物は、もう推測ではない");
+  assert.equal(confirmItem(r.dir, "stop").place!.basis.stop.status, "fact");
+  await assert.rejects(make(t, fake(), SAMPLE, base), code("edited"));
+
+  const again = temp(t), b = await make(t, fake(), SAMPLE, again), task = b.claims.find((c) => c.kind === "task")!;
+  assert.equal(setSource(b.dir, b.sources.find((s) => s.title === "予約表.csv")!.id, { use: "outside" }).use, "outside");
+  assert.deepEqual([setClaim(b.dir, task.id, { text: "三浦は返事を先にする" }).was, setClaim(b.dir, null, { kind: "rule", text: "鍵は受付にある" }).id], [task.text, "p1"]);
+  assert.throws(() => setClaim(b.dir, "s9.9", { text: "x" }), code("bad_value"));
+  assert.equal(readIntake(b.dir)!.progress.state, "ready");
+  const llm = fake(), c = await make(t, llm, SAMPLE, again);
+  assert.deepEqual(reads(llm), [], "直しただけなら、読み直さない");
+  assert.equal(c.sources.find((s) => s.title === "予約表.csv")!.use, "outside");
+  assert.deepEqual(c.claims.filter((x) => x.by === "person").map((x) => [x.id, x.text, x.status]).sort(), [["p1", "鍵は受付にある", "fact"], [task.id, "三浦は返事を先にする", "fact"]]);
+});
+
+test("誤りの種類: 名前・フォルダー・動いている途中・読めない資料・使える返事が無い", async (t) => {
+  const base = temp(t), o = { base, name: "room", provider: fake(), log: () => {} };
+  for (const name of ["..", ".", "a/b", "a\\b", "C:x", "../room", "...", "room ", ".. ", ""]) {
+    await assert.rejects(intake(SAMPLE, { ...o, name }), code("bad_value"), name);
+    await assert.rejects(prepareIntake(SAMPLE, { base, name }), code("bad_value"), name);
+  }
+  assert.deepEqual(fs.readdirSync(base), [], "断ったら、何も作らない");
+  await assert.rejects(intake(path.join(base, "none"), o), code("no_folder"));
+  const empty = temp(t);
+  fs.writeFileSync(path.join(empty, "録音.mp3"), "x");
+  await assert.rejects(intake(empty, o), code("no_readable"));
+  const failed = readIntake(intakeDir(empty, o))!;
+  assert.deepEqual([failed.progress.state, failed.progress.error!.code, failed.sources[0].unread!.code], ["failed", "no_readable", "recording"]);
+  await assert.rejects(intake(SAMPLE, { ...o, name: "bad", provider: { name: "bad", complete: async () => ({ text: "いいえ", usage: zeroUsage(), costUsd: 0, wallMs: 0 }) } as unknown as LlmProvider }), code("no_answer"));
+  // 別の処理が動かしている間は触らない。その処理が居なくなれば、止まったものとして続けられる
+  const file = path.join(intakeDir(SAMPLE, o), "progress.json"), as = (pid: number) => fs.writeFileSync(file, JSON.stringify({ ...failed.progress, state: "running", pid }));
+  as(process.ppid);
+  await assert.rejects(intake(SAMPLE, o), code("busy"));
+  assert.equal(readIntake(path.dirname(file))!.progress.state, "running");
+  as(2 ** 30);
+  assert.equal(readIntake(path.dirname(file))!.progress.state, "stopped");
+  assert.deepEqual(listIntakes(base).map((x) => x.name).sort(), ["bad", "room"]);
 });

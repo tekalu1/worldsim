@@ -659,3 +659,18 @@ test("analyze に決まりの文書を渡すと、迷いを課題と digest.md �
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("推測で書いた仕事の印: その人が自分から始めた用件の課題にだけ付け、届いた連絡への返事には付けない", async () => {
+  const r = await trial([ORDER], {
+    sato: [{ mail: "備品の申請" }, write("申請書", list("申請書")), { mail: "椅子の置き場" }, send("takahashi", "Re: 椅子の置き場", "倉庫です。")],
+    takahashi: [write("掃除の当番", "月曜は高橋"), send("sato", "椅子の置き場", "椅子はどこに置きますか。")],
+  });
+  const paper = { name: "x", troubles: [], cannot: [], guesses: ["sato", "takahashi"].map((actor, i) => ({ path: `actors[${i}].goal`, actor, text: `${actor} の仕事`, ask: `${actor} の仕事は合っていますか。` })) };
+  const step = (actor: string, type: string, n = 0) => r.steps.filter((s) => s.actor === actor && (s.action as { type: string }).type === type)[n].step;
+  const marks = (step: number, actor = "sato") => buildIssues([r], judged({ steps: [step], facts: [], more: { actor } }), undefined, paper).issues.find((i) => i.cluster)!;
+  assert.deepEqual(marks(step("sato", "write_file")).guess, undefined, "外から届いた頼みごとの仕事");
+  assert.deepEqual(marks(step("takahashi", "write_file"), "takahashi").guess, [{ text: "takahashi の仕事", path: "actors[1].goal" }], "連絡に始まらない、自分の仕事");
+  const reply = marks(step("sato", "send_mail"));
+  assert.deepEqual(reply.guess?.map((g) => g.path), ["actors[1].goal"], "高橋が自分から始めた用件への返事");
+  assert.deepEqual(reply.asks[0], { to: "takahashi", text: "takahashi の仕事は合っていますか。" });
+});
