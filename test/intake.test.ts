@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fence } from "../src/core/intake-ask.ts";
-import { checkQuotes, fakeNames, IntakeError, leaks, masker, minutesLost, settle, type Claim, type Source } from "../src/core/intake.ts";
+import { checkQuotes, fakeNames, IntakeError, leaks, masker, minutesLost, originalNames, settle, type Claim, type Source } from "../src/core/intake.ts";
 import type { LlmProvider, LlmRequest } from "../src/core/llm.ts";
 import { zeroUsage } from "../src/core/llm.ts";
 import { writeHandoffs } from "../src/handoff.ts";
@@ -180,6 +180,14 @@ test("名前: 同じ人は同じ架空の名前に、1 文字の名前は言葉�
   const masked = masker(names)(text);
   assert.ok(!/田中|tanaka|1234|林へ/.test(masked), masked);
   assert.ok(masked.includes("山林は別"));
+});
+
+test("元の名前: 姓だけと姓名なら長い方。役割だけから作った人・会社の名前・2 人に当たる名前は出さない", () => {
+  const names = { 三浦: "石田", "三浦 花": "石田", 岡: "江口", 北町事務機: "A社", "a@corp.example": "person1@example.test", 名字: "人物33" };
+  const people = [["a", "石田"], ["b", "江口（受付）"], ["c", "黒田"], ["d", "A社の担当"], ["e", "人物33"], ["f", "石田の補佐"]].map(([id, name]) => ({ id, name }));
+  assert.deepEqual(originalNames(names, people), { a: "三浦 花", b: "岡", e: "名字" });
+  assert.deepEqual(originalNames(names, [{ id: "x", name: "石田 太郎" }, { id: "y", name: "石田 次郎" }]), {});
+  assert.deepEqual(originalNames({}, people), {});
 });
 
 test("失った時間: 困りごとの文と引用の両方にある長さだけを読み、時刻と期限は読まない", () => {

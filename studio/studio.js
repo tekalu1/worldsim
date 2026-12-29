@@ -528,8 +528,10 @@ const kindIcon = (k) => si(ISSUE_KIND[k][1], 'k-' + k, ISSUE_KIND[k][0]);
 const ACT = { read: ['読む', 'i-eye'], type: ['打つ', 'i-type'], copy: ['書き写す', 'i-copy'], find: ['探す', 'k-find'], think: ['考える', 'k-think'], operate: ['操作する', 'i-click'], speak: ['話す', 'i-say'], wait: ['待つ', 'i-wait'], away: ['席を離れる', 'k-walk'], rest: ['休み', 'k-cup'] };
 const PLACE_ICON = { file: 'i-doc', mail: 'i-mail', app: 'i-window', voice: 'i-say' };
 const minTxt = (v) => { const m = Math.round(v), h = Math.floor(m / 60); return h ? h + ' 時間' + (m % 60 ? ' ' + (m % 60) + ' 分' : '') : m + ' 分'; };
+/** 根拠の絵に出す時間。1 分に満たない・測れていないときは出さない */
+const spentTxt = (v) => (v >= 1 ? minTxt(v) : '');
 /** 困る大きさ: 何の大きさかはアイコン、値は文字 */
-const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', told: 'k-late', asked: 'i-say', blocked: 'i-err' };
+const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', told: 'i-doc', asked: 'i-say', blocked: 'i-err' };
 /** 相手が最後まで開かなかった連絡（seen が null）の言い方。欄が無い連絡（開かずに返事をした・見たかどうかが記録に無い）は、どちらとも言わない */
 const unseenTxt = (m) => (m && m.place === 'voice' ? '届いていない' : '開いていない');
 const sizeTxt = ({ size: { of, value, unit }, n, evidence: e }) => (of === 'unseen' ? unseenTxt(e && e.type === 'messages' && e.list.find((m) => m.seen === null)) : unit === 'trials' ? (value === n && n > 1 ? '毎回' : n + ' 回中 ' + value + ' 回') : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
@@ -621,12 +623,12 @@ const ruleOf = (rv, e) => (e && e.type === 'source' && issueView(rv).rules.find(
 const FIG = {
   docs(rv, is, e) {
     // 引用は 1 つの物に 3 つまで。それより多いのは中身の並びなので、物が 3 つ以上並ぶときは初めの 2 つだけ出す（残りは押すと見える）
-    const n = e.sources.length, some = (d) => d.fields.slice(0, d.fields.length > 3 && Math.max(n, e.outputs.length) > 2 ? 2 : 4), sum = Math.round(e.outputs.reduce((s, o) => s + o.min, 0));
+    const n = e.sources.length, some = (d) => d.fields.slice(0, d.fields.length > 3 && Math.max(n, e.outputs.length) > 2 ? 2 : 4), sum = spentTxt(e.outputs.reduce((s, o) => s + o.min, 0));
     const card = (d, at, i) => '<button type="button" class="card" data-doc="' + at + '" title="' + esc(d.title) + '"><span class="cd-h">' + si(PLACE_ICON[d.place], '') + '<span>' + esc(d.title) + '</span></span>' +
       some(d).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + marked(f.text, f.words) + '</span>').join('') + '</button>';
     const line = '<svg class="ln" viewBox="0 0 48 10" aria-hidden="true"><path d="M1 5h45M41.5 1L46 5l-4.5 4"/></svg>';
-    return figTop(rv, e.actor, (n && e.times > 1 ? minTxt(sum) + ' × ' + e.times + ' 件' : /^min/.test(is.size.unit) ? minTxt(is.size.value) : sizeTxt(is))) + '<div class="cards">' + (n ? '<div class="srcs">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
-      '<div class="outs">' + e.outputs.map((o, i) => '<div class="out"><span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i) + '</div>').join('') + '</div></div>';
+    return figTop(rv, e.actor, (n && e.times > 1 ? (sum ? sum + ' × ' : '') + e.times + ' 件' : /^min/.test(is.size.unit) ? spentTxt(is.size.value) : sizeTxt(is))) + '<div class="cards">' + (n ? '<div class="srcs">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
+      '<div class="outs">' + e.outputs.map((o, i) => '<div class="out"><span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + (o.min >= 1 ? '<span>' + Math.round(o.min) + ' 分</span>' : '') + '</span>' + card(o.doc, n + i, i) + '</div>').join('') + '</div></div>';
   },
   messages(rv, is, e, w) {
     // 両端の人の外側に、時刻の入る幅（72px）を残す
@@ -644,7 +646,7 @@ const FIG = {
         '<div class="bar" style="left:calc(' + Math.min(a, end) + '% - ' + (right ? 8 : far) + 'px);width:calc(' + Math.abs(end - a) + '% + ' + (8 + far) + 'px);--o:' + (right ? '0%' : '100%') + '"></div><div class="env" style="--x0:' + a + '%;left:calc(' + end + '% ' + (right ? '- 14px' : '+ 14px') + ')">' + si(PLACE_ICON[m.place], '') + '</div>' +
         (known ? '<div class="end' + (right ? '' : ' to-l') + '" style="left:' + b + '%">' + (miss ? si('k-eyeoff', 'c-over', unseenTxt(m)) : si('i-eye', 'c-keep', '見た') + '<span>' + fmtM(m.seen) + '</span>') + '</div>' : '') + '</div></div>';
     }).join('');
-    return (e.wait_min ? figTop(rv, is.actor, minTxt(e.wait_min)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%;max-width:' + gap + '%" title="' + esc(personOf(rv, c).name) + '"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg><span>' + esc(personOf(rv, c).name) + '</span></span>').join('') + rows + '</div>';
+    return (spentTxt(e.wait_min) ? figTop(rv, is.actor, spentTxt(e.wait_min)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%;max-width:' + gap + '%" title="' + esc(personOf(rv, c).name) + '"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg><span>' + esc(personOf(rv, c).name) + '</span></span>').join('') + rows + '</div>';
   },
   day(rv, is, e, w) {
     const day = dayOf(rv, e.trial, e.actor);

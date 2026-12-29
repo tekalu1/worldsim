@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import { IntakeError, type Claim, type Source } from "./core/intake.ts";
 import { prepareIntake } from "./intake.ts";
-import { confirmItem, intakeDir, listIntakes, readIntake, setClaim, setSource, setValue, type IntakeState } from "./intake-store.ts";
+import { confirmItem, intakeDir, listIntakes, readIntake, readOriginals, setClaim, setSource, setValue, type IntakeState } from "./intake-store.ts";
 
 /** ファイルを受け取る口だけの上限。ほかの口の本文は 64KB まで。 */
 export const LIMITS = { file: 50 * 1024 * 1024, total: 200 * 1024 * 1024, count: 500 };
@@ -68,8 +68,8 @@ export function intakeApi(base: string) {
       error: p.error ? { code: p.error.code, message: hide(p.error.message) } : null,
       sources: s.sources.map(({ at: _at, sha256: _sha, ...x }) => x),
       claims: s.claims,
-      // 1 日は並びで渡す。今の取り込みが作るのは 1 つ
-      place: s.place && { world: s.place.world, days: [s.place.scenario], basis: s.place.basis, paper: s.place.paper, fixes: s.place.fixes, edited: s.place.edited },
+      // 1 日は並びで渡す。今の取り込みが作るのは 1 つ。names は人の id → 資料の中の名前で、world には混ぜない
+      place: s.place && { world: s.place.world, names: readOriginals(s), days: [s.place.scenario], basis: s.place.basis, paper: s.place.paper, fixes: s.place.fixes, edited: s.place.edited },
     };
   }
 

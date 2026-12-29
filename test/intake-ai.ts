@@ -88,6 +88,8 @@ export interface IntakeAi {
   env: Record<string, string>;
   /** 来た呼び出しの順。 */
   steps: Step[];
+  /** 来た呼び出しの文。steps と同じ並び。 */
+  sent: string[];
   /** 返事を待たせている数。 */
   waiting(): number;
   /** この種類の呼び出しは、残りの数だけ答えたら黙る。 */
@@ -98,14 +100,15 @@ export interface IntakeAi {
 }
 
 export async function serveIntakeAi(): Promise<IntakeAi> {
-  const held = new Set<() => void>(), steps: Step[] = [], allow: IntakeAi["allow"] = {};
+  const held = new Set<() => void>(), steps: Step[] = [], sent: string[] = [], allow: IntakeAi["allow"] = {};
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (d) => chunks.push(d)).on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { system?: unknown; messages: { content: unknown }[] };
       const textOf = (v: unknown): string => (typeof v === "string" ? v : Array.isArray(v) ? v.map((x) => (x as { text?: string }).text ?? "").join("\n") : "");
-      const [step, reply] = answer(body.messages.map((m) => textOf(m.content)).join("\n"), textOf(body.system));
+      const prompt = body.messages.map((m) => textOf(m.content)).join("\n"), [step, reply] = answer(prompt, textOf(body.system));
       steps.push(step);
+      sent.push(`${textOf(body.system)}\n${prompt}`);
       const send = () => void (held.delete(send), res.destroyed || res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(reply) }], stop_reason: "end_turn", usage: {} })));
       const left = allow[step];
       if (left === undefined || left > 0) {
@@ -119,7 +122,7 @@ export async function serveIntakeAi(): Promise<IntakeAi> {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   return {
     env: { WORLDSIM_LLM: "api", WORLDSIM_ANTHROPIC_API_KEY: "test-key", WORLDSIM_ANTHROPIC_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
-    steps, allow,
+    steps, sent, allow,
     waiting: () => held.size,
     release() {
       for (const k of Object.keys(allow) as Step[]) delete allow[k];

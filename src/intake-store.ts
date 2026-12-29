@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseDocument } from "yaml";
-import { checkBasis, fixesOf, IntakeError, itemsOf, openGuesses, type Basis, type Claim, type Fix, type PaperReport, type Progress, type Source, type SourceField } from "./core/intake.ts";
+import { checkBasis, fixesOf, IntakeError, itemsOf, openGuesses, originalNames, type Basis, type Claim, type Fix, type PaperReport, type Progress, type Source, type SourceField } from "./core/intake.ts";
 import type { ReadResult } from "./core/intake-ask.ts";
 import { parseClock, type Scenario, type World } from "./core/schema.ts";
 import { loadScenario, loadWorld, parseScenario, parseWorld } from "./load.ts";
@@ -145,6 +145,9 @@ export function readIntake(dir: string): IntakeState | null {
   }
   return { name: path.basename(dir), dir, progress: p.state === "running" && !running(p) ? { ...p, state: "stopped", reading: [], pid: null } : p, sources: readLines(at("sources.jsonl")), claims: readLines(at("claims.jsonl")), place };
 }
+
+/** 職場の人の id → 資料に書いてあった名前。手元の画面に並べて見せるためだけの物で、World・Scenario・Run の記録・AI へ送る文には入れない。 */
+export const readOriginals = (s: IntakeState): Record<string, string> => originalNames(readObject<Record<string, string>>(path.join(s.dir, "names.json")) ?? {}, s.place?.world.actors ?? []);
 
 /** 置き場にある取り込みの一覧。新しい順。 */
 export function listIntakes(base = DEFAULT_BASE): IntakeState[] {

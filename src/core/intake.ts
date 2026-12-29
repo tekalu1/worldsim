@@ -99,6 +99,18 @@ export function fakeNames(found: NameUse[], texts: string[], kept: Record<string
   return map;
 }
 
+/** 職場の人の id → 資料に書いてあった名前。姓だけと姓名の両方があれば、長い方。資料に名前が無く、役割だけから作った人は入らない。 */
+export function originalNames(names: Record<string, string>, people: { id: string; name: string }[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const fake of new Set(Object.values(names))) {
+    if (!FAKE_PEOPLE.includes(fake) && !/^人物\d+$/.test(fake)) continue;
+    // 名前に役割などが添えてあることがある。だれのことか 1 人に決まるときだけ使う
+    const near = people.filter((p) => p.name.includes(fake)), who = people.find((p) => p.name.trim() === fake) ?? (near.length === 1 ? near[0] : undefined);
+    if (who) out[who.id] = Object.keys(names).filter((k) => names[k] === fake).reduce((a, b) => (b.length > a.length ? b : a));
+  }
+  return out;
+}
+
 /** 架空の名前に替える。1 文字の名前は、漢字の言葉の一部でないときだけ替える。 */
 export function masker(names: Record<string, string>): (text: string) => string {
   const keys = Object.keys(names).sort((a, b) => b.length - a.length);

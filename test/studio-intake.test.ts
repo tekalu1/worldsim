@@ -142,6 +142,7 @@ test("始める → 止める → 続きから → 直す → 動かす。読み
   assert.equal(ai.steps.slice(from).filter((s) => s === "read").length, 6, "止めた 2 件だけを読み直す");
   const v = (await get(p)).body;
   assert.deepEqual([v.state, v.place.world.name, v.place.days.length, v.place.edited], ["done", "会議室の予約", 1, false]);
+  assert.deepEqual(v.place.names, { ishida: "三浦", aoki: "早川", ueno: "沢田", eguchi: "岡" });
   // 元の文は、引用のまま見つかる
   const c = v.claims.find((x: any) => x.status === "fact" && x.from.length);
   assert.ok((await get(`${p}/text/${c.from[0].source}`)).body.text.includes(c.from[0].quote));
@@ -166,4 +167,20 @@ test("始める → 止める → 続きから → 直す → 動かす。読み
   const row = (await get("/api/index")).body.runs.find((r: any) => r.id === run.run_id);
   assert.deepEqual([row.intake, row.world, row.stopped], [name, "会議室の予約", true]);
   assert.deepEqual([(await post("/api/run", { intake: "../x" })).status, (await post("/api/run", { intake: "nothing" })).status, (await post("/api/run", { intake: name, day: 2 })).status], [400, 404, 404]);
+
+  // 元の名前は、画面に渡す口の外（職場のファイル・Run の記録と分析・Export・組み立てから後に AI へ送る文）へは出ない
+  ai.release();
+  const whole = (await post("/api/run", { intake: name, llm: "claude", n: 1 })).body;
+  assert.equal((await jobEnds(whole.id)).status, "ok");
+  assert.equal((await jobEnds((await post("/api/analyze", { run: whole.run_id })).body.id)).status, "ok");
+  const real = Object.keys(JSON.parse(fs.readFileSync(path.join(placeOf(name), "names.json"), "utf8"))), left = (t: string) => real.filter((n) => t.includes(n));
+  assert.deepEqual([...real].sort(), ["三浦", "岡", "早川", "沢田"].sort());
+  const later = ai.sent.slice(ai.steps.indexOf("build"));
+  for (const step of ["build", "other", "judge"] as const) assert.ok(ai.steps.lastIndexOf(step) >= ai.steps.indexOf("build"), step);
+  assert.deepEqual(later.flatMap(left), []);
+  const dir = path.join(root, "runs", whole.run_id);
+  const files = (fs.readdirSync(dir, { recursive: true, withFileTypes: true }) as fs.Dirent[]).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).concat(["world.yaml", "scenario.yaml", "basis.json", "paper.json"].map((f) => path.join(placeOf(name), f)));
+  for (const f of ["digest.md", "analysis.json", "intake.json"]) assert.ok(files.includes(path.join(dir, f)), f);
+  assert.deepEqual(files.filter((f) => left(fs.readFileSync(f, "utf8")).length), []);
+  for (const q of [`/api/run/${whole.run_id}`, `/api/run/${whole.run_id}/trial/1`, "/api/index", `${p}/yaml`]) assert.deepEqual(left(JSON.stringify((await get(q)).body)), [], q);
 });

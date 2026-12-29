@@ -898,6 +898,8 @@ button.rl-l:hover{background:var(--surface-hover)}
 .p-h button.th:hover{background:var(--surface-3)}
 .p-h button.th[aria-current="true"]{background:var(--surface-sel)}
 .th .sub svg.sm3{width:12px;height:12px;margin-right:5px;vertical-align:-2px}
+.was{font-size:var(--fs-caption);font-weight:var(--fw-regular);color:var(--ink-body);white-space:nowrap}
+.was svg.si{width:12px;height:12px;margin:0 4px 0 6px;vertical-align:-2px;transform:scaleX(-1)}
 .p-top{height:28px}
 .p-top .ruler{cursor:default}
 .p-body{display:flex;gap:6px}
@@ -985,6 +987,8 @@ button.rl-l:hover{background:var(--surface-hover)}
   .p-h .th{padding:0 var(--space-2);gap:6px}
   .p-h .th svg.ti{width:18px;height:18px}
   .p-h .th .nm{font-size:var(--fs-small);white-space:normal}
+  .p-h .was{display:block;white-space:normal;overflow-wrap:anywhere}
+  .p-h .was svg.si{margin-left:0}
   .p-body{flex-direction:column;gap:0}
   .p-jobs{position:sticky;left:118px;width:calc(100cqw - 126px);padding-bottom:1px}
   .p-body .lane{flex:1}

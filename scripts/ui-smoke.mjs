@@ -679,6 +679,10 @@ async function passIntake(theme) {
     await page.waitForSelector("#wPlace .clip");
     await page.waitForFunction(() => !document.getElementById("btnRun").disabled);
     eq("職場に、人・連絡・送った人からの線・不明が出る", [await count("#wPlace .lane"), await count("#wPlace .lane > .clip"), await count("#wPlace .flow path"), await count("#wUnk .y-row")], [4, 2, 2, 1]);
+    eq("人の行に、資料の中の名前が並ぶ", await page.locator("#wPlace button.th .nm").evaluateAll((l) => l.map((e) => [e.firstChild.textContent, e.querySelector(".was").textContent])), [["石田", "三浦"], ["青木", "早川"], ["上野", "沢田"], ["江口", "岡"]]);
+    await key("h-ishida").click();
+    eq("人を開いた引き出しにも、同じに並ぶ", [await text("#drTitle .tt"), await count('#drTitle .was [aria-label="元の名前"]')], ["石田三浦（管理係）", 1]);
+    await page.keyboard.press("Escape");
     eq("時刻の無い仕事は、時刻の軸の上に置かない", await page.evaluate(() => { const lane = document.querySelector("#wPlace .lane").getBoundingClientRect(); return [...document.querySelectorAll("#wPlace .p-jobs .clip")].filter((c) => c.getBoundingClientRect().right > lane.left + 1).length; }), 0);
     const chips = async () => Object.fromEntries(await page.locator("#wHead [data-mark]").evaluateAll((l) => l.map((e) => [e.dataset.mark, Number(e.textContent.replace(/\D/g, ""))])));
     const marks = await chips();
@@ -723,6 +727,7 @@ async function passIntake(theme) {
       narrow.push(await wide());
     }
     eq("360 幅でも、どの面も横にはみ出さない", narrow, [0, 0, 0]);
+    eq("360 幅でも、元の名前が切れずに見える", await page.evaluate(() => [...document.querySelectorAll("#wPlace .was")].filter((e) => { const r = e.getBoundingClientRect(), b = e.closest(".nm").getBoundingClientRect(); return !r.width || e.scrollWidth > e.clientWidth || r.right > b.right + 1 || r.bottom > b.bottom + 1; }).length), 0);
     check("360 幅でも、職場の時刻の軸が見える", await page.evaluate(() => { const r = document.querySelector("#wPlace .lane .ax").getBoundingClientRect(); return innerWidth - r.left > 150; }));
     await shot("narrow");
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -805,11 +810,11 @@ async function passOrigins(theme) {
   // 課題の見本に、資料から作った職場の Run だけにある欄を足す。guess は、前の版の文字だけの形も混ぜる
   const said = (n, quote) => ({ doc: `資料 ${n}.md`, at: `${n} 行目`, quote }), [a, b, c] = VIEW.issues, told = { refs: [], trials: [], evidence: { type: "source", ...said(3, "表を 2 度書いている。") }, size: { of: "blocked", value: 0, unit: "trials" }, cluster: undefined, actor: null, work: null };
   const issues = [
-    { ...a, seen: "both", paper: [said(1, "同じ内容を書き写す。"), said(2, "書いたら送る。")], guess: [{ text: "9:20 の連絡", path: "events[0]" }] },
+    { ...a, seen: "both", evidence: { ...a.evidence, outputs: a.evidence.outputs.map((o, i) => ({ ...o, min: [21, 0.4, null][i] ?? null })) }, paper: [said(1, "同じ内容を書き写す。"), said(2, "書いたら送る。")], guess: [{ text: "9:20 の連絡", path: "events[0]" }] },
     { ...b, seen: "run", guess: ["10:40 の連絡"] },
     { ...c, seen: "run" },
     { ...a, ...told, id: "p1", title: "表を 2 度書いている", seen: "paper", paper: [said(3, "表を 2 度書いている。")], asks: [], guess: [{ text: "元の文だけからは言えない読み取り" }] },
-    { ...a, ...told, id: "p2", title: "よそでは、紙で回している", seen: "elsewhere", paper: [said(4, "紙で回している。")], guess: undefined, asks: [{ to: a.asks[0].to, text: "ここでも起きますか。" }] },
+    { ...a, ...told, id: "p2", title: "よそでは、紙で回している", seen: "elsewhere", size: { of: "told", value: 90, unit: "min" }, paper: [said(4, "紙で回している。")], guess: undefined, asks: [{ to: a.asks[0].to, text: "ここでも起きますか。" }] },
     ...[5, 6].map((n) => ({ ...a, ...told, id: `p${n}`, title: `畳んでおく物 ${n}`, seen: "paper", folded: true, paper: [said(n, "後で見る。")], guess: undefined, asks: [] })),
   ];
   const before = (page) => page.route("**/api/run/fx-issues", async (route) => {
@@ -829,6 +834,7 @@ async function passOrigins(theme) {
     eq("行に、どこで見つけたかの印が付く", await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label"))), ["両方", "動かして", "動かして", "資料に", "よそで"]);
     eq("推測の上に立っている課題だけ、題の後ろに印が付く", await page.locator('#anBody .fr-row.is:has(.nm [aria-label="推測"])').evaluateAll((l) => l.map((e) => e.dataset.is)), issues.filter((x) => x.guess).map((x) => x.id));
     eq("動かしていない課題には、起きた回数を出さない", await row("p1").locator(".vl").innerText(), "");
+    eq("資料に書いてあった時間には、資料の印が付く", [await row("p2").locator(".vl").innerText(), await row("p2").locator(".vl use").getAttribute("href")], ["1 時間 30 分", "#i-doc"]);
     await shot("list");
     await page.locator('[data-act="more"]').focus();
     await page.keyboard.press("Enter");
@@ -842,6 +848,7 @@ async function passOrigins(theme) {
     await page.click('#anBody [data-seen="all"]');
     await row(a.id).click();
     eq("両方の課題は、根拠の絵と元の文が並ぶ", [(await count("#fig > *")) > 0, await quotes(), (await tabs())[0]], [true, issues[0].paper.map((q) => q.quote), "根拠"]);
+    eq("書き写しの時間は、1 分に満たない・測れていない物には出さない", await page.locator("#fig .hop").allInnerTexts(), a.evidence.outputs.map((_, i) => (i ? "" : "21 分")));
     eq("上に立っている推測が、聞くことと並ぶ", await page.locator('#drBody .next .ask-row:has([aria-label="推測"])').allInnerTexts(), ["9:20 の連絡"]);
     await shot("both");
     await row(b.id).click();

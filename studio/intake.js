@@ -193,6 +193,10 @@ function renderLack() {
 }
 
 /* ================= 職場の 1 日 ================= */
+/** 資料に書いてあった名前。架空の名前の横に並べる。役割だけから作った人には無い */
+const wasOf = (a) => D.place.names[a.id];
+const wasHtml = (a) => (wasOf(a) ? '<span class="was">' + si('i-jump', '', '元の名前') + esc(wasOf(a)) + '</span>' : '');
+const nameTip = (a) => a.name + (wasOf(a) ? ' ← ' + wasOf(a) : '');
 const prefix = () => (V.day ? 'day' + (V.day + 1) + '.' : '');
 /** 2 つ目からの 1 日の項目は、頭に day2. が付く */
 const ofDay = (p) => (V.day ? p.startsWith(prefix()) : !/^day\d+\./.test(p));
@@ -262,7 +266,7 @@ function renderPlace(m) {
     // 狭い画面では、時刻の無い仕事を軸の横ではなく上に置く
     const jobsH = 8 + CLIP * l.jobs.length, laneH = 8 + CLIP * Math.max(ends.length, 1), h = narrow ? jobsH + laneH : Math.max(jobsH, laneH), top = narrow ? jobsH : 0;
     mid.set(l.a.id, { y: y + top, h: h - top, clips }); y += h + 6;
-    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button" class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(l.a.name + ' ' + l.a.role) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
+    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button" class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(nameTip(l.a) + ' ' + l.a.role) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + wasHtml(l.a) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
       '<div class="p-body"><div class="p-jobs">' + l.jobs.map((j) => clipHtml(j, n++, '')).join('') + '</div>' +
       '<div class="lane" style="width:' + (axis + TAIL) + 'px"><div class="ax" style="width:' + axis + 'px">' + gridHtml(m.from, m.to, axis) + '</div>' + clips.map((c) => clipHtml(c, n++, 'left:' + c.left.toFixed(1) + 'px;top:' + (7 + c.k * CLIP) + 'px')).join('') + '</div></div></div>';
   }).join('');
@@ -315,15 +319,15 @@ function detail(id) {
   for (const c of D.claims) if (from.includes(c.id)) quotes.push(...c.from);
   // 同じ文を 2 度見せない。長い引用に入っている短い引用も省く
   const said = quotes.filter((q, i) => !quotes.some((o, k) => k !== i && o.source === q.source && o.quote.includes(q.quote) && (o.quote !== q.quote || k < i)));
-  const actor = goal && D.place.world.actors[Number(goal[1])];
+  const actor = goal && D.place.world.actors[Number(goal[1])], one = who && D.place.world.actors[Number(who[1])];
   const edits = paths.filter((p) => basis[p].status !== 'fact' || basis[p].by === 'person').map((p) => {
     const m = markOf(basis[p]), f = fixOf(p), was = V.before[p], ok = m === 'g' ? '<button type="button" class="btn" data-k="dok-' + esc(p) + '" data-ok="' + esc(p) + '">' + ic('i-check') + '合っている</button>' : '';
     return '<div class="edit"><div class="lab">' + mk(m) + MARK[m][1] + (f ? '（時刻）' : '') + '</div>' + (m === 'g' ? whyLine(basis[p].why) : '') + (f ? '<span class="rowf">' + clockSelect(f, 'ds-' + p) + ok + '</span>' : actor ? textForm('data-value="' + esc(p) + '"', actor.name + 'の仕事', actor.goal) + ok : ok) + (was !== undefined ? undoBtn('data-unvalue="' + esc(p) + '"') : '') + '</div>';
   }).join('');
-  const text = ev ? lineOf(ev) : who ? D.place.world.actors[Number(who[1])].name + '（' + D.place.world.actors[Number(who[1])].role + '）' : all ? all.label : fixOf(key) ? fixOf(key).label + ' ' + fixOf(key).value : b.text;
+  const text = ev ? lineOf(ev) : one ? nameTip(one) + '（' + one.role + '）' : all ? all.label : fixOf(key) ? fixOf(key).label + ' ' + fixOf(key).value : b.text;
   const file = /^services\.(.+)\.files\[(\d+)\]$/.exec(key), content = ev ? ev.body : file ? D.place.world.infrastructure.services[file[1]].files[Number(file[2])].content : '';
   const inside = content ? '<div class="pane"><div class="lab">' + (ev && ev.who ? esc(ev.who) : '中身') + '</div><div class="doc">' + esc(content) + '</div></div>' : '';
-  return { mark: weakest(paths.map((p) => markOf(basis[p]))), title: text, html: quotesPane(said) + inside + (edits ? '<div class="pane">' + edits + '</div>' : ''), yaml: true };
+  return { mark: weakest(paths.map((p) => markOf(basis[p]))), title: text, head: one && esc(one.name) + wasHtml(one) + '（' + esc(one.role) + '）', html: quotesPane(said) + inside + (edits ? '<div class="pane">' + edits + '</div>' : ''), yaml: true };
 }
 let yaml = null; // { key, text }
 function yamlPane() {
@@ -342,7 +346,7 @@ function renderDrawer() {
   $('drTabs').dataset.sig = '';
   $('drTabs').innerHTML = tabs.map(([t, n]) => '<button type="button" role="tab" data-k="dt-' + t + '" data-tab="' + t + '" aria-selected="' + (t === cur) + '">' + n + '</button>').join('');
   $('btnJump').hidden = true;
-  $('drTitle').innerHTML = (d.mark ? mk(d.mark) : '') + '<span class="tt">' + esc(d.title) + '</span>';
+  $('drTitle').innerHTML = (d.mark ? mk(d.mark) : '') + '<span class="tt">' + (d.head || esc(d.title)) + '</span>';
   $('drTitle').title = d.title;
   delete body.dataset.show;
   const html = cur === 'yaml' ? yamlPane() : d.html, key = sel.id + '|' + cur;
