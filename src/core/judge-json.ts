@@ -12,6 +12,7 @@ const finding = { ...body, cause: str, work_process_kind: str, actor: str, steps
   evidence: object({ facts: strings, screenshots: strings, time: str }, ["facts"]), asks: array(object({ to: str, text: str })) };
 const findingList = array(object(finding, ["title", "signature", "observed", "impact", "root_cause", "fix", "effect", "cause", "actor", "steps", "evidence", "asks"]));
 const findings = object({ findings: findingList });
+const shows = array(object({ fact: str, quote: str, lacks: str }, ["fact", "quote"]));
 /** 課題の前に埋める控え（judge.ts の WORK_CHECKS）。 */
 const checks = object({
   rules: array(object({ rule: str, requires: str, actual: str, ok: bool })),
@@ -26,11 +27,11 @@ export const schemas: Record<string, Schema> = {
   "judge-screen": object({ findings: array(object({ step: int, quotes: strings, title: str, observed: str, root_cause: str, fix: str })) }),
   "judge-verify": object({ reviews: array(object({
     i: int, verdict: str, simulation_quote: str, simulation: { type: "string", enum: ["explained", "possible", "no"] }, reason: str, into: int, cause: str, work_process_kind: str,
-    changes: object(body, []), parts: array(object(finding, ["title", "root_cause", "fix", "signature", "observed", "impact"])),
+    changes: object(body, []), shows, parts: array(object({ ...finding, shows }, ["title", "root_cause", "fix", "signature", "observed", "impact"])),
   }, ["i", "verdict", "simulation"])) }),
   "judge-visual": object({ decision: str, reason: str, screen: str, element: str }),
   "judge-cluster": object({ clusters: array(object({ title: str, members: strings })) }),
-  recheck: object({ results: array(object({ id: str, reached: bool, differs: str, occurred: bool, facts: strings, reason: str })) }),
+  recheck: object({ results: array(object({ id: str, reached: bool, differs: str, occurred: bool, facts: strings, reason: str, shows }, ["id", "reached", "differs", "occurred", "facts", "reason"])) }),
   "judge-title": object({ titles: array(object({ id: str, common: str, title: str, trials: array(object({ trial: int, reason: str, holds: bool })) })) }),
   compare: object({ pairs: array(object({ a: str, b: str, reason: str })) }),
 };

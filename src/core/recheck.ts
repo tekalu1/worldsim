@@ -11,6 +11,7 @@ import { type Cluster, type Finding, timelineWithScreens, renderTimeline, descri
 import type { LlmProvider } from "./llm.ts";
 import type { WorldParts } from "./parts.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
+import { ShownSchema, showsAsk, type Shown } from "./shows.ts";
 import { readJson, readJsonl, type RecordStore } from "./store.ts";
 
 export function describeIssue(sides: { cluster?: Cluster; findings: Finding[] }[]): string {
@@ -41,6 +42,8 @@ export interface IssueCheck {
   reason: string;
   /** 場面まで進んだ回で、課題の題のうち、この記録では本当でない所。無ければ付けない。 */
   differs?: string;
+  /** 起きた回で、課題の題が言うことを示す文。 */
+  shows?: Shown[];
 }
 
 export interface TrialRecheck {
@@ -61,9 +64,10 @@ const SYSTEM = `あなたは業務ソフトの使いやすさを調べる記録�
 3. occurred: differs の所をこの記録のとおりに言い直しても、同じ仕事に、同じ原因の困りごとが残るか。残るなら、人・時刻・日付・数・書き方が違っても true。
    直しが同じで済むかで見分ける。原因や起きたことが違うもの・その困りごとが起きずに済んだものは false。本人の考え（主観）だけでは起きたことにしない。
 - facts: occurred が true ならそれを示す事実の id を 1 つ以上、false でも reached が true なら比べた仕事を示す事実の id を挙げる（手の見出しの「事実 f…」も使える）。起きたことを示す事実を挙げられないなら occurred は false。
+- shows: occurred が true のとき、differs の所をこの記録のとおりに言い直した${showsAsk("見出し")}
 
 答えは JSON だけ（前後に説明を書かない）。一覧の全部の id に 1 件ずつ答える:
-{"results":[{"id":"p1","reached":true,"differs":"","occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く"}]}`;
+{"results":[{"id":"p1","reached":true,"differs":"","occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く","shows":[{"fact":"f0012","quote":"…"},{"fact":"f0042","quote":"","lacks":"…"}]}]}`;
 
 const AnswerSchema = z.object({
   id: z.string(),
@@ -72,6 +76,7 @@ const AnswerSchema = z.object({
   facts: z.array(z.string()).default([]),
   reason: z.string().default(""),
   differs: z.string().optional(),
+  shows: z.array(ShownSchema).optional().catch(undefined),
 });
 
 /** 1 回の呼び出しで確かめる課題の数。 */
@@ -138,6 +143,7 @@ ${renderTimeline(timelineWithScreens(store, world, parts, facts, steps).rows).te
           facts: p.data.reached ? good : [],
           reason: p.data.reason,
           ...(p.data.reached && p.data.differs?.trim() ? { differs: p.data.differs.trim() } : {}),
+          ...(p.data.occurred && p.data.shows?.length ? { shows: p.data.shows } : {}),
         });
       }
       open = open.filter((o) => !done.has(o.issue.key));

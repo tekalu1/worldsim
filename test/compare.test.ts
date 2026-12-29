@@ -504,7 +504,7 @@ function titled(differs: Record<number, string | null>, titles: unknown[] = []) 
       const trial = Number(/\[起きた X(\d)\]/.exec(req.prompt)?.[1]);
       const text = req.actorId === "judge-title"
         ? JSON.stringify({ titles: [titles[Math.min(asked.push(req.prompt), titles.length) - 1]] })
-        : JSON.stringify({ results: [{ id: "p1", reached: true, occurred: differs[trial] !== null, facts: ["f0001"], reason: "見た", differs: differs[trial] ?? "" }] });
+        : JSON.stringify({ results: [{ id: "p1", reached: true, occurred: differs[trial] !== null, facts: ["f0001"], reason: "見た", differs: differs[trial] ?? "", shows: [{ fact: "f0001", quote: `写した ${trial}` }] }] });
       return { text, costUsd: 0.01, wallMs: 1, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
     },
   };
@@ -513,8 +513,10 @@ function titled(differs: Record<number, string | null>, titles: unknown[] = []) 
 const holds = (...ok: boolean[]) => ok.map((h, i) => ({ trial: i + 1, reason: `理由 ${i + 1}`, holds: h }));
 
 test("題が全部の回で本当なら、題も回も変えず、題を直す係を呼ばない", async () => {
-  const { c, asked, usage, go } = titled({});
+  const { c, asked, usage, trials, go } = titled({});
   await go();
+  // 題を示す引用は、挙げた回の指摘に残す
+  assert.deepEqual([trials.flatMap((t) => t.findings.map((f) => f.evidence.shows)), c.rechecks!.some((r) => "shows" in r)], [[[{ fact: "f0001", quote: "写した 1" }], [{ fact: "f0001", quote: "写した 2" }]], false]);
   assert.deepEqual([c.title, c.trials, c.members.length, c.k, c.n], ["9 月の表を 10 月の表に写した", [1, 2, 3], 2, 3, 3]);
   assert.deepEqual([asked.length, usage.calls], [0, 3]);
 });

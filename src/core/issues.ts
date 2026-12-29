@@ -3,10 +3,11 @@
 import { dayAsRecorded } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { checker, length, titleOf } from "./issue-check.ts";
-import { caseTitle, citedSteps, daysOf, docsOf, findIn, lostIn, measure, messageOf, repeats, took, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
+import { caseTitle, citedSteps, daysOf, docsOf, findIn, lostIn, measure, messageOf, quotedIn, repeats, sheetsOf, talkOf, took, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
 import type { Cluster, Finding, RunJudgement } from "./judge.ts";
 import { withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
+import { wordsAt } from "./shows.ts";
 import { SLOW_REPLY_MIN } from "./work-flow.ts";
 
 /** 手間・疲れ・迷い・行き違い・アプリ（画面や動きのつまずき）。 */
@@ -141,7 +142,7 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
     ...record.trace.segments.flatMap((s) => (s.case === null ? [] : s.steps.filter((x) => citedSteps(record, f.steps, f.evidence.facts).includes(x)).map(() => s.case!))),
     ...record.trace.productions.filter((p) => p.source.facts.some((x) => f.evidence.facts.includes(x))).flatMap((p) => record.trace.cases.find((x) => x.messages.includes(p.id))?.key ?? []),
   ]);
-  const evidence = evidenceOf(kind, c, f, record);
+  const evidence = evidenceOf(kind, members.map((m) => ({ f: m.f, r: records.get(m.trial)! })));
   const text = (s: string) => withNames(record.people, s);
   return {
     issue: {
@@ -173,7 +174,11 @@ function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: Tr
   const span = { from: Math.min(...b.spans.map((s) => s.from)), to: Math.max(...b.spans.map((s) => s.to)) };
   const text = (s: string) => withNames(shown.people, s);
   const { slots } = dayAsRecorded(shown.work, b.actor);
-  const docs = b.kind === "effort" ? docsOf(shown, own.steps, [], [b.title, b.text, ...b.quotes].join("\n")) : null;
+  const { found } = quotedIn(shown, b.kind === "effort" ? b.quotes.map((quote) => ({ fact: "", quote })) : []);
+  // 席を離れてした仕事は書類ではないので、時刻の順に見せる
+  const docs = !found.length ? null : (found.some((q) => q.deed) && talkOf(shown, found)) || sheetsOf(shown, found, b.actor);
+  // 引用は負担の元になる文なので、その仕事で書いた物は、名前とかかった時間だけを添える
+  if (docs?.type === "docs" && !docs.outputs.length) Object.assign(docs, { actor: b.actor, outputs: docsOf(shown, own.steps, [])?.outputs ?? [] });
   return {
     issue: {
       kind: b.kind, title: text(b.title), note: { trial: shown.trial, text: text(b.text) }, actor: b.actor,
@@ -198,8 +203,13 @@ const citedMessages = (r: TrialRecord, f: Finding) => r.trace.productions
   .filter((p) => p.status === "committed" && p.to?.length && (p.source.facts.some((id) => f.evidence.facts.includes(id)) || f.steps.includes(p.source.step!)))
   .map((p) => messageOf(r, p));
 
-/** 根拠の形は、挙げられた事実の種類で決める。書いた物があれば物の中身を、連絡だけか、返事や読まれるのを待つ話ならやり取りを見せる。 */
-function evidenceOf(kind: IssueKind, c: Cluster, f: Finding, r: TrialRecord): Evidence | null {
+/** 根拠は、題を示す引用が記録と一番よく合った回から取る。どの回の引用も使えなければ、初めの回で挙げられた物の名前だけを見せる。アプリのつまずきは、画面を見せる。 */
+function evidenceOf(kind: IssueKind, members: { f: Finding; r: TrialRecord }[]): Evidence | null {
+  if (kind !== "app") {
+    const [best] = members.map(({ f, r }) => ({ r, ...quotedIn(r, f.evidence.shows ?? []), who: f.actor })).filter((x) => x.found.length).sort((a, b) => a.missed - b.missed);
+    if (best) return talkOf(best.r, best.found) ?? sheetsOf(best.r, best.found, best.who);
+  }
+  const [{ f, r }] = members;
   const shots = f.evidence.screenshots.length ? f.evidence.screenshots : r.steps.flatMap((s) => (f.steps.includes(s.step) && s.screenshot ? [s.screenshot] : []));
   const screen: Evidence | null = shots.length ? { type: "screen", trial: r.trial, shots: [...new Set(shots)].slice(0, 4) } : null;
   if (kind === "app") return screen;
@@ -207,10 +217,10 @@ function evidenceOf(kind: IssueKind, c: Cluster, f: Finding, r: TrialRecord): Ev
   const wrote = r.trace.productions.some((p) => p.status === "committed" && (p.place.kind === "file" || p.place.kind === "app") && near.includes(p.source.step!));
   const list = citedMessages(r, f);
   const open = f.work_process_kind === "waiting_for_confirmation" || list.some((m) => m.seen === null);
-  const docs = kind === "effort" || (wrote && !open) ? docsOf(r, f.steps, f.evidence.facts, [c.title, f.observed, f.root_cause].join("\n")) : null;
+  const docs = kind === "effort" || (wrote && !open) ? docsOf(r, f.steps, f.evidence.facts) : null;
   // 書いた後に届いた連絡の話には、元の資料が無い。連絡の方を見せる
   if (docs && (docs.sources.length || !list.length)) return docs;
-  return list.length ? { type: "messages", trial: r.trial, people: [...new Set(list.flatMap((m) => [m.from, m.to]))], list } : screen;
+  return list.length ? { type: "messages", trial: r.trial, people: [...new Set(list.flatMap((m) => [m.from, m.to]))], list: list.map((m) => ({ ...m, text: m.text.split("\n")[0] })) } : screen;
 }
 
 /** 同じ種類で同じ出来事を指すものを 1 件にする。題・回・大きさ・失った分・根拠は、どれか 1 つのものをそのまま使う（題の言うことが起きた回だけを数える）。起きた回の多い方を取り、同じなら記録から拾った方を取る。 */
@@ -244,13 +254,6 @@ function merge(recorded: Weighed[], judged: Weighed[], artifacts: Issue["refs"][
 
 const DOUBTS_SHOWN = 3;
 
-/** 空白と改行の違いを見ずに、文の中の言葉の位置を探す。 */
-function wordsAt(text: string, quote: string): [number, number] | undefined {
-  const at = [...text].length === text.length ? [...text].flatMap((c, i) => (/\s/.test(c) ? [] : [i])) : Array.from({ length: text.length }, (_, i) => i).filter((i) => !/\s/.test(text[i]));
-  const key = quote.replace(/\s+/g, "");
-  const i = at.map((k) => text[k]).join("").indexOf(key);
-  return key && i >= 0 ? [at[i], at[i + key.length - 1] + 1] : undefined;
-}
 const docOf = (path: string) => path.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, "");
 
 export function rulesOf(report: DoubtReport<RuleText>): RuleView[] {
