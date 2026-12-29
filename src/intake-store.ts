@@ -99,7 +99,7 @@ export async function gather(folder: string, dir: string, to: string | null, mod
     sources.push(s);
   }
   fs.mkdirSync(at("sources"), { recursive: true });
-  for (const f of fs.readdirSync(at("sources"))) if (!texts.has(f.replace(/\.txt$/, ""))) fs.rmSync(at(`sources/${f}`));
+  for (const f of fs.readdirSync(at("sources"))) if (!texts.has(f.replace(/\.txt$/, ""))) fs.unlinkSync(at(`sources/${f}`));
   for (const [id, text] of texts) put(at(`sources/${id}.txt`), text);
   put(at("sources.jsonl"), lines(sources));
   const reads = new Set(readLines<ReadRecord>(at("reads.jsonl")).filter((r) => r.model === model).map((r) => r.sha256));
