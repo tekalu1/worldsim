@@ -141,6 +141,9 @@ function moreWorld(was: World, d: Draft): { world: World; grounds: Record<string
   return { grounds, world: parseWorld({ ...world, actors: [...world.actors, ...add], infrastructure: { ...world.infrastructure, workstations: { ...after.infrastructure.workstations, ...world.infrastructure.workstations } } }) };
 }
 
+/** 回り続ける 1 日を止める守り。4〜8 人の 1 日は 60〜270 手、一番働く人は 20〜95 手で最後まで動くので、その倍を超える所に置く。 */
+const LIMITS = { max_llm_calls: 600, max_cost_usd: 2, max_steps_per_actor: 200, max_wall_minutes: 90 };
+
 /** 下書きから World と 1 日分の Scenario と、項目ごとの根拠（確かめる前）を作る。もうある職場には、次の 1 日を足す。 */
 function assemble(d: Draft, pages: Page[], was?: Place): { world: World; day: Scenario; grounds: Record<string, Ground> } {
   const { world, grounds } = was ? moreWorld(was.world, d) : newWorld(d, pages);
@@ -169,7 +172,7 @@ function assemble(d: Draft, pages: Page[], was?: Place): { world: World; day: Sc
         at: e.time.at,
         action: e.kind === "mail" ? { kind: "mail", from: addr(e.sender), from_name: world.actors.find((p) => p.id === e.sender)?.name ?? (e.sender_name || e.sender), to: e.to.map(addr), subject: e.subject, body: e.body } : { kind: e.kind, actor: e.to[0] },
       })),
-      limits: { max_llm_calls: 120, max_cost_usd: 2, max_steps_per_actor: 40 },
+      limits: LIMITS,
     },
     world,
   );
