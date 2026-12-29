@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildWorkTrace } from "../src/core/trace.ts";
+import { edited } from "../src/core/trace-input.ts";
 import { buildWorkFlow, hasExchange, renderWorkFlow } from "../src/core/work-flow.ts";
 import { readBlob, RunLog } from "../src/core/records.ts";
 import { judgeTrial } from "../src/core/judge.ts";
@@ -301,8 +302,9 @@ test("アプリのコメント・担当の変更は、宛先に提示する機�
     assert.ok(trace.actions.some(s => s.actor === "baba"), mode);
     assert.equal(hasExchange(flow), mode !== "draft", mode);
     const missed = mode === "missed" || mode === "assigned";
-    assert.equal(flow.signals.some(x => x.kind === "not_seen"), missed || mode === "other" || mode === "paraphrase", mode);
-    if (mode === "seen") assert.equal(trace.deliveries[0]?.result, "seen");
+    assert.equal(flow.signals.some(x => x.kind === "not_seen"), missed || mode === "paraphrase", mode);
+    // 一覧など、書いた画面とは別の画面で同じ文を見ても、見たことになる。
+    if (mode === "seen" || mode === "other") assert.equal(trace.deliveries[0]?.result, "seen");
     if (mode === "omitted") assert.equal(trace.deliveries[0]?.result, "unknown");
     if (mode === "notice" || mode === "draft") assert.equal(trace.expectations.length, 0);
     if (mode === "assigned") assert.deepEqual(trace.productions.at(-1)?.before, { kind: "choice", value: "青木 花" });
@@ -323,14 +325,67 @@ test("観察全文の重複と秘密を除き、欠けた記録を検出する",
 
 test("名前が一覧に並ぶだけでは引き取りを確認できない。文の一致と候補を区別する", async () => {
   assert.equal((await booking("assigned_seen")).deliveries[0].result, "seen");
-  for (const mode of ["list", "template", "number", "other", "paraphrase"] as const) {
+  for (const mode of ["list", "template", "number", "paraphrase"] as const) {
     const trace = await booking(mode);
     assert.equal(trace.links.filter(l => l.kind === "handoff").length, 0, mode);
     assert.equal(trace.copies.length, 0);
   }
   const trace = await booking("atoms");
   assert.ok(trace.links.some(l => l.match.by === "atoms" && l.strength === "weak"));
-  assert.ok(!renderWorkFlow(buildWorkFlow(trace)).includes("に提示 手"));
+  assert.ok(!renderWorkFlow(buildWorkFlow(trace)).includes("見た"));
+});
+
+test("文書を丸ごと入れ直す保存は、加えた文と消した文だけを変更とし、見た人と次に書いた人をつなぐ", async () => {
+  const w = world();
+  w.actors[1].app_check_minutes = 40;
+  const scenario = parseScenario({ name: "supplies", start: "09:00", events: [], goals: [], stop: { at: "11:00" } }, w, parts);
+  const store = new MemoryStore();
+  const view = "http://office/page?id=supplies", save = "http://office/supplies";
+  const rule = "備品の注文は、月末の締めより前に台帳へ書く。";
+  let page = rule;
+  const typed = new Map<string, string>();
+  const field = (id: string) => '- textbox [ref=e3]: "' + (typed.get(id) ?? page).replace(/\n/g, " ") + '"\n- button "確認" [ref=e4]\n- button "保存" [ref=e5]';
+  const shown = (text: string) => '- link "一覧" [ref=e1]:\n  - text: 一覧\n- link "編集" [ref=e2]\n' + text.split("\n").map(l => "- paragraph [ref=e9]: " + l).join("\n");
+  const env = new MemoryEnvironment(w, { screen: async (id, op, a: any) => {
+    const at = (url: string, snapshot: string, extra = {}) => ({ ok: true, result: { title: "備品", url, snapshot, ...extra } });
+    if (op === "browser.goto") return at(view, shown(page));
+    if (op === "browser.fill") {
+      const before = page;
+      typed.set(id, a.text);
+      return at(save, field(id), { field: { name: "本文", before, after: a.text, type: "textarea" } });
+    }
+    if (a.ref === "e2") return at(save, field(id));
+    // 確かめの表示は、本文と入力欄の両方に同じ文が出る。
+    if (a.ref === "e4") return at(save, shown(typed.get(id)!) + "\n" + field(id), { committed: true });
+    page = typed.get(id)!;
+    return at(save, shown(page), { committed: true });
+  } });
+  const first = "封筒の追加を依頼します。\n数は 20 束でお願いします。", second = "封筒は 20 束で注文しました。";
+  const write = (text: string) => [step({ type: "goto", url: view }), step({ type: "click", ref: "e2" }), step({ type: "fill", ref: "e3", text }),
+    step({ type: "click", ref: "e4" }), step({ type: "click", ref: "e5" }), step({ type: "finish" })];
+  const llm = new ScriptedProvider({
+    aoki: write(rule + "\n\n" + first),
+    // 前の人の改行を詰めて入れ直しても、前の人の文を自分の文にしない。
+    baba: write(rule + " " + first.replace("\n", " ") + "\n" + second),
+  });
+  await runWorld({ world: w, scenario, env, store, llm, runId: "supplies" });
+  // 実際のアプリは、確かめの表示にも保存にも 200 番台の本文付きで答える。
+  store.write("facts.jsonl", store.readText("facts.jsonl")!.replaceAll('"status":204', '"status":200'));
+  const trace = buildWorkTrace(store);
+  const saved = trace.productions.filter(p => p.status === "committed");
+  assert.deepEqual(saved.map(p => p.text), [first, second], "確かめの表示では保存と数えない");
+  const flow = buildWorkFlow(trace);
+  assert.deepEqual(flow.messages.map(m => [m.from, m.read.map(r => r.by), m.reply?.by]), [["aoki", ["baba"], "baba"], ["baba", [], undefined]]);
+  assert.ok(flow.messages[0].reply!.after_min >= 40);
+  assert.deepEqual(flow.signals.map(s => s.kind), ["slow_reply"]);
+  const text = renderWorkFlow(flow);
+  assert.match(text, /中身: [^\n]*月末の締めより前に台帳へ書く/, "画面にもとからある決まりを渡す");
+  assert.doesNotMatch(text, /中身: [^\n]*(?:一覧|封筒)/, "移動の部品と、人が書いた文は本文に重ねない");
+});
+
+test("前の文に書き足した編集は、合成文字や 2 単位の漢字があっても、足した文だけを取り出す", () => {
+  const old = "𠮷野さんへ、ﾊﾞｲﾝﾀﾞｰの在庫を確認してください。";
+  assert.deepEqual(edited(old, old + "\n5 冊あります。"), { added: "5 冊あります。", removed: "" });
 });
 
 test("書いている間に届いた物は、書き終えた次の手で初めて見たことになる", async () => {

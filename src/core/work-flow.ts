@@ -2,7 +2,8 @@
 // 1 人ずつの手の並びでは見えにくい「頼んで、返事まで長く待った」「返事が無い」「同じ用件を何度も・何人にも送った」
 // 「同じ仕事を 2 人がした」「問い合わせが 1 人に集まった」を、事実の id を付けた行にして評価役に渡す。
 // ここで出すのは目安であって、問題の判定ではない（理由のある待ちや、分担どおりの仕事も同じ形になる）。
-import type { Production, WorkTrace } from "./trace.ts";
+import type { Exposure, Production, Source, WorkTrace } from "./trace.ts";
+import { clean, DISTINCT_CHARS, prose } from "./trace-input.ts";
 import { formatClock } from "./schema.ts";
 
 /** 返事までがこれ以上かかった依頼は、目安に挙げる（仮想の分）。 */
@@ -10,6 +11,8 @@ export const SLOW_REPLY_MIN = 30;
 const MIN_MS = 60_000;
 const BODY_CHARS = 400;
 const DOC_CHARS = 1200;
+/** 別々に書いた文を、似た中身とみなす重なり。 */
+const SIMILAR_DOC = 0.35;
 
 export interface Person {
   id: string;
@@ -19,8 +22,10 @@ export interface Person {
 }
 
 export interface FlowMessage {
-  /** 根拠に使う事実の id（mail_sent か say）。 */
+  /** 根拠に使う事実の id（mail_sent・say・アプリへの保存）。 */
   id: string;
+  /** アプリへの記入なら、書いた手・場所・消した文。宛先の無い記入もある（to が空）。 */
+  record?: { step?: number; object: string; field?: string; removed?: string };
   t: number;
   tc: string;
   via: string;
@@ -35,7 +40,7 @@ export interface FlowMessage {
   asks: boolean;
   /** 宛先の人がそのメールを開いた時刻。 */
   read: { by: string; tc: string }[];
-  /** 件名の一致、または提示直後の応答で裏付けた返事。 */
+  /** 件名の一致、または提示直後の応答で裏付けた返事。宛先の無い記入では、それを見た別の人が同じ所に次に書いたもの。 */
   reply?: { id: string; by: string; after_min: number };
 }
 
@@ -46,17 +51,28 @@ export interface FlowSignal {
   people: string[];
 }
 
+/** 人が読み書きしたファイルと、アプリの画面。 */
 export interface FileTouch {
   path: string;
+  kind: "file" | "app";
   /** 読み書きした人と手。 */
   touches: { actor: string; op: "read" | "write"; tc: string; fact?: string }[];
   /** 読んだか書いた中身の先頭（文書の決まりを見るため）。 */
   content?: string;
 }
 
+/** ある人が書いた 1 つの連絡・記入と、それを見た 1 人の相手。 */
+export interface Handoff {
+  production: string;
+  to: string;
+  wrote: Source;
+  /** 相手がそれを見た時（時刻順）。 */
+  saw: Exposure[];
+}
+
 export interface WorkFlow {
-  changes: string[];
   people: Person[];
+  handoffs: Handoff[];
   messages: FlowMessage[];
   signals: FlowSignal[];
   files: FileTouch[];
@@ -94,20 +110,49 @@ export function similarity(a: string, b: string): number {
   return n / (x.size + y.size - n);
 }
 
-function messagesOf(trace: WorkTrace): FlowMessage[] {
+function handoffsOf(trace: WorkTrace): Handoff[] {
+  const out = new Map<string, Handoff>();
+  for (const l of trace.links) {
+    if (l.kind !== "handoff" || l.strength !== "strong") continue;
+    const p = trace.productions.find(p => p.id === l.production)!, e = trace.exposures.find(e => e.id === l.exposure)!;
+    const key = JSON.stringify([p.id, e.actor]);
+    const h = out.get(key) ?? { production: p.id, to: e.actor, wrote: p.source, saw: [] };
+    h.saw.push(e);
+    out.set(key, h);
+  }
+  return [...out.values()];
+}
+
+/** 根拠の事実と手が、書いた側と見た側の両方に触れている受け渡し。 */
+export function handoffsCited(handoffs: Handoff[], cited: { facts: string[]; steps: number[] }): Handoff[] {
+  const touches = (s: Source) => (s.step !== undefined && cited.steps.includes(s.step)) || s.facts.some(id => cited.facts.includes(id));
+  return handoffs.filter(h => touches(h.wrote) && h.saw.some(e => touches(e.source)));
+}
+
+function messagesOf(trace: WorkTrace, handoffs: Handoff[]): FlowMessage[] {
   const out: FlowMessage[] = [];
+  const seen = new Map<FlowMessage, Exposure[]>();
   for (const p of trace.productions) {
-    if (p.status !== "committed" || !p.to?.length) continue;
+    const app = p.place.kind === "app";
+    if (p.status !== "committed" || !(p.to?.length || app)) continue;
     const from = p.from ?? p.actor;
     if (!from) continue;
-    const read = trace.links.filter(l => l.production === p.id && l.kind === "handoff" && l.strength === "strong")
-      .map(l => trace.exposures.find(e => e.id === l.exposure)!)
-      .map(e => ({ by: e.actor, tc: formatClock(e.t) }));
+    // 人ごとに、初めて見た時だけを書く。
+    const first = handoffs.filter(h => h.production === p.id).map(h => h.saw[0]);
+    const read = first.map(e => ({ by: e.actor, tc: formatClock(e.t) }));
     const unknown = trace.expectations.some(x => x.production === p.id && trace.deliveries.some(d => d.expectation === x.id && d.result === "unknown"));
-    out.push({ id: p.source.facts[0], t: p.t, tc: p.tc ?? formatClock(p.t), via: p.place.kind, from, to: p.to, subject: p.subject,
-      body: p.text, asks: !p.place.field && ASKS.test([p.subject, p.text].join(" ")), read, unknown });
+    const m: FlowMessage = { id: (app ? p.source.facts.at(-1) : p.source.facts[0])!, t: p.t, tc: p.tc ?? formatClock(p.t), via: p.place.kind, from, to: p.to ?? [], subject: p.subject,
+      body: p.text, asks: ASKS.test([p.subject, p.text].join(" ")), read, unknown };
+    if (app) m.record = { step: p.source.step, object: p.place.object, field: p.place.field, removed: p.before && "value" in p.before ? p.before.value : undefined };
+    out.push(m);
+    seen.set(m, first);
   }
   for (const [i, m] of out.entries()) {
+    if (m.record) {
+      const r = out.slice(i + 1).find(x => x.record?.object === m.record!.object && seen.get(m)!.some(e => e.actor === x.from && e.t <= x.t));
+      if (r) m.reply = { id: r.id, by: r.from, after_min: Math.round((r.t - m.t) / MIN_MS) };
+      if (r || !m.to.length) continue;
+    }
     const back = out.slice(i + 1).filter(x => m.to.includes(x.from) && x.from !== m.from && x.to.includes(m.from));
     if (!m.subject) {
       const next = out[i + 1];
@@ -127,18 +172,35 @@ function messagesOf(trace: WorkTrace): FlowMessage[] {
 
 function filesOf(trace: WorkTrace): FileTouch[] {
   const files = new Map<string, FileTouch>();
+  // 人が書いた文は「用件の流れ」に出る。画面の本文には、もとから書いてあったことだけを残す。
+  const written = trace.productions.filter(p => p.place.kind === "app" && p.status === "committed").flatMap(p => p.text.split("\n").map(clean)).filter(Boolean);
+  const byPerson = (l: string) => written.some(w => w.includes(l) || (w.length >= DISTINCT_CHARS && l.includes(w)));
+  const lines = new Map<string, Set<string>>();
   for (const entry of [...trace.productions, ...trace.exposures].sort((a, b) => a.order - b.order)) {
-    if (entry.place.kind !== "file" || !entry.actor) continue;
-    const path = entry.place.object;
-    const f: FileTouch = files.get(path) ?? { path, touches: [] };
-    f.touches.push({ actor: entry.actor, op: "status" in entry ? "write" : "read", tc: formatClock(entry.t), fact: entry.source.facts[0] });
-    if (entry.text) f.content = entry.text.slice(0, DOC_CHARS);
+    const { kind, object: path } = entry.place;
+    if ((kind !== "file" && kind !== "app") || !entry.actor) continue;
+    const op = "status" in entry ? "write" : "read";
+    if (op === "write" && (entry as WorkTrace["productions"][number]).status !== "committed") continue;
+    const f: FileTouch = files.get(path) ?? { path, kind, touches: [] };
     files.set(path, f);
+    // 同じ画面を開いたままの手は、1 度の閲覧。
+    if (kind === "file" || op === "write" || !f.touches.some(x => x.actor === entry.actor))
+      f.touches.push({ actor: entry.actor, op, tc: formatClock(entry.t), fact: entry.source.facts.at(kind === "app" ? -1 : 0) });
+    if (kind === "file") {
+      if (entry.text) f.content = entry.text.slice(0, DOC_CHARS);
+    } else if (op === "read") {
+      const shown = lines.get(path) ?? new Set<string>();
+      lines.set(path, shown);
+      for (const l of prose(entry.text)) if (!byPerson(clean(l))) shown.add(l);
+      f.content = [...shown].join(" / ").slice(0, DOC_CHARS);
+    }
   }
-  return [...files.values()];
+  // 1 人が見ただけの画面は、人をまたいだ仕事に関わらない。
+  return [...files.values()].filter(f => f.kind === "file" || new Set(f.touches.map(t => t.actor)).size > 1);
 }
 
-function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]): FlowSignal[] {
+function signalsOf(input: WorkTrace, all: FlowMessage[], files: FileTouch[]): FlowSignal[] {
+  const messages = all.filter(m => m.to.length), records = all.filter(m => m.record);
   const out: FlowSignal[] = [];
   const ids = new Set(input.people.map((p) => p.id));
   const name = (id: string) => input.people.find((p) => p.id === id)?.name ?? id;
@@ -150,10 +212,10 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
   };
 
   // 依頼の返事。一斉のお知らせ（宛先 3 人以上）は、返事を求めるものと扱わない
-  for (const m of messages) {
+  for (const m of all) {
     if (!m.asks || m.to.length > 2) continue;
     const to = m.to.filter((x) => ids.has(x) && x !== m.from);
-    if (!to.length) continue;
+    if (!to.length && !m.record) continue;
     if (m.reply && m.reply.after_min >= SLOW_REPLY_MIN) {
       out.push({ kind: "slow_reply", facts: [m.id, m.reply.id], people: [m.from, m.reply.by], text: `${name(m.from)}の用件（${m.id}）に${name(m.reply.by)}が返したのは ${m.reply.after_min} 分後（${m.reply.id}）。${ids.has(m.from) ? meanwhile(m.from, m.t, m.t + m.reply.after_min * MIN_MS) : ""}` });
     } else if (!m.reply && !m.unknown && !m.uncertainReply && end - m.t >= SLOW_REPLY_MIN * MIN_MS && ids.has(m.from) &&
@@ -170,14 +232,14 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
     const like = messages.slice(i + 1).filter((x) => !used.has(x.id) && x.from === m.from && similarity(x.body, m.body) >= 0.3);
     if (!like.length) continue;
     for (const x of like) used.add(x.id);
-    const all = [m, ...like];
-    const targets = [...new Set(all.flatMap((x) => x.to))];
+    const sent = [m, ...like];
+    const targets = [...new Set(sent.flatMap((x) => x.to))];
     const same = like.every((x) => x.to.some((t) => m.to.includes(t)));
     out.push({
       kind: same ? "resent" : "asked_around",
-      facts: all.map((x) => x.id),
+      facts: sent.map((x) => x.id),
       people: [m.from, ...targets],
-      text: same ? `${name(m.from)}が${m.to.map(name).join("・")}へ似た内容を ${all.length} 回送った（${all.map((x) => `${x.id} ${hhmm(x.tc)}`).join(" / ")}）` : `${name(m.from)}が似た内容を ${targets.map(name).join("・")} に送った（${all.map((x) => x.id).join(" / ")}）`,
+      text: same ? `${name(m.from)}が${m.to.map(name).join("・")}へ似た内容を ${sent.length} 回送った（${sent.map((x) => `${x.id} ${hhmm(x.tc)}`).join(" / ")}）` : `${name(m.from)}が似た内容を ${targets.map(name).join("・")} に送った（${sent.map((x) => x.id).join(" / ")}）`,
     });
   }
 
@@ -205,6 +267,7 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
 
   // 同じファイルを 2 人以上が書いた
   for (const f of files) {
+    if (f.kind !== "file") continue;
     const writes = f.touches.filter((t) => t.op === "write");
     const writers = [...new Set(writes.map((t) => t.actor))];
     if (writers.length < 2) continue;
@@ -226,13 +289,19 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
       out.push({ kind: "similar_work", facts: [a.id, b.id], people: [a.from, b.from], text: `${name(a.from)}と${name(b.from)}が、別々に ${common.map(name).join("・")} へ似た内容を送った（${a.id} ${hhmm(a.tc)} / ${b.id} ${hhmm(b.tc)}）` });
     }
   }
-  const written = files.filter((f) => f.content && f.touches.some((t) => t.op === "write"));
+  // 別々の人が、アプリに似た中身を記入した
+  for (const [i, b] of records.entries()) {
+    const a = records.slice(0, i).findLast(x => x.from !== b.from && similarity(x.body, b.body) >= SIMILAR_DOC);
+    if (!a) continue;
+    out.push({ kind: "similar_work", facts: [a.id, b.id], people: [a.from, b.from], text: `${name(a.from)}と${name(b.from)}が、似た中身を記入した（${a.id} ${hhmm(a.tc)} / ${b.id} ${hhmm(b.tc)}）` });
+  }
+  const written = files.filter((f) => f.kind === "file" && f.content && f.touches.some((t) => t.op === "write"));
   for (let i = 0; i < written.length; i++) {
     for (let j = i + 1; j < written.length; j++) {
       const [a, b] = [written[i], written[j]];
       const wa = a.touches.find((t) => t.op === "write")!;
       const wb = b.touches.find((t) => t.op === "write")!;
-      if (wa.actor === wb.actor || similarity(a.content!, b.content!) < 0.35) continue;
+      if (wa.actor === wb.actor || similarity(a.content!, b.content!) < SIMILAR_DOC) continue;
       out.push({ kind: "similar_work", facts: [wa.fact, wb.fact].filter((x): x is string => !!x), people: [wa.actor, wb.actor], text: `中身の似たファイルを別々に作った: ${a.path}（${name(wa.actor)}）と ${b.path}（${name(wb.actor)}）` });
     }
   }
@@ -257,11 +326,10 @@ function signalsOf(input: WorkTrace, messages: FlowMessage[], files: FileTouch[]
 }
 
 export function buildWorkFlow(input: WorkTrace): WorkFlow {
-  const messages = messagesOf(input);
+  const handoffs = handoffsOf(input);
+  const messages = messagesOf(input, handoffs);
   const files = filesOf(input);
   const signals = signalsOf(input, messages, files);
-  const changes: string[] = [];
-  const lastChange = new Map<string, WorkTrace["productions"][number]>();
   for (const p of input.productions) {
     if (p.status !== "committed") continue;
     if (p.copyOf && !input.copies.some(c => c.written === p.id)) {
@@ -270,20 +338,6 @@ export function buildWorkFlow(input: WorkTrace): WorkFlow {
       signals.push({ kind: "copy", facts, people: p.actor ? [p.actor] : [],
         text: `${original.place.object} を ${p.place.object} に複製（${facts.join(" ")}）` });
     }
-    if (!p.place.field) continue;
-    const key = JSON.stringify([p.place.object, p.place.field]);
-    const prior = lastChange.get(key);
-    lastChange.set(key, p);
-    if (prior?.actor && p.actor && prior.actor !== p.actor && p.text.length >= 12 && p.text === prior.text) {
-      const facts = [...prior.source.facts, ...p.source.facts];
-      signals.push({ kind: "similar_work", facts, people: [prior.actor, p.actor],
-        text: `${prior.actor} と ${p.actor} が ${p.place.object} の ${p.place.field} に同じ内容を保存（${facts.join(" ")}）` });
-    }
-    const previous = !p.before ? "不明" : p.before.kind === "empty" ? "空欄" : p.before.value;
-    const shown = input.links.filter(l => l.production === p.id && l.kind === "handoff" && l.strength === "strong")
-      .map(l => input.exposures.find(e => e.id === l.exposure)!)
-      .map(e => `${e.actor}に提示 手${e.source.step} ${e.source.facts.join(" ")}`);
-    changes.push(`${p.source.facts.join(" ")} ${p.actor} ${p.place.object} ${p.place.field} ${previous} → ${oneLine(p.text, BODY_CHARS)} ${shown.join("、")}`);
   }
   for (const d of input.deliveries) {
     if (d.result !== "not_seen") continue;
@@ -298,7 +352,7 @@ export function buildWorkFlow(input: WorkTrace): WorkFlow {
     const facts = [...e.source.facts, ...p.source.facts];
     signals.push({ kind: "copy", facts, people: [e.actor], text: `${e.actor} が ${e.place.object} から ${p.place.object} へ ${c.match.by === "file_copy" ? "複製" : `${c.chars} 字を転記`}（${facts.join(" ")}）` });
   }
-  return { people: input.people, messages, files, signals, changes };
+  return { people: input.people, handoffs, messages, files, signals };
 }
 
 /** 開かずに終わったと言える連絡か。返事をしていれば、開いていなくても中身は届いている。 */
@@ -309,7 +363,7 @@ export function unopened(trace: WorkTrace, flow: WorkFlow, p: Production): boole
 
 /** 2 人以上が関わるやり取りがある（人をまたいだ流れを見る意味がある）。 */
 export function hasExchange(flow: WorkFlow): boolean {
-  return flow.changes.length > 0 || flow.signals.length > 0 || flow.messages.length > 0 || flow.files.some((f) => new Set(f.touches.map((t) => t.actor)).size > 1);
+  return flow.signals.length > 0 || flow.messages.length > 0 || flow.files.some((f) => f.kind === "file" && new Set(f.touches.map((t) => t.actor)).size > 1);
 }
 
 /** 評価役に渡す形の文字にする。 */
@@ -317,18 +371,20 @@ export function renderWorkFlow(flow: WorkFlow): string {
   const name = (id: string) => flow.people.find((p) => p.id === id)?.name ?? id;
   const L: string[] = ["## 人をまたいだ用件の流れ（先頭は事実の id。時刻順）"];
   for (const m of flow.messages) {
-    const read = m.read.map((r) => `${name(r.by)}が開いた ${hhmm(r.tc)}`);
+    const r = m.record;
+    const read = m.read.map((x) => `${name(x.by)}が${r ? "見た" : "開いた"} ${hhmm(x.tc)}`);
     if (m.unknown) read.push("到達不明（課題にしない）");
-    if (m.reply) read.push(`次の返し ${m.reply.id}（+${m.reply.after_min} 分）`);
-    L.push(`- ${m.id} ${hhmm(m.tc)} ${name(m.from)}→${m.to.map(name).join("・")} ${m.via === "mail" ? `メール「${m.subject}」` : m.via === "voice" ? "声" : "アプリ"}: ${oneLine(m.body, BODY_CHARS)}${read.length ? " ／ " + read.join("、") : ""}`);
+    if (m.reply) read.push(`次の${r ? "記入" : "返し"} ${m.reply.id}（${r ? name(m.reply.by) + "、" : ""}+${m.reply.after_min} 分）`);
+    if (r?.removed) read.push(`消した文「${oneLine(r.removed, BODY_CHARS)}」`);
+    const way = r ? `アプリに記入${r.step ? `（手 ${r.step}）` : ""} ${r.object}${r.field ? ` の「${r.field}」` : ""}` : m.via === "mail" ? `メール「${m.subject}」` : "声";
+    L.push(`- ${m.id} ${hhmm(m.tc)} ${name(m.from)}${m.to.length ? "→" + m.to.map(name).join("・") : ""} ${way}: ${oneLine(m.body, BODY_CHARS)}${read.length ? " ／ " + read.join("、") : ""}`);
   }
-  if (flow.changes.length) L.push("## 保存された変更（提示の記録がないだけでは未達としない）", ...flow.changes);
   L.push("到達不明は課題にしない。未提示・転記・似た作業は、実際の手戻り、停滞、重複などの影響と根拠を確認する。");
   L.push("", "## 規則で見つけた目安（問題とは限らない。理由のある待ちや分担どおりの仕事も同じ形になる）");
   for (const s of flow.signals) L.push(`- ${s.text}`);
   if (!flow.signals.length) L.push("- （なし）");
   if (flow.files.length) {
-    L.push("", "## 読み書きしたファイル");
+    L.push("", "## 読み書きしたファイルと画面（画面の中身は、もとから書いてあった文）");
     for (const f of flow.files) {
       L.push(`- ${f.path}: ${f.touches.map((t) => `${name(t.actor)}が${t.op === "read" ? "読んだ" : "書いた"} ${hhmm(t.tc)}${t.fact ? `（${t.fact}）` : ""}`).join("、")}`);
       if (f.content) L.push(`  中身: ${oneLine(f.content, DOC_CHARS)}`);

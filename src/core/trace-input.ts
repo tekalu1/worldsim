@@ -24,6 +24,73 @@ function mentions(text: string, name: string): boolean {
     .some(part => part.startsWith(name) && !/[A-Za-z0-9_-]/.test(part[name.length] ?? ""));
 }
 const label = (s: string) => s.normalize("NFKC").replace(/[\s*:]+$/g, "").trim();
+/** 文の照合用に、空白・記号・書式の印を落とす。 */
+export const clean = (s: string) => s.normalize("NFKC").replace(/[\s\p{P}\p{S}\p{C}]/gu, "");
+/** 短い語の偶然の一致を、同じ文と扱わないための長さ。 */
+export const DISTINCT_CHARS = 12;
+const OMITTED = /…\(.*省略/;
+const INPUT = /^\s*- '?(?:option|textbox|combobox|button)\b/;
+const NODE = /^(\s*)- '?([a-z]+)(?=[ :']|$)((?: "(?:[^"\\]|\\.)*")?)(?: \[[^\]]*\])*'?:?/;
+
+/** 画面に出ている文。入力欄・選択肢・ボタンの中身は、まだ誰にも見せていない文なので除く。 */
+export function shownRows(page: string): string[] {
+  return page.split("\n").filter(l => !INPUT.test(l) && !OMITTED.test(l))
+    .map(l => clean(l.replace(NODE, (_all, _indent, _role, name) => name + " "))).filter(Boolean);
+}
+
+/** 画面の本文。移動や操作のための部品（リンク・ボタン・入力欄）を除く。文の途中のリンクは残す。 */
+export function prose(page: string): string[] {
+  const out: string[] = [];
+  let skip = -1, joined = -1;
+  for (const line of page.split("\n")) {
+    if (OMITTED.test(line)) continue;
+    const m = NODE.exec(line);
+    if (!m) {
+      if (line.trim()) out.push(line.trim());
+      continue;
+    }
+    const depth = m[1].length, role = m[2];
+    if (skip >= 0 && depth > skip) continue;
+    skip = -1;
+    if (/^(?:option|textbox|combobox|button|img|link)$/.test(role)) {
+      skip = depth;
+      if (role !== "link" || joined !== depth) continue;
+    }
+    const text = (line.slice(m[0].length).trim() || m[3].trim()).replace(/^"(.*)"$/, "$1");
+    const inline = role === "text" || role === "link";
+    if (!inline || depth !== joined) joined = -1;
+    if (!clean(text)) continue;
+    // 同じ段に続く文とリンクは、1 つの文。
+    if (joined === depth) out[out.length - 1] += " " + text;
+    else out.push(text);
+    if (inline) joined = depth;
+  }
+  return out;
+}
+
+/** 文書を丸ごと入れ直す編集でも、書いた人が加えた文と消した文だけを取り出す。 */
+export function edited(before: string, after: string): { added: string; removed: string } {
+  const old = clean(before);
+  if (old.length >= DISTINCT_CHARS && clean(after).startsWith(old)) {
+    // 濁点の合成や 2 単位の漢字があるので、1 文字ずつ数えず、もとの文を含む最短の先頭を探す。
+    let lo = 0, hi = after.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (clean(after.slice(0, mid)).length < old.length) lo = mid + 1;
+      else hi = mid;
+    }
+    return { added: after.slice(lo).replace(/^[\s\p{Po}\p{Pd}]+/u, ""), removed: "" };
+  }
+  const without = (from: string, other: string) => {
+    const lines = new Set(other.split("\n").map(clean)), all = clean(other);
+    return from.split("\n").filter(l => {
+      const c = clean(l);
+      return c ? !lines.has(c) && !(c.length >= DISTINCT_CHARS && all.includes(c)) : false;
+    }).join("\n");
+  };
+  return { added: without(after, before), removed: without(before, after) };
+}
+
 const file = (path: string) => path.replace(/\/+/g, "/").replace(/\/\.\//g, "/");
 function value(s: string, choice = false): FieldValue {
   if (!s) return { kind: "empty" };
@@ -184,11 +251,23 @@ export function capture(input: TraceInput): WorkTrace {
     if (!saved) { gap("not_recorded", t); continue; }
     const [, url, , ...lines] = saved.split("\n");
     const object = objectOf(url ?? "");
-    for (const p of pending.values()) {
-      if (!p.text || (p.before && "value" in p.before && p.before.value === p.text)) continue;
-      const visible = lines.some(l => !/\b(textbox|combobox|option)\b/.test(l) && l.includes(p.text));
-      if (!visible && Number(write.status) !== 204) continue;
-      if (p.value?.kind === "text" && p.text.length < 6 && !lines.some(l => l.includes(p.text) && l.includes(p.place.field!)) && Number(write.status) !== 204) continue;
+    const rows = shownRows(lines.join("\n")), body = rows.join("");
+    const inputs = clean(lines.filter(l => INPUT.test(l)).join("\n"));
+    const silent = Number(write.status) === 204;
+    for (const [name, d] of pending) {
+      const old = d.before && "value" in d.before ? d.before.value : "";
+      const choice = d.value?.kind === "choice";
+      // 確かめのための表示（プレビュー）では、入力欄に同じ文が残る。まだ保存されていない。
+      const whole = clean(d.text);
+      if (!silent && !choice && whole.length >= DISTINCT_CHARS && inputs.includes(whole)) continue;
+      pending.delete(name);
+      const { added, removed } = choice ? { added: d.text === old ? "" : d.text, removed: old } : edited(old, d.text);
+      if (!clean(added)) continue;
+      const p: Production = { ...d, text: added, value: value(added, choice), before: d.before && value(removed, choice) };
+      const long = added.split("\n").map(clean).filter(l => l.length >= 6);
+      const visible = long.length ? long.some(l => body.includes(l)) : body.includes(clean(added));
+      if (!visible && !silent) continue;
+      if (p.value?.kind === "text" && p.text.length < 6 && !rows.some(l => l.includes(clean(p.text)) && l.includes(clean(p.place.field!))) && !silent) continue;
       const person = people.filter(x => x.id !== actor && (p.value?.kind === "choice"
         ? [...personNames(x.name), x.id].includes(p.text) : [...personNames(x.name), x.id].some(n => mentions(p.text, n))));
       const target = person.length === 1 ? person[0].id : undefined;
@@ -196,7 +275,6 @@ export function capture(input: TraceInput): WorkTrace {
         source: { step, facts: [...p.source.facts, ...source.facts, ...(write.id ? [write.id] : [])] }, status: "committed",
         to: target ? [target] : [], basis: target ? p.value?.kind === "choice" ? "assigned" : "addressed" : undefined });
     }
-    pending.clear();
   }
   trace.productions.sort((a, b) => a.t - b.t || a.order - b.order);
   return trace;
