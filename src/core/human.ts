@@ -28,6 +28,16 @@ export function occurrenceParts(c: HumanCount): [string, string] {
 
 export const occurrenceText = (c: HumanCount) => occurrenceParts(c).join("");
 
+/** 1 日が予定より前に止まった理由。JSON の値（stop_reason）を、人が読む言葉にする。 */
+const STOP_TEXT: Record<string, string> = {
+  "limit:max_llm_calls": "AI の呼び出しの上限",
+  "limit:max_cost_usd": "費用の上限",
+  "limit:max_wall_minutes": "実際の時間の上限",
+  "limit:max_run_cost_usd": "Run の費用の上限",
+  aborted: "途中で止めた",
+};
+export const stopText = (reason: string) => STOP_TEXT[reason] ?? reason;
+
 export const CAUSE_TEXT: Record<string, string> = {
   app_ux: "画面",
   system_error: "不具合",

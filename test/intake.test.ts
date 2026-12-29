@@ -112,6 +112,15 @@ test("資料から課題の一覧まで: 根拠の無い項目が無く、引用
   const digest = fs.readFileSync(path.join(out, "digest.md"), "utf8");
   assert.match(digest, /\[資料に\]/);
   assert.match(digest, /動かせない範囲[\s\S]*部屋の机を戻す/);
+  assert.match(digest, /予約の返事を待つのに毎回 1 時間 30 分かかる — [^\n]*この試行では起きなかった/);
+  // 途中で止まった 1 日では、動かして起きなかったのか、まだ動かしていないのかを混ぜない
+  const cut = temp(t);
+  const ran = await runTrials({ world: r.world, baseDir: r.dir, scenario: { ...r.scenario, limits: { ...r.scenario.limits, max_llm_calls: 0 } }, outDir: cut, runs: 1, provider: llm, log: () => {} });
+  assert.equal(ran.trials[0].stop_reason, "limit:max_llm_calls");
+  assert.equal(ran.trials[0].cut!.until, r.scenario.stop.at.slice(0, 5));
+  fs.writeFileSync(path.join(cut, "intake.json"), JSON.stringify(r.paper));
+  await analyzeRun(cut, { specs: "none", judgeLlm: llm, log: () => {} });
+  assert.match(fs.readFileSync(path.join(cut, "digest.md"), "utf8"), /予約の返事を待つのに毎回 1 時間 30 分かかる — [^\n]*途中で止まった 1 日があり、起きるかは分からない/);
   // 外の資料の中身は、職場にも、組み立て・働く人・評価役への文にも無い
   const made = fs.readFileSync(path.join(r.dir, "world.yaml"), "utf8") + fs.readFileSync(path.join(r.dir, "scenario.yaml"), "utf8");
   const others = llm.seen.filter((q) => !["intake-read", "intake-said", "intake-match"].includes(q.actorId)).map((q) => q.system + q.prompt);

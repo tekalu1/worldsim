@@ -45,7 +45,7 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 | `run_meta.json` | 試行の設定と終わり方: `run_id, trial, world, scenario, stop_reason, date /* 世界の日付 YYYY-MM-DD。日付を持つ前の記録には無い */, virtual_start_ms, virtual_end_ms, wall_start_iso, wall_ms, llm_provider, llm_calls, llm_wall_ms, cost_usd, limits, record_version, goals, app_commit, app_image, ai_stand_in, infra`。Phase 2b: 分岐の Run には `branch`（§8.3）、Checkpoint を取った Run には `checkpoints[]`（§8.2 の要約）。`infra` に `desktop_workstation_build_ms` / `desktop_workstation_build_cached` |
 | `checkpoints/<id>/` | この試行の中で取った Checkpoint（世界の状態そのもの）。**共有・commit しない**。§8 |
 | `restore_check.json` | 分岐の Run だけ。戻した世界が Checkpoint の時点と同じかの突き合わせ（§8.4） |
-| `metrics.json` | 規則で数えた指標（`analyze.ts`）: `outcome {completed, completion_min}`（終わりまで進んだか）, `goals[] {name, reached, at_min}`（目的を果たしたか）, `virtual {date, start, end, elapsed_min}`, `rates {app_errors, app_error_rate, outside_target_rate, retries}`, `memory {notes, rereads, reread_ratio /* 読み直し ÷ 全部の手 */, alternation_loops /* 交互ループの数 */, alternation_reads /* ループの中の読み直し */}`, `ai_stand_in {calls, cost_usd}`, `absence {<actor>: {unable_min /* 欠勤で動けなかった仮想の分 */, held_mails}}`（欠勤が無ければ `{}`。分岐の Run は分岐の時刻から数える）, `llm`, `steps`, `browser_ops`, `actor_blocked`, `app_signals`, `friction_signals`, `driver_signals`, `mails`, `files`, `infra` ほか |
+| `metrics.json` | 規則で数えた指標（`analyze.ts`）: `outcome {completed, completion_min}`（終わりまで進んだか）, `goals[] {name, reached, at_min}`（目的を果たしたか）, `virtual {date, start, end, elapsed_min}`, `cut?`（予定した所まで動かなかったときだけ。下）, `rates {app_errors, app_error_rate, outside_target_rate, retries}`, `memory {notes, rereads, reread_ratio /* 読み直し ÷ 全部の手 */, alternation_loops /* 交互ループの数 */, alternation_reads /* ループの中の読み直し */}`, `ai_stand_in {calls, cost_usd}`, `absence {<actor>: {unable_min /* 欠勤で動けなかった仮想の分 */, held_mails}}`（欠勤が無ければ `{}`。分岐の Run は分岐の時刻から数える）, `llm`, `steps`, `browser_ops`, `actor_blocked`, `app_signals`, `friction_signals`, `driver_signals`, `mails`, `files`, `infra` ほか |
 | `digest.md` | 規則で拾った摩擦の候補（Judge の判定は Run の `digest.md`） |
 | `judge.json` | この試行の Judge の判定（§4 の `TrialJudgement`） |
 | `resolved_world.json` / `scenario.json` | 使った World（解決済みの commit・イメージ）と Scenario。spec の世界を同じ状態で作り直すのに使う |
@@ -87,7 +87,7 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 | `ai_request` / `ai_reply` | 対象アプリの中の AI（代役）への依頼と返事 |
 | `actor_blocked` / `llm_retry` | 記録の仕組みの側の詰まり（返事の形・ref の誤りなど）/ LLM の呼び直し |
 | `repeated_action` / `no_visible_change` / `same_screen_dwell` / `screen_changed_while_waiting` | 同じ手の繰り返し・押しても画面が変わらない・同じ画面に居続けた・待つ間に画面が変わった |
-| `say` / `note_written` | 人どうしの発言（`to` = 話しかけた相手、`heard_by` = 声が届いた人、`absent[]` = 欠勤で聞けなかった人。居なければ無い）/ 自分のメモ（作業の記憶） |
+| `say` / `note_written` | 人どうしの発言（`to` = 話しかけた相手、`heard_by` = 声が届いた人。手を止めたとは限らない、`absent[]` = 欠勤で聞けなかった人。居なければ無い）/ 自分のメモ（作業の記憶） |
 | `goal_reached` | 目標（`goals`）に初めて達した |
 | `work_time` | 仕事を始めるきっかけになった操作の記録。`actor`（操作した人）、`name`（仕事）、`people`（本人を含む参加者）、`start`・`end`（予定の開始・終了時刻）、`minutes`（所要分数） |
 | `actor_woke` | `behavior: reactive` の Actor が、メール・声かけで起きた（`actor, unread, heard`）。起きていない間は手を打たない（LLM を呼ばない） |
@@ -107,11 +107,23 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 
 デスクトップの手（`kind: desktop` の Workstation だけ。`src/core/actions.ts`）: `gui_open {target}`・`gui_look {query?（名前の絞り込み、またはセル範囲 `A1:H20`）, max_nodes?}`・`gui_click {ref}`・`gui_type {text}`・`gui_key {key}`・`gui_save`・`gui_windows`・`gui_shot`。画面の写真は、ブラウザーの手と同じ `screenshots/NNN-<actor>.jpg`（画面が変わったとき・失敗したとき）。`gui_look` の結果（窓の一覧と部品の要約）は `result` の文に入る。ref（`a1`…）は直近の `gui_look` の間だけ有効で、古い ref は `BAD_REF`、押せなかったときは `GUI_ERROR`（`action_result.error_code`）。`metrics.json` の `desktop_ops {total, ok, success_rate, failed_by_code, avg_rtt_ms, by_action: {gui_*: {total, ok}}}` が、`action_result.kind: "desktop"` の成功率を数える（デスクトップの無い試行は `total: 0`）。`digest.md` にも 1 行出る。
 
+### 2.3 予定した所まで動かなかった 1 日（`cut`）
+
+上限（`limit:*`）か人の手（`aborted`）で打ち切られた試行と、先に止まった人（`actor_step_cap`・`actor_gave_up`）のいる試行の `metrics.json` にだけ付く。どの時刻まで動いたかは `virtual.end`、なぜ止まったかは `stop_reason`。
+
+`cut {until, missed[] {id, at, kind, to[], subject?}, people[] {actor, at}}`
+
+- `until`: 予定した終わりの時刻（`stop.at`）。
+- `missed[]`: 時刻の決まっている出来事のうち、届かなかった物。条件（`when`）の出来事は、起きるはずだったかが決まらないので入れない。
+- `people[]`: その日より先に止まった人と、止まった時刻。
+
+`cut` のある試行で達していない目標は「しなかった」とは言えない。`digest.md` も同じ `cut` から書く。
+
 ## 3. `summary.json`（Run）
 
 `run_id, world, scenario, runs, concurrency, concurrency_reason, wall_ms, serial_wall_ms_estimate`、`stopped?`（途中で止めた Run だけ `true`。始めていなかった試行は `trials[]` に入らない）、
 `memory {host_total_mb, host_free_start_mb, host_free_min_mb, containers_peak_mb, samples}`、`budget? {limit_usd, spent_usd}`（`--max-run-cost-usd` を付けたとき。上限に達して始めなかった試行は `stop_reason: limit:max_run_cost_usd`）、
-`trials[] {run_id, trial, stop_reason, out_dir, steps, llm_error_steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min}`、
+`trials[] {run_id, trial, stop_reason, out_dir, steps, llm_error_steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min, cut? /* §2.3 に、止まった時刻 at を足した物 */}`、
 `totals {llm_calls, cost_usd, ai_stand_in_cost_usd, ai_stand_in_calls, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens}`。
 
 1 つの Run に、同じ World の違う Scenario の試行が並ぶことがある（`intake` のいくつかの 1 日）。`scenario` は 1 つ目の名前で、試行ごとの Scenario は `trial-NN/scenario.json`。まとまり・見直し・手間と疲れ・目標の割合・課題の回数 `n` は、同じ名前の Scenario の回だけで数える。
@@ -183,7 +195,8 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 | `outside_target_rate` | 対象外の URL への移動 ÷ ブラウザーの手 |
 | `retries_total`, `retries_per_trial[]` | 同じ手を続けて繰り返した回数（wait を除く） |
 | `actor_blocked_rate` | 記録の仕組みの側の詰まり ÷ 全部の手 |
-| `goals[] {name, reached, n, rate}` | 目標ごとの、達した試行の数と割合 |
+| `goals[] {name, reached, n, rate, cut?}` | 目標ごとの、達した試行の数と割合。`cut` は、達していない試行のうち途中で止まった数（しなかったとは言えない） |
+| `cuts[]?` | 予定した所まで動かなかった試行（§2.3 の `cut` に `trial, at, stop_reason` を足した物）。無ければ、全部が最後まで動いた |
 | `notes_total`, `reread_ratio` | 自分のメモの数・同じメール/ファイルの読み直し ÷ 読む手（`read_mail` + `read_file`）。Phase 1 の報告の「読み直し 10〜18%」は ÷ 全部の手（各試行の `metrics.json` の `memory.reread_ratio`）で、分母が違う |
 | `alternation_loops`, `alternation_reads` | 交互ループ（同じ Actor が 2 つの読み先を A,B,A,B… と往復して読み直した）の数・その中の読み直しの数（全試行の合計） |
 | `cost {actor_usd, ai_stand_in_usd, judge_usd, spec_usd, doubts_usd /* 決まりの迷い */, total_usd, per_trial_usd[]}` | 費用（USD。`cli` は claude が返す換算額、`api` は単価の表からの計算） |
@@ -358,7 +371,7 @@ branch {
 | 値 | 動き |
 |---|---|
 | `active` | 自分から動き続ける（Phase 1 までと同じ） |
-| `reactive` | メールか声かけ（`say`）が届くまで何もしない（LLM を呼ばない）。届いたら起きて（`actor_woke`）、対応が済んだら `finish` で寝る。依頼の出し手・承認者のように、返事をするだけの人に使う。対象のアプリ（Pleiad）の使い方の答え・ヒントは書かない（`initial_knowledge` には、その人の立場と、頼んだ内容・伝えたことだけ） |
+| `reactive` | メールか、自分あて・全員あての声かけ（`say`）が届くまで何もしない（LLM を呼ばない）。ほかの人あての声では、名前が出たときだけ起きる。届いたら起きて（`actor_woke`）、対応が済んだら `finish` で寝る。依頼の出し手・承認者のように、返事をするだけの人に使う。対象のアプリ（Pleiad）の使い方の答え・ヒントは書かない（`initial_knowledge` には、その人の立場と、頼んだ内容・伝えたことだけ） |
 
 **`mail_exists` の条件**（`stop.when` と `events[].when`）。`from` / `to` は完全一致（大文字小文字は無視。`to` は cc も見る）、`subject` は部分一致。足したもの:
 

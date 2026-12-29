@@ -11,6 +11,7 @@ import { docker } from "./infra/docker.ts";
 import { projectName } from "./infra/compose.ts";
 import { loadCheckpoint } from "./checkpoint.ts";
 import { needsContainers, resolveWorld, type ResolvedWorld } from "./load.ts";
+import type { Cut } from "./core/analyze.ts";
 import type { Scenario } from "./core/schema.ts";
 import { runSimulation, type RunOptions, type TrialSummary } from "./run.ts";
 
@@ -41,7 +42,7 @@ export interface RunsSummary {
   /** まとまりの費用の上限（指定したとき）。analyze はこの続きから評価役の分を数える。 */
   budget?: { limit_usd: number; spent_usd: number };
   memory: { host_total_mb: number; host_free_min_mb: number; host_free_start_mb: number; containers_peak_mb: number | null; samples: number };
-  trials: (TrialSummary & { status: "ok" | "error"; error?: string; completed: boolean; completion_min: number | null })[];
+  trials: (TrialSummary & { status: "ok" | "error"; error?: string; completed: boolean; completion_min: number | null; /** 予定した所まで動かなかったとき。at は止まった時刻。 */ cut?: Cut & { at: string } })[];
   totals: { llm_calls: number; cost_usd: number; ai_stand_in_cost_usd: number; ai_stand_in_calls: number; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number };
 }
 
@@ -136,7 +137,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
         const s = await runSimulation({ ...o, scenario: scenarios[Math.floor((k - first - 1) / o.runs)], outDir: tdir, runId, trial: k, imagesReady: true, log: (m) => say(`[${name}] ${m}`) });
         const m = JSON.parse(fs.readFileSync(path.join(tdir, "metrics.json"), "utf8"));
         const failed = s.script_failures?.length ? { status: "error" as const, error: `台本の手が失敗: ${s.script_failures.join(" / ").slice(0, 800)}` } : { status: "ok" as const };
-        results.push({ ...s, ...failed, completed: m.outcome.completed, completion_min: m.outcome.completion_min });
+        results.push({ ...s, ...failed, completed: m.outcome.completed, completion_min: m.outcome.completion_min, ...(m.cut ? { cut: { at: m.virtual.end.slice(0, 5), ...m.cut } } : {}) });
         say(`[runs ${id}] ${name} 終わり: ${s.stop_reason} 手数 ${s.steps} ${s.llm_error_steps ? '⚠ ' : ''}AI の失敗で決められなかった手 ${s.llm_error_steps} $${s.cost_usd}${failed.status === "error" ? ` ${failed.error}` : ""}`);
       } catch (e) {
         const msg = String((e as Error).message ?? e).slice(0, 800);

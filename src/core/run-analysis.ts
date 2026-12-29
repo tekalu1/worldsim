@@ -1,5 +1,5 @@
 // Run（N 試行）の分析: 試行ごとの分析 → 評価役 → 再現の手順（渡されれば）→ 数の集計。置き場の口だけで読み書きする。
-import { analyzeStore, type Metrics } from "./analyze.ts";
+import { analyzeStore, cutText, type Cut, type Metrics } from "./analyze.ts";
 import { burdenLines, summarizeBurden, type BurdenSummary } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
@@ -32,7 +32,9 @@ export interface RunAggregate {
   retries_per_trial: number[];
   actor_blocked_rate: number | null;
   /** 目標ごとの、達した試行の割合。終わりの条件を満たした割合（completion_rate）とは別。 */
-  goals: { name: string; reached: number; n: number; rate: number }[];
+  goals: { name: string; reached: number; n: number; rate: number; /** 達していない回のうち、途中で止まっていて、しなかったとは言えない回。 */ cut?: number }[];
+  /** 予定した所まで動かなかった試行。無ければ、全部が最後まで動いた。 */
+  cuts?: (Cut & { trial: number; at: string; stop_reason: string })[];
   notes_total: number;
   reread_ratio: number | null;
   /** メール・ファイルを A,B,A,B… と往復して読み直したループの数・その中の読み直しの数（全試行の合計）。 */
@@ -83,6 +85,7 @@ export function aggregate(runId: string, ms: Metrics[], j: RunJudgement | null, 
   const actorCost = ms.reduce((a, m) => a + m.llm.cost_usd, 0);
   // m.llm.cost_usd は試行の合計（Actor + AI の代役）。Actor の分は AI の代役を引く
   const actorOnly = actorCost - aiCost;
+  const cuts = ms.flatMap((m, i) => (m.cut ? [{ trial: m.trial ?? i + 1, at: m.virtual.end.slice(0, 5), stop_reason: m.stop_reason, ...m.cut }] : []));
   const judgeUsd = j?.llm.cost_usd ?? 0;
   const specUsd = sp?.llm?.cost_usd ?? 0;
   return {
@@ -102,9 +105,11 @@ export function aggregate(runId: string, ms: Metrics[], j: RunJudgement | null, 
     retries_per_trial: ms.map((m) => m.rates.retries),
     actor_blocked_rate: steps ? round(blocked / steps) : null,
     goals: [...new Set(ms.flatMap((m) => m.goals.map((g) => g.name)))].map((name) => {
-      const had = ms.flatMap((m) => m.goals.find((g) => g.name === name) ?? []), reached = had.filter((g) => g.reached).length;
-      return { name, reached, n: had.length, rate: round(reached / had.length) };
+      const had = ms.flatMap((m) => m.goals.filter((g) => g.name === name).slice(0, 1).map((g) => ({ ...g, cut: m.cut }))), reached = had.filter((g) => g.reached).length;
+      const cut = had.filter((g) => !g.reached && g.cut).length;
+      return { name, reached, n: had.length, rate: round(reached / had.length), ...(cut ? { cut } : {}) };
     }),
+    ...(cuts.length ? { cuts } : {}),
     notes_total: ms.reduce((a, m) => a + m.memory.notes, 0),
     reread_ratio: reads ? round(rr / reads) : null,
     alternation_loops: ms.reduce((a, m) => a + (m.memory.alternation_loops ?? 0), 0),
@@ -192,9 +197,10 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   L.push(`# Friction Digest — ${g.run_id}（${g.n} 試行）`);
   L.push("");
   L.push(`- World: ${g.world} / Scenario: ${g.scenario}`);
+  for (const c of g.cuts ?? []) L.push(`- **最後まで動いていない**（trial ${c.trial}）: ${cutText(c, name)}`);
   L.push(`- 完了: ${g.n} 回中 ${g.completed} 回（完了時間の中央値 ${g.completion_min_median ?? "-"} 分。各試行: ${g.completion_min.map((x) => x ?? "未完").join(", ")}）`);
   L.push(`- HTTP/JS エラー率: ${pct(g.app_error_rate)}（${g.app_errors}/${g.browser_ops}）/ 対象外への逸脱率: ${pct(g.outside_target_rate)} / やり直し: ${g.retries_total}（${g.retries_per_trial.join(", ")}）/ actor_blocked: ${pct(g.actor_blocked_rate)}`);
-  if (g.goals.length) L.push(`- 目標に達した試行: ${g.goals.map((x) => `${x.name} ${x.n} 回中 ${x.reached} 回`).join(" / ")}`);
+  if (g.goals.length) L.push(`- 目標に達した試行: ${g.goals.map((x) => `${x.name} ${x.n} 回中 ${x.reached} 回${x.cut ? `（${x.cut} 回は途中で止まり、分からない）` : ""}`).join(" / ")}`);
   L.push(`- 読み直し: ${pct(g.reread_ratio)}（読む手のうち、読んだことのあるものをもう一度読んだ割合）/ 往復して読み直したループ: ${g.alternation_loops}（その中の読み直し ${g.alternation_reads}）`);
   L.push(`- 費用: 計 $${g.cost.total_usd}（Actor $${g.cost.actor_usd} / AI の代役 $${g.cost.ai_stand_in_usd} / Judge $${g.cost.judge_usd} / spec $${g.cost.spec_usd}${g.cost.doubts_usd ? ` / 決まりの迷い $${g.cost.doubts_usd}` : ""}）`);
   L.push(`- Judge: ${j.model}。根拠（facts の id）を確かめられなかった判定は採っていない（${j.trials.reduce((s, t) => s + t.rejected.length, 0)} 件）。`);
@@ -239,7 +245,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   for (const i of open) {
     const c = a.clusters.find((x) => x.id === i.cluster);
     const size = i.size.unit === "trials" ? "" : sizeText(i.size, i.n); // 起きた回は、題の後にもう書いてある
-    L.push("", `### ${i.id}. ${i.title} — ${i.seen ? `[${SEEN_TEXT[i.seen]}] ` : ""}${i.kind === "doubt" && !i.trials.length ? "この試行では誰も通らなかった" : i.seen && !i.trials.length ? "この試行では起きなかった" : occurrenceText({ ...(c && String(i.trials) === String(c.trials) ? c : { k: i.trials.length, n: i.n }) })}（${[ISSUE_KIND_TEXT[i.kind], size].filter(Boolean).join("、")}）`, "");
+    L.push("", `### ${i.id}. ${i.title} — ${i.seen ? `[${SEEN_TEXT[i.seen]}] ` : ""}${i.kind === "doubt" && !i.trials.length ? "この試行では誰も通らなかった" : i.seen && !i.trials.length ? (g.cuts ? "途中で止まった 1 日があり、起きるかは分からない" : "この試行では起きなかった") : occurrenceText({ ...(c && String(i.trials) === String(c.trials) ? c : { k: i.trials.length, n: i.n }) })}（${[ISSUE_KIND_TEXT[i.kind], size].filter(Boolean).join("、")}）`, "");
     if (i.actor || i.work) L.push(`- 困る人・仕事: ${[i.actor && name(i.actor), i.work && `「${i.work}」`].filter(Boolean).join("、")}`);
     // 評価役だけが見つけたものは、下に根拠の全部が出る
     const what = i.title === c?.title ? "" : measured(i.evidence);
