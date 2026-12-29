@@ -109,7 +109,15 @@ export class ClaudeCliProvider implements LlmProvider {
   }
 
   dispose(): void {
-    fs.rmSync(this.cwd, { recursive: true, force: true });
+    // Windows では、止めた直後の claude が少しの間フォルダーを放さない（rmSync の maxRetries は、このときやり直さない）
+    for (let left = 20; ; left--) {
+      try {
+        return fs.rmSync(this.cwd, { recursive: true, force: true });
+      } catch (e) {
+        if (!left) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+      }
+    }
   }
 
   complete(req: LlmRequest): Promise<LlmResult> {
