@@ -6,7 +6,8 @@ import { askJson } from "./judge-json.ts";
 import { pool } from "./pool.ts";
 import { extractJson } from "./actions.ts";
 import { computeMetrics, readRunMeta, type Metrics } from "./analyze.ts";
-import { burdenLines, compareBurden, hasPace, readWork, type BurdenResult } from "./burden.ts";
+import { burdenLines, hasPace, readWork } from "./burden.ts";
+import { compareBurden, type BurdenResult } from "./burden-compare.ts";
 import { extractCauseKey, type CauseHints } from "./cause-key.ts";
 import { requireJudged, trialStores, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
@@ -98,9 +99,9 @@ export interface CompareResult {
   trials: { a: number; b: number };
   /** 入れ替えてよいか。text は判定の文、rows はその下に並べる行。ほかの値だけから decide() で作り直せる。 */
   decision: { result: "yes" | "no" | "check" | "unknown"; text: string; rows: DecisionRow[] };
-  metrics: (MetricDiff & { verdict: Better; p: number; more_runs?: number | null })[];
+  metrics: (MetricDiff & { verdict: Better; /** 検定しない数（手間と疲れ）には無い。 */ p?: number; more_runs?: number | null })[];
   goals: GoalRow[];
-  /** 手間と疲れの、理由と内訳（判定は metrics の burden と同じ）。人の時間が記録に無ければ無い。 */
+  /** 手間と疲れの判定・理由・数えた量（metrics の burden と同じ判定）。人の時間が記録に無ければ無い。 */
   burden?: BurdenResult;
   frictions: IssueRow[];
   match: { method: MatchOutcome["method"]; model?: string; provider?: string; cost_usd: number; decisions?: MatchDecision[]; groups?: MatchOutcome["groups"] };
@@ -378,6 +379,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   let checksB: TrialRecheck[] = [];
   let matched: MatchOutcome;
   let listed: FrictionDiff[];
+  let burden: BurdenResult | undefined;
   try {
     if (llm) {
       collect(aStore, issues(A));
@@ -441,6 +443,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
         unknown: all.reduce((x, t) => x + t.results.filter((r) => r.result === "unknown").length, 0),
       };
     }
+    if ([...trialsA, ...trialsB].every(hasPace)) burden = await compareBurden(trialsA.map((t) => readWork(t)), trialsB.map((t) => readWork(t)), llm && { llm, model: o.model, concurrency: o.concurrency });
   } finally {
     llm?.dispose?.();
   }
@@ -506,14 +509,13 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
     return { ...m, ...(verdict !== "unclear" ? { better: verdict === "better" ? ("b" as const) : ("a" as const) } : {}), p: round(numberTests[i].p, 4), verdict };
   });
 
-  // 手間と疲れは、用件ごとの量をそろえてから合計の 1 本で比べる（burden.ts）。ほかの数とは分けて判定する
-  const burden = [...trialsA, ...trialsB].every(hasPace) ? compareBurden(trialsA.map((t) => readWork(t)), trialsB.map((t) => readWork(t))) : undefined;
+  // 手間と疲れの重さは AI の判断で決まり、数の大小では決めない（burden-compare.ts）
   if (burden) {
-    const sure = burden.verdict === "a" || burden.verdict === "b";
+    const { verdict, reasons } = burden;
     metrics.push({
-      ...metric("burden", burden.a.total, burden.b.total, sure ? burden.reasons.map((r) => r.text).join(" ／ ") : burden.verdict === "same" ? "どの回どうしの差も 5% 以内で、差は無い" : "まだ言えない"),
-      p: round(burden.p, 4),
-      verdict: burden.verdict === "b" ? "worse" : burden.verdict === "a" ? "better" : "unclear",
+      ...metric("burden", burden.a.total, burden.b.total, { a: "", b: "", same: "負担は変わらない", unclear: "見比べるたびに答えが変わる", unchecked: "見比べていない（AI を使わない指定）" }[verdict] || reasons.map((r) => r.title).join(" ／ ")),
+      ...(verdict === "a" || verdict === "b" ? { better: verdict === "a" ? ("b" as const) : ("a" as const) } : {}),
+      verdict: verdict === "b" ? "worse" : verdict === "a" ? "better" : "unclear",
     });
   }
 
@@ -721,12 +723,13 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   for (const m of r.metrics) L.push(`| ${BETTER_LABEL[m.verdict]}${m.more_runs !== undefined ? "<br>" + moreText(m.more_runs) : ""} | ${METRIC_LABEL[m.name] ?? m.name}${m.note ? `<br><small>${m.note}</small>` : ""} | ${fmt(m.a)} | ${fmt(m.b)} | ${fmt(m.delta)} |`);
   L.push("");
   if (r.burden) {
-    const { verdict } = r.burden;
+    const { verdict, asked } = r.burden;
     L.push("## 手間と疲れ");
     L.push("");
-    L.push(`**${verdict === "same" ? "差は無い。" : verdict === "unclear" ? "どちらが重いかは、まだ言えない。" : `${verdict.toUpperCase()} の方が重い。`}**`);
+    L.push(`**${{ a: "A の方が重い。", b: "B の方が重い。", same: "差は無い。", unclear: "どちらが重いかは、まだ言えない。", unchecked: "見比べていない（AI を使わない指定）。" }[verdict]}**`);
     L.push("");
-    for (const x of r.burden.reasons) L.push(`- ${x.minutes ? `B−A ${x.minutes > 0 ? "+" : ""}${x.minutes} 分: ` : ""}${cell(x.text)}`);
+    for (const x of r.burden.reasons) L.push(`- **${cell(x.title)}**: ${cell(x.text)}`, ...x.quotes.map((q) => `  - 引用: 「${cell(q)}」`));
+    if (asked) L.push("", `見比べた AI: ${asked.model}、${asked.calls} 回、$${asked.cost_usd}（A が重い ${asked.votes.a}、B が重い ${asked.votes.b}、同じ ${asked.votes.same}）`);
     for (const side of ["a", "b"] as const) L.push("", `${side.toUpperCase()} の内訳:`, "", ...burdenLines(r.burden[side]));
     L.push("");
   }
@@ -739,7 +742,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   );
   if (r.target) L.push(`- 指定課題 ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);
   L.push(`- 「差がある」は、割合は Fisher の正確な検定、数は順位の和の並べ替え検定で、まとめて比べる分を補正して決める（偶然の差を差と言う割合は、合わせて ${Math.round((Q_RATES + Q_NUMBERS) * 100)}% 以下）。`);
-  if (r.burden) L.push(`- 手間と疲れは、両側で同じ物を渡された用件の量を中央値にそろえてから、合計だけを別に検定する（基準 ${Q_NUMBERS}）。係数と人の速さの幅のどこを取っても向きが同じときだけ、重いと言う。`);
+  if (r.burden) L.push("- 手間と疲れは、渡された物の全部・人の 1 日の並び・数えた量を AI に見せ、A と B の並べ方を入れ替えて同じ回数ずつ聞く。入れ替えても同じ答えのときだけ、重い・同じと言う。渡された物が全く同じなら聞かない。渡した中身を引いていない理由は捨てる。");
   L.push(`- 「言い切るには」は、今の割合のまま起き続けるとして、${Math.round(POWER * 100)}% の確からしさで差を言える回数。`);
   const merged = r.frictions.filter((f) => f.match);
   if (merged.length) {
