@@ -403,6 +403,7 @@ function blank() {
 /** 次の Run に、いま開いている職場とその 1 日を選ぶ */
 function choose() {
   const r = rowOf(state.intake);
+  if (r && r.days.length && state.llm === 'scripted') state.llm = 'claude'; // 資料から作った職場には、台本が無い
   state.world = r && r.days.length ? idOf(r.name) : null;
   state.scenario = r && r.days.length ? idOf(r.name, V.day + 1) : null;
 }
@@ -412,7 +413,6 @@ function arrive(was) {
   if (isLack()) { V.tab = 'place'; return; }
   if (D.state !== 'done' || !D.place) return;
   yaml = null;
-  if (state.llm === 'scripted') state.llm = 'claude'; // 資料から作った職場には、台本が無い
   choose();
   const n = state.intake;
   setTimeout(() => {
