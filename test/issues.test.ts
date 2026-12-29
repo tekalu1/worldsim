@@ -7,9 +7,9 @@ import test from "node:test";
 import { findBurdens } from "../src/core/burden-find.ts";
 import type { DoubtReport } from "../src/core/doubts.ts";
 import { awayAt, checker, type Event } from "../src/core/issue-check.ts";
-import { findIn, readTrial, type TrialRecord } from "../src/core/issue-finds.ts";
+import { findIn, lostIn, readTrial, type TrialRecord } from "../src/core/issue-finds.ts";
 import { buildIssues, order, rulesOf, sizeText, type Issue, type Size, type Weighed } from "../src/core/issues.ts";
-import type { RunJudgement } from "../src/core/judge.ts";
+import type { Finding, RunJudgement } from "../src/core/judge.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
 import { personOf, withNames, withoutIds, withoutMail, type Named } from "../src/core/names.ts";
@@ -378,6 +378,46 @@ test("まとまりと記録の課題を合わせても、題の言うことが�
   const again = (trial: number, fact: string) => ({ key: "c1", trial, result: "occurred", facts: [fact], reason: "" });
   Object.assign(j.clusters[0], { n: 4, rechecks: [again(2, factOf(records[1], "sato")), again(3, factOf(records[2], "takahashi")), again(4, "f9999")] });
   assert.deepEqual(find(records, j).map((i) => [i.title, i.trials]), [["承認が遅れて発注が止まった", [1, 2]]]);
+});
+
+test("評価役の課題で失った時間は、その課題が無ければ要らなかった分だけを数え、画面の数字と並べる値を同じ測りから出す", async () => {
+  const table = (floor: number) => list("申請書", 5).replaceAll("円", `円（${floor} 階で使う）`);
+  const redo = async (second: string) => {
+    const r = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", table(1)), write("申請書", second)] });
+    const steps = r.steps.filter((s) => (s.action as { type: string }).type === "write_file").map((s) => s.step);
+    return { r, steps, typed: steps.map((n) => r.steps.find((s) => s.step === n)!.pace!.type / 60_000) };
+  };
+  const lost = (r: TrialRecord, steps: number[], more: object = {}) => lostIn(r, finding({ steps, evidence: { facts: [], screenshots: [] }, ...more }) as unknown as Finding);
+  const { r, steps, typed } = await redo(table(2));
+  assert.ok(typed[0] >= 10 && typed[1] >= 10, String(typed));
+  assert.deepEqual(lost(r, [steps[0]]), { wait: 0, type: 0, copy: 0, find: 0 }, "はじめに書いた時間は、間違えなくても要る");
+  assert.ok(Math.abs(lost(r, steps).type - typed[1]) < 1, "全部の行を書き直したら、書き直した方の時間");
+  assert.equal(lost(r, [steps[1]], { effect: "minor" }).type, 0, "小さな引っかかりの手が、たまたま書き直しだった");
+  assert.ok(lost(r, steps, { effect: "minor" }).type > 0, "挙げた物どうしの書き直し");
+  const more = await redo(`${table(1)}\n${table(3).replaceAll("品目", "追加")}`);
+  assert.equal(lost(more.r, more.steps).type, 0, "書き足しただけ");
+
+  const both = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", list("申請書", 5)), write("台帳", list("台帳", 5))] });
+  const [first, second] = both.steps.filter((s) => (s.action as { type: string }).type === "write_file").map((s) => s.step);
+  const twice = { work_process_kind: "duplicate_or_rework" };
+  assert.deepEqual([lost(both, [first], twice).copy, lost(both, [second]).copy], [0, 0]);
+  assert.ok(lost(both, [first, second], twice).copy >= 10, "もう一度書いた方だけ");
+
+  const shown = (steps: number[], effect: string) => find([r], judged({ steps, facts: [], kind: "miscommunication", more: { effect } })).find((i) => i.cluster)!.size;
+  assert.deepEqual(shown(steps, "detour"), { of: "type", value: Math.round(lost(r, steps).type), unit: "min" });
+  assert.deepEqual(shown([steps[0]], "detour"), { of: "blocked", value: 1, unit: "trials" }, "測れなければ、時間を言わない");
+  // 起きた割合が同じなら、測れた時間・目的に届かなかった・間違えただけ、の順
+  const j = judged({ steps, facts: [], kind: "miscommunication" });
+  const [cluster] = j.clusters;
+  const one = (id: string, effect: string, steps: number[], kind: string) => {
+    j.trials[0].findings.push(finding({ actor: "sato", cause: "work_process", work_process_kind: kind, effect, steps, evidence: { facts: [], screenshots: [] } }) as unknown as Finding);
+    return { ...cluster, id, title: id, members: [{ trial: 1, index: j.trials[0].findings.length - 1 }], trials: [1] };
+  };
+  const read = r.steps.find((s) => s.actor === "sato")!.step;
+  j.clusters = [one("間違い", "detour", [steps[0]], "miscommunication"), one("届かない", "goal_not_reached", [read], "miscommunication"), { ...cluster, id: "書き直し", title: "書き直し" }];
+  const all = find([r], j);
+  assert.deepEqual(all.map((i) => i.cluster), ["書き直し", "届かない", "間違い"]);
+  assert.ok(Math.abs(all[2].weight! * lost(r, steps).type - 1) < 0.01, "棒の長さも、同じ値から");
 });
 
 test("AI が 1 日を見て挙げた負担は、測った量を大きさにして課題にする。同じ量をもう挙げていれば、説明だけ添える", async () => {

@@ -130,14 +130,14 @@ Finding {
   title, signature,                       // signature = 試行をまたいで見比べる短い名前
   cause: "app_ux" | "system_error" | "work_process" | "simulation_artifact",   // simulation_artifact は模擬の都合。課題の数に入れない
   work_process_kind?: "miscommunication" | "waiting_for_confirmation" | "person_dependency" | "workaround" | "duplicate_or_rework",
-  severity: "high" | "medium" | "low",    // Phase 2c: Judge は書かない。effect と、記録から数えた手数・時間で、こちらが決める
+  severity: "high" | "medium" | "low",    // Phase 2c: Judge は書かない。effect と、挙げた手の数・記録で測った失った時間で、こちらが決める
   effect?: "goal_not_reached" | "needed_help" | "detour" | "minor" | "screen_only",
   actor, steps: number[],
   evidence { facts: string[] /* facts.jsonl の id。1 つ以上 */, screenshots: string[], time, quotes?: string[] },
   observed /* 事実から言えること */, actor_view /* Actor の考え（主観） */, impact,
   root_cause, fix,                        // 何がそうさせたか（1 件に 1 つ）と、防ぐために変える 1 つのこと。まとめるかはこの 2 つで決める
   asks?: {to, text}[],                    // 現場の誰に、何を聞けば確かめられるか
-  detour?: { steps, minutes },            // steps に挙げた手の数と、その手に使った仮想の分（同じ Actor の次の手までの時間の合計）
+  detour?: { steps, minutes },            // steps に挙げた手の数と、失った時間（分）。その課題が無ければ要らなかった時間だけで、測れなければ 0
   severity_basis?: string,                // 重さをどの基準で決めたか（文）
   severity_by_judge?: "high" | "medium" | "low",   // Judge が書いた重さが基準と違ったときだけ残す（古い Judge の出力を読んだとき）
   revision?: { before, reason },          // 訂正した項目の元の値（分割時は分割前の本文）と理由。訂正後は各項目に反映
@@ -153,7 +153,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 - まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。複数試行のとき、模擬の都合を除き、初回に挙がらなかった試行を見直す。
 - `members` は初回の指摘。見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
-- **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・遠回りの時間が 10 分以上。`medium` = 遠回りの手数が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。
+- **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・失った時間が 10 分以上。`medium` = 挙げた手が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。失った時間は、課題の一覧に出す大きさと同じ測り（`issue-finds.ts` の `lostIn`）で、待った・書き直した・同じ中身をもう一度書いた・答えの無い所を探した時間のうち、一番長いもの。間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。
 - **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。候補の `steps` が空なら、根拠の事実が起きた手で補う。
 - **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を画像として渡し（CLI は `--input-format stream-json`、API は base64 の image）、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
 - **cause_key**: Compare のために、cause・画面/対象・要素・仕組みから作る鍵。オンボーディングのモーダル・送信ボタンの被り・ログイン方法・実在しないメール id・足りない世界の情報・AI の代役の文面などは規則で同じ鍵にし、当てはまらないものは signature/title を正規化した fallback にする。`work_process` は言葉の規則に当てず、いつも fallback にする。

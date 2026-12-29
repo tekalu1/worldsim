@@ -19,7 +19,6 @@ import {
   describeEnd,
   describeTarget,
   judgeTrial,
-  measureDetour,
   mergeByHandoff,
   renderTimeline,
   verifyFindings,
@@ -28,6 +27,7 @@ import {
   type TrialJudgement,
 } from "../src/judge.ts";
 import type { LlmProvider, LlmRequest } from "../src/llm/types.ts";
+import type { TrialRecord } from "../src/core/issue-finds.ts";
 import type { ActorStepRecord, FactBase } from "../src/core/records.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-j2c-"));
@@ -88,44 +88,40 @@ test("長い記録でも考え・入力値・失敗した操作をすべて残�
 
 // ---------- 重さ ----------
 
-test("measureDetour: 挙げた手を打ってから同じ人の次の手までの時間を足す。次の手が無い手は 0", () => {
-  const steps = [st(1, "a", "click"), st(2, "b", "click"), st(3, "a", "click", {}, { t: 4 * MIN }), st(4, "a", "click", {}, { t: 10 * MIN })];
-  // a: 手 1（t=1 分）→ 次は手 3（4 分）= 3 分、手 3 → 手 4（10 分）= 6 分、手 4 は次が無い
-  assert.deepEqual(measureDetour([1, 3, 4], steps), { steps: 3, minutes: 9 });
-  assert.deepEqual(measureDetour([1, 1, 99], steps), { steps: 1, minutes: 3 }, "重複と無い手は数えない");
-});
+/** 重さを決めるのに読む所だけの記録。書いた物は無い。 */
+const weight = (f: Pick<Finding, "effect" | "steps" | "actor">, steps: ActorStepRecord[]) =>
+  decideSeverity({ ...f, evidence: { facts: [], screenshots: [] } } as unknown as Finding, { steps, flow: { messages: [] }, trace: { people: [...new Set(steps.map((s) => s.actor))].map((id) => ({ id })), productions: [], exposures: [], segments: [], cases: [], until: steps.at(-1)!.t } } as unknown as TrialRecord);
 
 /** tanaka の手が 1 分おきに 30 手ある記録（手 n は n 分）。 */
 const thirty = () => Array.from({ length: 30 }, (_, i) => st(i + 1, "tanaka", "click"));
 
-test("decideSeverity: 3 分 40 秒・16 手の遠回りは、目的に届いたなら medium（high にしない）", () => {
+test("decideSeverity: 16 手の遠回りでも、失った時間が 10 分に届かなければ medium（high にしない）", () => {
   const steps = Array.from({ length: 30 }, (_, i) => st(i + 1, "tanaka", "click", {}, { t: i * 14_000 }));
-  const s = decideSeverity({ effect: "detour", steps: Array.from({ length: 16 }, (_, i) => i + 1), actor: "tanaka" }, steps);
+  const s = weight({ effect: "detour", steps: Array.from({ length: 16 }, (_, i) => i + 1), actor: "tanaka" }, steps);
   assert.equal(s.severity, "medium");
   assert.equal(s.detour.steps, 16);
-  assert.ok(s.detour.minutes < 10);
-  assert.match(s.basis, /16 手/);
+  assert.match(s.basis, /挙げた手 16・失った時間 0 分/);
 });
 
-test("decideSeverity: 遠回りが 10 分以上なら high。3 手未満なら low", () => {
+test("decideSeverity: 失った時間が 10 分以上なら high。手と手の間が空いただけの時間は数えない", () => {
   const steps = thirty();
-  assert.equal(decideSeverity({ effect: "detour", steps: [1, 12], actor: "tanaka" }, steps).severity, "low", "2 手・2 分");
-  assert.equal(decideSeverity({ effect: "detour", steps: [1, 2], actor: "tanaka" }, steps).severity, "low");
-  assert.equal(decideSeverity({ effect: "minor", steps: [1, 2, 3], actor: "tanaka" }, steps).severity, "medium", "effect が minor でも数字が 3 手以上なら medium");
+  assert.equal(weight({ effect: "detour", steps: [1, 12], actor: "tanaka" }, steps).severity, "low", "待っても書き直してもいない 2 手");
+  assert.equal(weight({ effect: "detour", steps: [1, 2], actor: "tanaka" }, steps).severity, "low");
+  assert.equal(weight({ effect: "minor", steps: [1, 2, 3], actor: "tanaka" }, steps).severity, "medium", "effect が minor でも数字が 3 手以上なら medium");
   const slow = [st(1, "a", "wait"), st(2, "a", "wait", {}, { t: 12 * MIN }), st(3, "a", "click", {}, { t: 13 * MIN })];
-  assert.equal(decideSeverity({ effect: "detour", steps: [1], actor: "a" }, slow).severity, "high", "1 手でも 11 分待ったなら high");
+  assert.equal(weight({ effect: "detour", steps: [1], actor: "a" }, slow).severity, "high", "1 手でも 11 分待ったなら high");
 });
 
 test("decideSeverity: goal_not_reached は、その後ほとんど動いていないときだけ high。まだ動いているなら数字で決める", () => {
   const steps = thirty();
   // 手 28 が最後の摩擦。その後 2 手だけ → high
-  assert.equal(decideSeverity({ effect: "goal_not_reached", steps: [27, 28], actor: "tanaka" }, steps).severity, "high");
+  assert.equal(weight({ effect: "goal_not_reached", steps: [27, 28], actor: "tanaka" }, steps).severity, "high");
   // 手 3〜5 が摩擦で、その後 25 手も動いている → 3 手の遠回りで medium
-  const s = decideSeverity({ effect: "goal_not_reached", steps: [3, 4, 5], actor: "tanaka" }, steps);
+  const s = weight({ effect: "goal_not_reached", steps: [3, 4, 5], actor: "tanaka" }, steps);
   assert.equal(s.severity, "medium");
   assert.match(s.basis, /25 手動いている/);
   // 手が挙がっていないものは確かめられない（high にしない）
-  const none = decideSeverity({ effect: "goal_not_reached", steps: [], actor: "tanaka" }, steps);
+  const none = weight({ effect: "goal_not_reached", steps: [], actor: "tanaka" }, steps);
   assert.equal(none.severity, "medium");
   assert.match(none.basis, /確かめられない/);
 });
@@ -133,8 +129,8 @@ test("decideSeverity: goal_not_reached は、その後ほとんど動いてい�
 test("decideSeverity: needed_help は、聞く・頼む操作（say / send_mail）があるときだけ high", () => {
   const withSay = thirty();
   withSay[9] = st(10, "tanaka", "say", { to: "sato", text: "教えて" });
-  assert.equal(decideSeverity({ effect: "needed_help", steps: [8, 9], actor: "tanaka" }, withSay).severity, "high", "挙げた手のあと 3 手以内の say も数える");
-  assert.equal(decideSeverity({ effect: "needed_help", steps: [3, 4], actor: "tanaka" }, thirty()).severity, "low", "頼む操作が無ければ、2 手の遠回りとして low");
+  assert.equal(weight({ effect: "needed_help", steps: [8, 9], actor: "tanaka" }, withSay).severity, "high", "挙げた手のあと 3 手以内の say も数える");
+  assert.equal(weight({ effect: "needed_help", steps: [3, 4], actor: "tanaka" }, thirty()).severity, "low", "頼む操作が無ければ、2 手の遠回りとして low");
 });
 
 test("buildWorkTimeline: 待ちや画面を見るだけの手は省き、失敗した手と欠勤は残す", () => {
@@ -343,7 +339,7 @@ function trialOnDisk(): string {
   fs.writeFileSync(path.join(d, "run_meta.json"), JSON.stringify({ trial: 1, stop_reason: "stop_condition" }));
   fs.writeFileSync(
     path.join(d, "resolved_world.json"),
-    JSON.stringify({ world: { actors: [{ id: "tanaka", name: "田中", role: "企画", goal: "g" }], infrastructure: { services: { pleiad: { kind: "pleiad", repo: "/x" }, mail: { kind: "mailpit" }, shared: { kind: "shared_folder" } } } } }),
+    JSON.stringify({ world: { actors: [{ id: "tanaka", name: "田中", role: "企画", goal: "g" }], infrastructure: { workstations: {}, services: { pleiad: { kind: "pleiad", repo: "/x" }, mail: { kind: "mailpit" }, shared: { kind: "shared_folder" } } } } }),
   );
   return d;
 }
@@ -444,10 +440,10 @@ test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）�
   const j = await judgeTrial(d, llm, "m", { outDir: out, visualCheck: false });
   assert.equal(j.findings.length, 1);
   const f = j.findings[0];
-  assert.equal(f.severity, "low", "2 手・数分の遠回りは low");
+  assert.equal(f.severity, "low", "2 手の遠回りは low");
   assert.equal(f.severity_by_judge, "high", "Judge が書いた重さは残す");
-  // 手 20（sato）→ 22 が 2 分、手 21（tanaka）→ 23 が 2 分
-  assert.deepEqual(f.detour, { steps: 2, minutes: 4 });
+  // 待っても書き直してもいないので、失った時間は言わない
+  assert.deepEqual(f.detour, { steps: 2, minutes: 0 });
   assert.equal(f.cause, "simulation_artifact");
   assert.equal(f.cause_check?.result, "changed");
   assert.deepEqual(j.fixes, { severity_changed: 1, cause_changed: 1 });
