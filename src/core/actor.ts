@@ -17,6 +17,8 @@ export interface HeardRecord {
   from: string;
   to?: string;
   text: string;
+  /** ほかの人に向けた声が、耳に入った時刻。この声では起きない。 */
+  aside?: number;
 }
 
 export interface RunContext {
@@ -196,6 +198,9 @@ function findPerson(world: World, called: string): World["actors"][number] | und
   return hit.length === 1 ? hit[0] : undefined;
 }
 
+/** 文の中で、その人の名前（名字だけ・下の名前だけも）が呼ばれているか。1 文字の部分は、ほかの語に当たるので見ない。 */
+const namedIn = (text: string, name: string) => [name, ...name.split(/\s+/).filter((x) => x.length > 1)].some((x) => text.includes(x));
+
 export class ActorRuntime implements EngineActor {
   readonly id: string;
   private system: string;
@@ -331,22 +336,24 @@ export class ActorRuntime implements EngineActor {
         }
       }
     }
-    const heard = ctx.heard.get(this.id)?.splice(0) ?? [];
+    const voices = ctx.heard.get(this.id) ?? [];
     // 返事をするだけの人（reactive）: 読んでいないメールも声かけも無ければ、考えずに寝る。届いたら起きて、finish するまで対応する
     if (this.actor.behavior === "reactive" && !this.engaged) {
       const check = this.nextCheck !== undefined && now >= this.nextCheck;
-      if (!check && unread === 0 && heard.length === 0) return this.rest(now);
+      if (!check && unread === 0 && voices.every((h) => h.aside)) return this.rest(now);
       if (check) {
         this.waited = true;
         this.lastResult = "定期確認の時刻です。アプリを開いて、新しい仕事があるか確かめてください。";
         this.resultOf = this.resultGap = this.lastRead = undefined;
       }
       this.engaged = true;
-      ctx.log.fact(now, "actor_woke", { actor: this.id, unread, heard: heard.length });
+      ctx.log.fact(now, "actor_woke", { actor: this.id, unread, heard: voices.length });
     }
+    const heard = voices.splice(0);
     let reading = this.reading ?? noPace();
     if (newMail.length) reading = addPace(reading, this.pacer.read(newMail.map((m) => m.subject).join("\n"), "list", this.seen));
-    for (const h of heard) reading = addPace(reading, this.pacer.speak(h.text));
+    // ほかの人あての声は、手を動かしている間や待っている間に耳に入っている
+    for (const h of heard) if (!h.aside) reading = addPace(reading, this.pacer.speak(h.text));
     // 待ちから戻ったら、開いていた画面を見直す（look を何度も挟まなくても、変化に気づける）
     let screenChanged = false;
     if (this.waited && this.lastBrowser) {
@@ -644,11 +651,14 @@ export class ActorRuntime implements EngineActor {
         const missed = absent.filter((l) => !ls.length || l.id === target?.id).map((l) => l.name);
         const note = missed.length ? `（${missed.join("、")}は席にいません）` : "";
         if (!ls.length) return { ok: true, kind: "say", text: note || "（声が届く範囲に誰もいない）" };
+        // 相手が聞いているなら、手を止めるのはその人と、名前の出た人だけ。ほかの人には聞こえていて、次に手を打つときに目に入る
+        const answered = ls.some((l) => l.id === target?.id);
         for (const l of ls) {
+          const aside = answered && l.id !== target?.id && !namedIn(a.text, l.name);
           const q = ctx.heard.get(l.id) ?? [];
-          q.push({ fact: said.id, from: this.actor.name, ...(a.to ? { to: l.id === target?.id ? "あなた" : (target?.name ?? a.to) } : {}), text: a.text });
+          q.push({ fact: said.id, from: this.actor.name, ...(a.to ? { to: l.id === target?.id ? "あなた" : (target?.name ?? a.to) } : {}), text: a.text, ...(aside ? { aside: now } : {}) });
           ctx.heard.set(l.id, q);
-          ctx.wake(l.id);
+          if (!aside) ctx.wake(l.id);
         }
         return { ok: true, kind: "say", text: `${ls.map((l) => l.name).join("、")}に伝えました。${note}` };
       }
