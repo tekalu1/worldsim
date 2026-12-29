@@ -561,6 +561,12 @@ test("しなかったことは、記録に 1 つも無いと確かめられた�
   assert.deepEqual(lines({ ...talk, trace: { ...talk.trace, gaps: [{ actor: "takahashi", from: 0, to: Infinity, what: "omitted" }] } }, due, sent("sato", "takahashi", { about: "納期" })), [["申請書", "佐藤から高橋への連絡に「納期」が無い", "納期: 金曜"], 0]);
   assert.deepEqual(lines(talk, due, sent("sato", "takahashi", { about: "申請書" }), sent("sato", "takahashi", { about: "合計" })), [["申請書", "納期: 金曜"], 2]);
   assert.deepEqual(lines(talk, due, sent("sato", "takahashi", { before: fact })), [["申請書", "「申請書」を書く前に、佐藤から高橋への連絡が無い", "納期: 金曜"], 0]);
+  // 1 つの事実が、見た連絡と書いた物の両方を指していれば、引用で決まった物に付ける
+  const seen = talk.trace.exposures.find((e) => e.actor === "sato" && e.place.kind === "mail")!.source.facts[0];
+  const both = { ...talk, trace: { ...talk.trace, productions: talk.trace.productions.map((p) => (p.source.facts.includes(fact) ? { ...p, source: { ...p.source, facts: [...p.source.facts, seen] } } : p)) } };
+  const silent = { ...sent("takahashi", "sato"), fact: seen };
+  assert.deepEqual(lines(both, { ...due, fact: seen }, silent), [["申請書", "高橋から佐藤への連絡が無い", "納期: 金曜"], 0]);
+  assert.deepEqual(lines(both, silent), [["備品の申請", "高橋から佐藤への連絡が無い"], 0]);
   // 席を離れた仕事に相手の名前があれば、そこで伝えたかもしれない
   const call = { ...talk, facts: [...talk.facts, { ...talk.facts[0], id: "f9999", type: "work_time", actor: "takahashi", name: "佐藤に電話する" }] } as TrialRecord;
   assert.deepEqual(lines(call, sent("takahashi", "sato")), [1]);

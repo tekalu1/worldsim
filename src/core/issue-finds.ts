@@ -273,12 +273,15 @@ export function quotedIn(r: TrialRecord, shows: Shown[]): { found: Quoted[]; mis
     return q;
   };
   let missed = 0;
+  /** 事実ごとの、引用で決まった物。 */
+  const cited = new Map<string, Quoted>();
   for (const { fact, quote, key } of shows) {
     if (!clean(quote)) continue;
     // 指した行に無ければ、その文が初めに出てくる物から取る
-    const e = at(fact).find(has(quote)) ?? all.find(has(quote));
-    if (e) put(e, quote, key);
-    else missed++;
+    const near = at(fact).find(has(quote)), e = near ?? all.find(has(quote));
+    const q = e && put(e, quote, key);
+    if (!q) missed++;
+    else if (near && !cited.has(fact)) cited.set(fact, q);
   }
   // 「無い」と言うのは、ほかの引用にある言葉が、名指しされた物に 1 度も出てこないときだけ
   const told = found.map((q) => ({ q, text: q.lines.map((l) => clean(l.text)).join("\n") }));
@@ -296,7 +299,8 @@ export function quotedIn(r: TrialRecord, shows: Shown[]): { found: Quoted[]; mis
     const e = undone.did === "open" ? openable(r, things, undone.to, at(fact)) : at(fact)[0];
     const until = undone.before ? at(undone.before).find((x): x is Production => "status" in x) : undefined;
     const text = e && undoneIn(r, undone, e.place, until, (word) => told.some((x) => x.text.includes(clean(word))));
-    if (text) nothing(put(e, ""), text);
+    // 1 つの手で聞いて話すことがある。送らなかったことは、同じ事実からの引用がある物に付ける
+    if (text) nothing((undone.did === "send" && cited.get(fact)) || put(e, ""), text);
     else missed++;
   }
   return { found: found.map((q) => ({ ...q, lines: q.lines.slice(0, LINES) })).filter((q) => q.lines.length).sort(inTime), missed };
