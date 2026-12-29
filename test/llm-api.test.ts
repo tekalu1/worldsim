@@ -100,7 +100,7 @@ test("analyze は 429 の試行を分母に入れず失敗で終了し、次は�
     fs.mkdirSync(d);
     fs.writeFileSync(path.join(d, "facts.jsonl"), JSON.stringify({ id: "f1", type: "run_started", t: 0 }));
     fs.writeFileSync(path.join(d, "actors.jsonl"), "");
-    fs.writeFileSync(path.join(d, "run_meta.json"), JSON.stringify({ record_version: 3, trial, goals: [], run_id: "example", virtual_start_ms: 0, virtual_end_ms: 0, cost_usd: 0 }));
+    fs.writeFileSync(path.join(d, "run_meta.json"), JSON.stringify({ record_version: 2, trial, goals: [], run_id: "example", virtual_start_ms: 0, virtual_end_ms: 0, cost_usd: 0 }));
   }
   const analyze = () => promisify(execFile)(process.execPath, [fileURLToPath(new URL("../src/cli.js", import.meta.url)), "analyze", dir, "--specs", "none"], {
     env: { ...process.env, WORLDSIM_LLM: "api", WORLDSIM_ANTHROPIC_API_KEY: KEY, WORLDSIM_ANTHROPIC_BASE_URL: api.baseUrl },

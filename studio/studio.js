@@ -1207,7 +1207,8 @@ function renderIssue({ rv, is }, again) {
   body.dataset.show = tab;
   if (tab === 'ev' || tab === 'next') {
     drawnIssue = key;
-    const e = is.evidence, rule = ruleOf(rv, e);
+    // 描き方を知らない形（ほかの版の分析）は、絵の無い課題と同じに、関わった手を並べる
+    const e = is.evidence && FIG[is.evidence.type] ? is.evidence : null, rule = ruleOf(rv, e);
     const seen = e ? null : evCache.get(rv.id + '|' + is.id + '|');
     if (!e && !seen) { drawnIssue = ''; loadIssueEvidence(rv, is); }
     const clause = state.clause && rule ? rule.clauses.find((c) => c.id === state.clause) : null, asks = (clause && clause.asks) || is.asks;

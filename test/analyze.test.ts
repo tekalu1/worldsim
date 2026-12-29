@@ -22,7 +22,7 @@ const meta = (over: Partial<RunMeta> = {}): RunMeta => ({
   cost_usd: 0.004,
   limits: {},
   app_commit: "0123456789abcdef",
-  record_version: 3,
+  record_version: 2,
   goals: [],
   infra: { up_to_ready_ms: 3000 },
   ...over,

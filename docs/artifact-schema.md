@@ -4,9 +4,8 @@
 記録に入る URL のトークン（`?token=`）と `Bearer` は、書くときに `***` に伏せる（`src/core/records.ts` の `maskSecrets`）。
 **例外: `checkpoints/`（§8）は世界の状態そのもの（Pleiad のトークン・メール本文を含む）で、伏せていない。共有・commit しない。**
 
-**記録の版 3**（`run_meta.json` の `record_version: 3`。版の無い・合わない記録は「古い形で読めない」の誤りになる。古い記録との互換は作らない）:
+**記録の版 2**（`run_meta.json` の `record_version: 2`。版の無い・合わない記録は「古い形で読めない」の誤りになる。古い記録との互換は作らない）:
 
-- 版 3: `analysis.json` の課題の根拠 `rule {doc, clause}` を、文書の中の文 `source {doc, at, quote}` に広げた。
 - `run_meta.json`: `record_version`・`goals[]`（Scenario の目標の名前）を足した。`pleiad_commit` / `pleiad_image` は `app_commit` / `app_image` に変えた。
 - `metrics.json`: `goals[] {name, reached, at_min}` を足した。`simulation_artifact` は `actor_blocked` に変えた（事実の型も同じ）。
 - `facts.jsonl`: `goal_reached {goal}` を足した。`say` に `to`（話しかけた相手。World の人なら id、当てはまらなければ書かれたまま、全員に向けたものは null）を足した。
