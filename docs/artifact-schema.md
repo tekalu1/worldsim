@@ -4,8 +4,9 @@
 記録に入る URL のトークン（`?token=`）と `Bearer` は、書くときに `***` に伏せる（`src/core/records.ts` の `maskSecrets`）。
 **例外: `checkpoints/`（§8）は世界の状態そのもの（Pleiad のトークン・メール本文を含む）で、伏せていない。共有・commit しない。**
 
-**記録の版 2**（`run_meta.json` の `record_version: 2`。版の無い・合わない記録は「古い形で読めない」の誤りになる。古い記録との互換は作らない）:
+**記録の版 3**（`run_meta.json` の `record_version: 3`。版の無い・合わない記録は「古い形で読めない」の誤りになる。古い記録との互換は作らない）:
 
+- 版 3: `analysis.json` の課題の根拠 `rule {doc, clause}` を、文書の中の文 `source {doc, at, quote}` に広げた。
 - `run_meta.json`: `record_version`・`goals[]`（Scenario の目標の名前）を足した。`pleiad_commit` / `pleiad_image` は `app_commit` / `app_image` に変えた。
 - `metrics.json`: `goals[] {name, reached, at_min}` を足した。`simulation_artifact` は `actor_blocked` に変えた（事実の型も同じ）。
 - `facts.jsonl`: `goal_reached {goal}` を足した。`say` に `to`（話しかけた相手。World の人なら id、当てはまらなければ書かれたまま、全員に向けたものは null）を足した。
@@ -192,7 +193,8 @@ IssueView {
   issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */,
             size: {of, value, unit /* of ごとに 1 つ。時間が測れない blocked は trials（起きた回の数） */}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
             trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */, note? /* AI が 1 日を見て書いた、その回で起きていることの説明 */: {trial, text},
-            weight? /* 並べるのに使った値を、1 番を 1 とした割合。前の版の分析か、1 番の値が 0 なら無い */ }[],  // 並びは出す順
+            weight? /* 並べるのに使った値を、1 番を 1 とした割合。1 番の値が 0 なら無い */,
+            seen? /* 資料から作った職場だけ。run 動かして・paper 資料に・both 両方・elsewhere よそで */, paper? /* 資料の中の同じ困りごと */: {doc, at, quote}[], guess? /* 根拠が触れている、推測で置いた物 */: string[], folded? /* 後ろにまとめるもの */ }[],  // 並びは出す順
   rules: { doc, clauses: {id, text, words? /* text の中の位置 */, level: 0..3, scene?, ways?, asks?}[] }[],  // 迷いを調べたときだけ
   days: { trial, actor, acts: {from, to, act, title, steps}[], interrupts, dues, strain: {t, v /* 1 が疲れの無いとき */}[] }[],  // 人の時間が記録にあるときだけ
 }
@@ -503,3 +505,18 @@ DoubtReport {
   llm: { raters: string[], writer, calls, cost_usd }
 }
 ```
+
+## 15. 資料から作った職場（`.worldsim/intake/<名前>/`）
+
+| ファイル | 中身 |
+|---|---|
+| `sources/<id>.txt` | 文字にした原文の控え |
+| `sources.jsonl` | 資料 1 件ずつ: `id, title, type(file/mail/chat/event/ticket/url), at, got_by, about(own/other), use(inside/outside), date, sha256, by?(person), unread?(読めなかった理由)` |
+| `claims.jsonl` | 言えること 1 件ずつ: `id, kind(person/role/task/message/document/rule/time/place/trouble), text, status(fact/guess/unknown), from[{source, at, quote}], why?, by(ai/person)`。`fact` は引用を 1 つ以上持つ |
+| `names.json` | 実在の名前 → 架空の名前 |
+| `world.yaml`・`scenario.yaml` | 作った職場。`worldsim run` にそのまま渡せる |
+| `basis.json` | World・Scenario の項目（例 `events[0].at`）→ `{text, status, from[], why?, by}` |
+| `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・推測で置いた連絡と書類 `guesses`・動かせない範囲 `cannot`（名前は架空）。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
+| `sent.jsonl` | AI に送った記録: `at, to, what, sources[], chars` |
+
+**`sources/`・`sources.jsonl`・`claims.jsonl`・`names.json`・`sent.jsonl` には実在の名前が入る。共有・commit しない。** Run のフォルダーの記録は架空の名前だが、仕事の中身から職場が分かりうるので、同じに扱う。

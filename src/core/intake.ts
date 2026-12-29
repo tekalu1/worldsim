@@ -1,0 +1,188 @@
+// 職場の資料から言えることを並べ、事実か推測かを決める所。AI の返事はここを通ってから使う（AI への聞き方は intake-ask.ts、置き場は src/intake.ts）。
+import type { Scenario, World } from "./schema.ts";
+import { wordsAt } from "./shows.ts";
+
+/** 資料 1 件。中身は別に持つ。 */
+export interface Source {
+  id: string;
+  /** 取り込んだフォルダーからの相対パス。 */
+  title: string;
+  type: "file" | "url" | "mail" | "chat" | "event" | "ticket";
+  /** 元の場所。 */
+  at: string;
+  got_by: "person" | "fetch" | "client" | "read";
+  /** own: 自分の職場の話。other: よその職場の話。 */
+  about: "own" | "other";
+  /** inside: 職場の中で回っている物。outside: 職場について書いた物（職場の人には見せない）。 */
+  use: "inside" | "outside";
+  date: string | null;
+  sha256: string;
+  /** about・use・type を人が直した。作り直しても、その値を使う。 */
+  by?: "person";
+  /** 読めなかった理由。あれば、この資料からは何も取っていない。 */
+  unread?: string;
+}
+
+export const CLAIM_KINDS = ["person", "role", "task", "message", "document", "rule", "time", "place", "trouble"] as const;
+export type ClaimKind = (typeof CLAIM_KINDS)[number];
+export type Status = "fact" | "guess" | "unknown";
+/** 資料の中の場所と、そこに書いてある文。 */
+export interface Quote { source: string; at: string; quote: string }
+export interface Claim { id: string; kind: ClaimKind; text: string; status: Status; from: Quote[]; why?: string; by: "ai" | "person" }
+
+/** AI が資料から拾った、確かめる前の 1 件。 */
+export interface RawClaim { kind: ClaimKind; text: string; source: string; quotes: string[] }
+
+const lineOf = (text: string, at: number) => `${text.slice(0, at).split("\n").length} 行目`;
+
+/** 引用を原文の文字にそろえる。空白と改行のほかに 1 字でも違えば null。 */
+export function locate(text: string, quote: string): { at: string; quote: string } | null {
+  const w = wordsAt(text, quote);
+  return w ? { at: lineOf(text, w[0]), quote: text.slice(...w) } : null;
+}
+
+/** 引用が合わないか、よその職場の話なら、ここで推測に決まる。残りは、引用から言えるかを別の呼び出しで確かめる（settle）。 */
+export function checkQuotes(raw: RawClaim[], sources: Source[], texts: Map<string, string>): Claim[] {
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  return raw.map((r, i) => {
+    const found = r.quotes.map((q) => locate(texts.get(r.source) ?? "", q));
+    const from = found.flatMap((f) => (f ? [{ source: r.source, ...f }] : []));
+    const why = !from.length || from.length < found.length ? "引用が原文に無い" : byId.get(r.source)?.about === "other" ? "よその職場の資料から" : undefined;
+    return { id: `c${i + 1}`, kind: r.kind, text: r.text, status: why ? "guess" : "fact", from, ...(why ? { why } : {}), by: "ai" };
+  });
+}
+
+/** 引用だけを見て言えなかったものを、推測にする。 */
+export function settle(claims: Claim[], said: Map<string, boolean>): Claim[] {
+  return claims.map((c) => (c.status === "fact" && c.by !== "person" && !said.get(c.id) ? { ...c, status: "guess", why: "引用だけからは言えない" } : c));
+}
+
+/** 職場を作るのに要るのに、資料のどこにも無いもの。 */
+export function unknowns(claims: Claim[]): Claim[] {
+  const NEED: [ClaimKind[], string][] = [[["person", "role"], "どの役割の人がいるか"], [["rule"], "決まり"], [["time"], "仕事が始まる・終わる時刻と、連絡が届く時刻"], [["message"], "どんな連絡が届くか"], [["place"], "人の居る場所"]];
+  return NEED.filter(([kinds]) => !claims.some((c) => kinds.includes(c.kind) && c.status !== "unknown")).map(([kinds, what], i) => ({ id: `u${i + 1}`, kind: kinds[0], text: what, status: "unknown", from: [], why: "資料に書いていない", by: "ai" }));
+}
+
+// ---- 名前の置き換え ----
+
+export type NameKind = "person" | "org" | "mail" | "phone" | "number" | "address";
+export interface NameUse { text: string; kind: NameKind }
+const FAKE_PEOPLE = ["青木", "石田", "上野", "江口", "大森", "川上", "木下", "黒田", "小島", "坂本", "清水", "須藤", "高木", "千葉", "辻", "寺田", "永井", "西村", "野口", "橋本", "平田", "藤井", "本田", "松井", "宮崎", "村田", "森田", "安田", "山下", "横山", "吉川", "和田"];
+const PATTERNS: [NameKind, RegExp][] = [["mail", /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g], ["phone", /(?<![\d-])0\d{1,4}[-(（ ]\d{1,4}[-)） ]\d{3,4}(?!\d)/g]];
+
+/** 実在の名前 → 架空の名前。形で分かるもの（メール・電話）は、AI が拾い漏らしてもここで拾う。 */
+export function fakeNames(found: NameUse[], texts: string[], kept: Record<string, string> = {}): Record<string, string> {
+  const all = texts.join("\n");
+  const uses = [...found, ...PATTERNS.flatMap(([kind, re]) => [...all.matchAll(re)].map((m) => ({ text: m[0], kind })))].map((u) => ({ ...u, text: u.text.trim() })).filter((u) => u.text && all.includes(u.text));
+  const map: Record<string, string> = { ...kept };
+  const free = FAKE_PEOPLE.filter((n) => !all.includes(n) && !Object.values(map).includes(n));
+  const count: Record<string, number> = {};
+  const next = (kind: NameKind) => (count[kind] = (count[kind] ?? Object.keys(kept).length) + 1);
+  // 長い名前から決め、短い呼び方（名字だけなど）は同じ人の架空の名前にそろえる
+  for (const { text, kind } of uses.sort((a, b) => b.text.length - a.text.length)) {
+    if (map[text]) continue;
+    const longer = kind === "person" || kind === "org" ? Object.keys(map).find((k) => k.startsWith(text) || k.replace(/\s/g, "") === text) : undefined;
+    map[text] = longer ? map[longer]
+      : kind === "person" ? (free.shift() ?? `人物${next(kind)}`)
+      : kind === "org" ? `${String.fromCharCode(64 + (((next(kind) - 1) % 26) + 1))}社`
+      : kind === "mail" ? `person${next(kind)}@example.test`
+      : kind === "phone" ? `00-0000-${String(next(kind)).padStart(4, "0")}`
+      : kind === "address" ? `架空の住所${next(kind)}` : `番号${next(kind)}`;
+  }
+  return map;
+}
+
+/** 架空の名前に替える。1 文字の名前は、漢字の言葉の一部でないときだけ替える。 */
+export function masker(names: Record<string, string>): (text: string) => string {
+  const keys = Object.keys(names).sort((a, b) => b.length - a.length);
+  if (!keys.length) return (t) => t;
+  const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(keys.map((k) => (k.length === 1 ? `(?<!\\p{Script=Han})${quote(k)}(?=様|氏|課長|部長|係長|主任|先生|\\P{Script=Han}|$)` : quote(k))).join("|"), "gu");
+  return (t) => t.replace(re, (m) => names[m]);
+}
+
+// ---- 根拠 ----
+
+/** 職場の項目 1 つの根拠。text は、組み立てたときの項目の中身（後で人が直したかを見る）。 */
+export interface Basis { text: string; status: Status; /** 言えること・資料の id。 */ from: string[]; why?: string; by: "ai" | "person" }
+
+/** World・Scenario の、根拠の要る項目。 */
+export function itemsOf(world: World, scenario: Scenario): Record<string, string> {
+  const out: Record<string, string> = {};
+  world.actors.forEach((a, i) => {
+    out[`actors[${i}]`] = `${a.name}（${a.role}）がいる`;
+    out[`actors[${i}].goal`] = `${a.name}（${a.role}）の仕事: ${a.goal}`;
+    a.initial_knowledge.forEach((k, n) => (out[`actors[${i}].initial_knowledge[${n}]`] = k));
+    a.constraints.forEach((k, n) => (out[`actors[${i}].constraints[${n}]`] = k));
+  });
+  world.topology.locations.forEach((l, i) => (out[`topology.locations[${i}]`] = `場所: ${l.name}${l.description ? `（${l.description}）` : ""}`));
+  for (const [id, s] of Object.entries(world.infrastructure.services)) (((s as { files?: { path: string; content?: string }[] }).files) ?? []).forEach((f, i) => (out[`services.${id}.files[${i}]`] = `書類「${f.path}」\n${f.content ?? ""}`));
+  (world.work_time ?? []).forEach((w, i) => (out[`work_time[${i}]`] = `「${w.name}」に ${w.minutes} 分かかる`));
+  out.start = `仕事は ${scenario.start} に始まる`;
+  out.stop = `仕事は ${scenario.stop.at} に終わる`;
+  (scenario.goals ?? []).forEach((g, i) => (out[`goals[${i}]`] = `仕事: ${g.name}`));
+  scenario.events.forEach((e, i) => {
+    const { kind, ...rest } = e.action as Record<string, unknown> & { kind: string };
+    const who = world.actors.find((a) => a.id === rest.actor)?.name;
+    const title = String(rest.subject ?? rest.path ?? (who ? `${who}の${kind === "absence" ? "留守" : "戻り"}` : kind));
+    if (e.at) out[`events[${i}].at`] = `「${title}」は ${e.at} に起きる`;
+    out[`events[${i}]`] = kind === "mail" ? `${rest.from_name ?? rest.from} から「${rest.subject}」という連絡が届く: ${rest.body}` : who ? `${who}が${kind === "absence" ? "留守にする" : "戻る"}` : `${kind}: ${JSON.stringify(rest)}`;
+  });
+  return out;
+}
+
+/** 根拠を確かめる。人が直した・足した項目は、根拠を「人」にする。根拠の無い項目は missing に出す。 */
+export function checkBasis(items: Record<string, string>, basis: Record<string, Basis>, edited: boolean): { basis: Record<string, Basis>; missing: string[] } {
+  const out: Record<string, Basis> = {}, missing: string[] = [];
+  for (const [path, text] of Object.entries(items)) {
+    const b = basis[path];
+    if (edited && b?.text !== text) out[path] = { text, status: "fact", from: [], by: "person" };
+    else if (!b || (b.by !== "person" && (b.status === "fact" ? !b.from.length : !b.why))) missing.push(path);
+    else out[path] = b;
+  }
+  return { basis: out, missing };
+}
+
+// ---- 漏れの検査 ----
+
+const squeeze = (s: string) => s.replace(/[\s「」『』、。,.]/g, "");
+const LEAK_CHARS = 12;
+
+/** 職場について書いた資料の困りごとが、作った物の中に書いてある所。職場の中の資料にも同じ文があるものは、漏れではない。 */
+export function leaks(claims: Claim[], sources: Source[], texts: Map<string, string>, made: string): Claim[] {
+  const outside = new Set(sources.filter((s) => s.use === "outside").map((s) => s.id));
+  const inside = squeeze(sources.filter((s) => s.use === "inside").map((s) => texts.get(s.id) ?? "").join("\n"));
+  const target = squeeze(made);
+  return claims.filter((c) => c.kind === "trouble" && c.from.some((f) => {
+    if (!outside.has(f.source)) return false;
+    const q = squeeze(f.quote);
+    if (q.length < LEAK_CHARS) return q.length > 3 && target.includes(q) && !inside.includes(q);
+    return Array.from({ length: q.length - LEAK_CHARS + 1 }, (_, i) => q.slice(i, i + LEAK_CHARS)).some((w) => target.includes(w) && !inside.includes(w));
+  }));
+}
+
+// ---- 課題の一覧に渡す物 ----
+
+/** 資料に書いてある困りごと 1 件。文と引用は架空の名前に替えてある。 */
+export interface PaperTrouble { id: string; text: string; about: Source["about"]; from: (Quote & { title: string })[]; status: Status; /** 2 つの資料の食い違い。 */ conflict?: boolean }
+export interface PaperReport {
+  troubles: PaperTrouble[];
+  /** 推測で置いた連絡・書類。event は Scenario の出来事の id、file は共有フォルダーの中のパス。 */
+  guesses: { text: string; ask: string; event?: string; /** 連絡の件名。 */ subject?: string; file?: string }[];
+  /** 今の模擬では動かせない仕事。 */
+  cannot: { what: string; why: string }[];
+  /** 困りごと → 動かして見つけた課題の題。評価が終わった後に付ける。 */
+  matches?: { trouble: string; issue: string | null }[];
+}
+
+/** 文の中の時間の長さ（分）。時刻（10 時 30 分）と、いつの話か（30 分前・5 分以内）は入れない。 */
+function lengthsIn(text: string): number[] {
+  const half = text.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
+  return [...half.matchAll(/(?:(\d+(?:\.\d+)?)\s*時間(半)?)?\s*(?:(?<!時\s*)(?<![\d.])(\d+(?:\.\d+)?)\s*分)?(?!前|後|以内|まで)/g)].map((m) => Number(m[1] ?? 0) * 60 + (m[2] ? 30 : 0) + Number(m[3] ?? 0)).filter((n) => n > 0);
+}
+
+/** 困りごとで失った時間（分）。困りごとの文と引用の両方にある長さだけを使う（引用だけにある、会議の長さなどは数えない）。無ければ null。 */
+export function minutesLost(text: string, quotes: string): number | null {
+  const quoted = lengthsIn(quotes), both = lengthsIn(text).filter((n) => quoted.includes(n));
+  return both.length ? Math.max(...both) : null;
+}

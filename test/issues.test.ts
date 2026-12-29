@@ -626,7 +626,7 @@ test("迷いは、文書の順に並べて印と読み方を付ける。答え�
   const { issues } = buildIssues([await trial([ORDER], { sato: [{ mail: "備品の申請" }] })], NONE, REPORT);
   assert.deepEqual(issues.map((i) => [i.kind, i.title, i.trials.length, i.n]), [["doubt", "「課長の了承」が、2 通りに読める", 0, 1]]);
   assert.ok(!("weight" in issues[0]), "失った分を言えなければ、欄を入れない");
-  assert.deepEqual(issues[0].evidence, { type: "rule", doc: "購入のきまり", clause: "r2" });
+  assert.deepEqual(issues[0].evidence, { type: "source", doc: "購入のきまり", at: "r2", quote: REPORT.rules.find((r) => r.id === "r2")!.doubt!.quote });
 });
 
 test("analyze に決まりの文書を渡すと、迷いを課題と digest.md に足し、次の分析でも使う", async () => {

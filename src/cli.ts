@@ -29,6 +29,9 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
   worldsim run --from <run>/<trial>/checkpoints/<id> [--scenario <scenario.yaml>] --out <runs/run_id> [...]
       Checkpoint の世界を初期状態にして、その時刻から Scenario の残りのイベントで続ける（分岐）。--world は要らない（Checkpoint の World）。
       --scenario を省くと分岐元と同じ Scenario。別の Scenario なら、その時刻以降のイベントが流れる
+  worldsim intake <資料のフォルダー> [--out <runs/run_id>] [--name <名前>] [--runs N] [--no-run] [--model sonnet] [--llm api|cli] [--concurrency 3] [--max-run-cost-usd x]
+      職場の資料（UTF-8 の Markdown・テキスト・CSV）から World・Scenario を作り、Docker なしで動かして、課題の一覧まで出す
+      → .worldsim/intake/<名前>/（world.yaml・scenario.yaml・言えることと根拠・送った記録）と runs/intake-<名前>/。--no-run は職場を作るだけ
   worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k] [--rules <決まりの文書>]… [--max-run-cost-usd x]
       Judge → 摩擦のまとまりと再現率 k/N → 再現した摩擦の自動テストを作り、直す前の版で失敗することを確かめる → analysis.json・digest.md
       1 試行のフォルダーを渡すと、規則の集計（metrics.json・digest.md）だけ作り直す
@@ -101,6 +104,8 @@ async function main(): Promise<number> {
       "checkpoint-on": { type: "string", multiple: true },
       "checkpoint-stop": { type: "boolean", default: false },
       from: { type: "string" },
+      name: { type: "string" },
+      "no-run": { type: "boolean", default: false },
       app: { type: "string", multiple: true },
       env: { type: "string", multiple: true },
       "test-only": { type: "boolean", default: false },
@@ -224,6 +229,44 @@ async function main(): Promise<number> {
       throw e;
     }
   }
+  if (cmd === "intake") {
+    const folder = positionals[0];
+    if (!folder) return (console.error("資料のフォルダーが要る\n" + USAGE), 2);
+    const [runs, concurrency] = [values.runs, values.concurrency].map((v) => (v === undefined ? undefined : Number(v)));
+    if ([runs, concurrency].some((n) => n !== undefined && (!Number.isInteger(n) || n < 1))) return (console.error("--runs と --concurrency は 1 以上の整数"), 2);
+    const { intake, IntakeError } = await import("./intake.ts");
+    const { NoAnswerError } = await import("./core/judge-json.ts");
+    const llm = values.llm as RunOptions["llm"];
+    if (llm) process.env.WORLDSIM_LLM = llm; // 評価役も、選んだ送り先だけを使う
+    const budget = values["max-run-cost-usd"] ? new CostBudget(Number(values["max-run-cost-usd"])) : undefined;
+    let made;
+    try {
+      made = await intake(folder, { name: values.name, llm, model: values.model, concurrency, budget });
+    } catch (e) {
+      if (e instanceof IntakeError || e instanceof NoAnswerError) return (console.error(e.message), 2);
+      throw e;
+    }
+    const worldFile = path.join(made.dir, "world.yaml"), scenarioFile = path.join(made.dir, "scenario.yaml");
+    console.error(`読み取り ${Math.round(made.llm.wall_ms / 1000)} 秒・AI ${made.llm.calls} 回・送った量 ${made.llm.sent_chars.toLocaleString("en")} 字`);
+    if (values["no-run"]) return (console.log(`OK: ${worldFile}, ${scenarioFile}`), 0);
+    const { runTrials } = await import("./trials.ts");
+    const { analyzeRun } = await import("./run-analysis.ts");
+    const { SEEN_TEXT, sizeText } = await import("./core/issues.ts");
+    // 作り直した職場の記録を、前の職場の記録と混ぜない
+    const base = path.join("runs", `intake-${path.basename(made.dir)}`);
+    let out = values.out ?? base;
+    for (let n = 2; !values.out && fs.existsSync(out); n++) out = `${base}-${n}`;
+    const s = await runTrials({ world: made.world, baseDir: made.dir, scenario: made.scenario, outDir: out, runs: runs ?? 1, concurrency, llm, budget });
+    if (!s.trials.some((t) => t.status === "ok")) return (console.error(`動かせなかった: ${s.trials.map((t) => t.error).join(" / ")}`), 1);
+    fs.writeFileSync(path.join(out, "intake.json"), JSON.stringify(made.paper, null, 2));
+    const a = await analyzeRun(out, { specs: "none", maxRunCostUsd: budget?.limitUsd });
+    for (const i of (a.issues?.issues ?? []).filter((x) => !x.folded)) console.log(`${i.id}. [${SEEN_TEXT[i.seen ?? "run"]}] ${i.title}${i.trials.length && sizeText(i.size, i.n) ? `（${sizeText(i.size, i.n)}）` : ""}${i.guess ? " ※推測の上" : ""}`);
+    const folded = (a.issues?.issues ?? []).filter((x) => x.folded).length;
+    if (folded) console.log(`資料にあったほかの困りごと ${folded} 件は digest.md に`);
+    for (const x of made.paper.cannot) console.log(`動かせない範囲: ${x.what}（${x.why}）`);
+    console.log(`OK: ${out}/digest.md`);
+    return 0;
+  }
   if (cmd === "list") {
     const { listRuns } = await import("./mcp.ts");
     for (const r of listRuns(path.resolve("runs"))) console.log(`${r.kind.padEnd(7)} ${r.id}${r.trials ? `  試行 ${r.trials}` : ""}${r.scenario ? `  ${r.scenario}` : ""}${r.completed ? `  完了 ${r.completed}` : ""}${r.cost_usd !== undefined ? `  $${r.cost_usd}` : ""}${r.analyzed ? "  分析済み" : ""}`);
@@ -290,6 +333,12 @@ async function main(): Promise<number> {
       checkpoints = values["checkpoint-at"]?.length || values["checkpoint-on"]?.length ? parseCheckpointSpecs(values["checkpoint-at"], values["checkpoint-on"]) : undefined;
     } catch (e) {
       return (console.error((e as Error).message), 2);
+    }
+    const { checkIntakeWorld } = await import("./intake.ts");
+    const paper = values.world ? checkIntakeWorld(values.world, world, scenario) : null;
+    if (paper) {
+      fs.mkdirSync(values.out, { recursive: true });
+      fs.writeFileSync(path.join(values.out, "intake.json"), JSON.stringify(paper, null, 2));
     }
     const error = await startupError({ ...values, containers: needsContainers(world) });
     if (error) return (console.error(error), 2);

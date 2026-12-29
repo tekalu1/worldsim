@@ -534,7 +534,7 @@ async function passIssues(theme) {
       const docs = [...five.evidence.sources, ...five.evidence.outputs.map((o) => o.doc)].flatMap((d) => d.fields);
       eq(`${at}で、引用の全部が出て、決め手の言葉だけに印が付く`, [await page.locator("#fig .fld").allTextContents(), await page.locator("#fig .fld mark").allTextContents()], [docs.map((f) => f.text), docs.map((f) => f.text.slice(...f.words[0]))]);
     };
-    const FIG = { docs: ".cards .card", messages: ".mq .mr", day: ".day .lane .clip", rule: ".rule .rl-l", screen: ".cap img" };
+    const FIG = { docs: ".cards .card", messages: ".mq .mr", day: ".day .lane .clip", source: ".rule .rl-l", screen: ".cap img" };
     const bad = [];
     for (const x of VIEW.issues) {
       await page.click(`#anBody [data-is="${x.id}"]`);

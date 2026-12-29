@@ -5,7 +5,8 @@ import type { DoubtReport } from "./doubts.ts";
 import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
 import { CAUSE_TEXT, causeText, ISSUE_KIND_TEXT, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
 import { readTrial, type TrialRecord } from "./issue-finds.ts";
-import { buildIssues, sizeText, type Issue, type IssueView } from "./issues.ts";
+import type { PaperReport } from "./intake.ts";
+import { buildIssues, sizeText, type Issue, type IssueView, SEEN_TEXT } from "./issues.ts";
 import type { LlmProvider } from "./llm.ts";
 import { personOf, withNames, type Named } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
@@ -139,6 +140,8 @@ export interface AnalyzeStoreOptions extends Omit<JudgeOptions, "outStore"> {
   judge: () => { llm: LlmProvider; model: string };
   /** 決まりの文書から迷う所を探す段。省くと、前に調べた doubts.json があれば使う。 */
   doubts?: () => Promise<DoubtReport<RuleText>>;
+  /** 資料の困りごとと、見つけた課題を合わせる段（資料から作った職場の Run だけで、評価が終わった後に呼ぶ）。 */
+  match?: (paper: PaperReport, issues: { id: string; title: string; note?: string }[]) => Promise<{ trouble: string; issue: string | null }[]>;
   /** 再現の手順を作る段。省くと作らない。 */
   specs?: (judgement: RunJudgement) => Promise<SpecsSummary | null>;
   log?: (m: string) => void;
@@ -155,11 +158,20 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
   const runId = store.label.split(/[\\/]/).filter(Boolean).pop() ?? store.label;
   const doubts = o.doubts ? await o.doubts() : readJson<DoubtReport<RuleText>>(store, "doubts.json");
   const records = trials.map(readTrial);
+  // 資料の困りごとは、判定が全部終わったここで初めて読む
+  let paper = readJson<PaperReport>(store, "intake.json");
+  if (paper && o.match && (!paper.matches || j !== written)) {
+    const { issues } = buildIssues(records, j, doubts);
+    const matches = await o.match(paper, issues.map((i) => ({ id: i.id, title: i.title, note: i.note?.text })));
+    // 番号は並べ直すと変わるので、題で覚える
+    paper = { ...paper, matches: matches.map((m) => ({ ...m, issue: issues.find((i) => i.id === m.issue)?.title ?? null })) };
+    writeJson(store, "intake.json", paper);
+  }
   const works = records.flatMap((r) => r.work ?? []);
   const ag = aggregate(runId, ms, j, sp, doubts?.llm.cost_usd);
-  const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, ...(works.length === records.length ? { burden: summarizeBurden(works) } : {}), issues: buildIssues(records, j, doubts), specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null };
+  const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, ...(works.length === records.length ? { burden: summarizeBurden(works) } : {}), issues: buildIssues(records, j, doubts, paper), specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null };
   writeJson(store, "analysis.json", out);
-  store.write("digest.md", renderRunDigest(store.label, out, j, peopleOf(records)));
+  store.write("digest.md", renderRunDigest(store.label, out, j, peopleOf(records), paper));
   return out;
 }
 
@@ -172,7 +184,7 @@ const testLabel = (status: string) => ({ adopted: "採用（直す前の版で�
 /** 全部の回に出る人。 */
 const peopleOf = (records: TrialRecord[]) => records.flatMap((r) => r.people).filter((p, i, all) => all.findIndex((x) => x.id === p.id) === i);
 
-export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgement, people: Named[] = []): string {
+export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgement, people: Named[] = [], paper?: PaperReport): string {
   const name = (id: string) => personOf(people, id)?.name ?? id;
   const text = (s: string) => withNames(people, s.replace(/\n/g, " "));
   const g = a.aggregate;
@@ -218,25 +230,36 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     if (e?.type === "docs") return `${e.sources.map((d) => `「${d.title}」`).join("")}${e.sources.length ? " → " : ""}${e.outputs.map((o) => `「${o.doc.title}」${o.min} 分`).join("、")}（trial ${e.trial}）`;
     if (e?.type === "messages") return `${e.list.map((m) => ("own" in m ? `${hhmm(m.at)} ${name(m.own)} ${oneLine(m.text)}` : `${hhmm(m.at)} ${name(m.from)}→${name(m.to)}「${clip(oneLine(m.text))}」${m.seen === undefined ? "" : m.seen === null ? "（開いていない）" : `（${hhmm(m.seen)} に見た）`}`)).join(" / ")}（trial ${e.trial}）`;
     if (e?.type === "day") return `${hhmm(e.span.from)}〜${hhmm(e.span.to)}${(e.span.cases ?? []).map((x) => `「${x}」`).join("")}（trial ${e.trial}）`;
-    if (e?.type === "rule") return `${e.doc}「${clip(oneLine(rules.find((r) => r.doc === e.doc)?.clauses.find((c) => c.id === e.clause)?.text ?? ""))}」`;
+    if (e?.type === "source") return `${e.doc}「${clip(oneLine(rules.find((r) => r.doc === e.doc)?.clauses.find((c) => c.id === e.at)?.text ?? e.quote))}」`;
     return "";
   };
-  L.push(`## 課題（1 回あたりに失う分の多い順、${issues.length} 件）`);
-  if (!issues.length) L.push("", "課題は見つかりませんでした。");
-  for (const i of issues) {
+  const open = issues.filter((i) => !i.folded), folded = issues.filter((i) => i.folded);
+  L.push(`## 課題（1 回あたりに失う分の多い順、${open.length} 件）`);
+  if (!open.length) L.push("", "課題は見つかりませんでした。");
+  for (const i of open) {
     const c = a.clusters.find((x) => x.id === i.cluster);
     const size = i.size.unit === "trials" ? "" : sizeText(i.size, i.n); // 起きた回は、題の後にもう書いてある
-    L.push("", `### ${i.id}. ${i.title} — ${i.kind === "doubt" && !i.trials.length ? "この試行では誰も通らなかった" : occurrenceText({ ...(c && String(i.trials) === String(c.trials) ? c : { k: i.trials.length, n: i.n }) })}（${[ISSUE_KIND_TEXT[i.kind], size].filter(Boolean).join("、")}）`, "");
+    L.push("", `### ${i.id}. ${i.title} — ${i.seen ? `[${SEEN_TEXT[i.seen]}] ` : ""}${i.kind === "doubt" && !i.trials.length ? "この試行では誰も通らなかった" : i.seen && !i.trials.length ? "この試行では起きなかった" : occurrenceText({ ...(c && String(i.trials) === String(c.trials) ? c : { k: i.trials.length, n: i.n }) })}（${[ISSUE_KIND_TEXT[i.kind], size].filter(Boolean).join("、")}）`, "");
     if (i.actor || i.work) L.push(`- 困る人・仕事: ${[i.actor && name(i.actor), i.work && `「${i.work}」`].filter(Boolean).join("、")}`);
     // 評価役だけが見つけたものは、下に根拠の全部が出る
     const what = i.title === c?.title ? "" : measured(i.evidence);
     if (what) L.push(`- 記録: ${what}`);
+    for (const p of i.paper ?? []) L.push(`- 資料: ${p.doc} ${p.at}「${clip(oneLine(p.quote))}」`);
+    if (i.guess) L.push(`- **推測を含む: ${i.guess.join("、")}**`);
     if (i.note) L.push(`- 中身: ${oneLine(i.note.text)}（trial ${i.note.trial}）`);
     for (const x of i.asks) L.push(`- 聞く（${name(x.to)}）: ${oneLine(x.text)}`);
     if (c) {
       L.push(`- 評価役: ${c.id}. ${text(c.title)}（${causeText(c.cause)}${kindOf(c)} / ${c.severity}）`);
       judged(c);
     } else if (i.refs.length) L.push(`- 根拠の手: ${i.refs.map((x) => `trial ${x.trial} の ${x.steps.join(", ")}`).join(" / ")}`);
+  }
+  if (folded.length) {
+    L.push("", `## 資料にあったほかの困りごと（${folded.length} 件）`, "");
+    for (const i of folded) L.push(`- ${i.id}. ${i.title}${(i.paper ?? []).map((p) => `（${p.doc} ${p.at}「${clip(oneLine(p.quote))}」）`).join("")}`);
+  }
+  if (paper?.cannot.length) {
+    L.push("", "## この模擬では動かせない範囲", "");
+    for (const x of paper.cannot) L.push(`- ${x.what}: ${x.why}`);
   }
   const artifacts = a.clusters.filter((c) => c.cause === "simulation_artifact");
   if (artifacts.length) {

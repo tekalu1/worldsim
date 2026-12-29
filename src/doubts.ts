@@ -1,5 +1,4 @@
 // 決まりの文書（Markdown・テキスト）を読み、人が判断に迷いそうな所を書き出す（中身は core/doubts.ts、文の分け方は core/rules-text.ts）。
-import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { CostBudget, withBudget } from "./core/budget.ts";
@@ -9,6 +8,7 @@ import { splitRules, type RuleText } from "./core/rules-text.ts";
 import { writeJson } from "./core/store.ts";
 import { apiKeyFromEnv } from "./llm/anthropic.ts";
 import { createProvider, resolveLlmKind, type ProviderOptions } from "./llm/index.ts";
+import { plainText } from "./read-text.ts";
 import { fsStore } from "./store-fs.ts";
 
 /** 使い方の誤り（直し方を 1 行で見せる）。 */
@@ -34,8 +34,11 @@ function readRules(file: string): { path: string; content: string } {
   } catch (e) {
     throw new DoubtsInputError(`読めない: ${file}（${(e as NodeJS.ErrnoException).code}）`);
   }
-  if (!isUtf8(bytes) || bytes.includes(0)) throw new DoubtsInputError(`UTF-8 の文章ではない: ${file}（Markdown かテキストに直して渡す）`);
-  return { path: path.basename(file), content: bytes.toString("utf8") };
+  try {
+    return { path: path.basename(file), content: plainText(bytes) };
+  } catch (e) {
+    throw new DoubtsInputError(`${(e as Error).message}: ${file}（Markdown かテキストに直して渡す）`);
+  }
 }
 
 export async function doubtsInFiles(files: string[], o: DoubtsOptions = {}): Promise<DoubtReport<RuleText> & { out_dir: string }> {

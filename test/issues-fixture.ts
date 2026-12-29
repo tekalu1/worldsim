@@ -100,7 +100,7 @@ const ISSUES: Issue[] = [
     evidence: { type: "day", trial: 1, actor: "takahashi", from: at("09:00"), to: at("13:30"), span: { from: at("09:00"), to: at("12:40") } },
     asks: [{ to: "takahashi", text: "「問い合わせ」は、いつまでに要ると言われていますか" }] }),
   issue({ kind: "doubt", actor: "sato", work: "購入", title: "「課長の了承」が、人によって 2 通りに読める", size: { of: "ways", value: 2, unit: "ways" }, steps: steps("sato", "10:00", "10:30"), facts: ["m2"], trials: [1, 3],
-    evidence: { type: "rule", doc: "購入のきまり", clause: "3" }, asks: RULES[0].clauses[2].asks! }),
+    evidence: { type: "source", doc: "購入のきまり", at: "3", quote: RULES[0].clauses[2].text }, asks: RULES[0].clauses[2].asks! }),
   issue({ kind: "gap", actor: "sato", work: "購入", title: "高橋からの連絡を、佐藤が最後まで開いていない", size: { of: "unseen", value: 1, unit: null }, steps: steps("takahashi", "14:10"), facts: ["m8"],
     evidence: { type: "messages", trial: 1, people: ["takahashi", "sato"], list: [msg("m8"), { own: "sato", at: at("15:00"), text: "会議の準備", act: "away" }] },
     asks: [{ to: "sato", text: "納期が変わったことを、いつ、どこで知りますか" }, { to: "takahashi", text: "納期を変えたとき、誰に知らせていますか" }] }),

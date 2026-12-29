@@ -460,7 +460,7 @@ const ACT = { read: ['読む', 'i-eye'], type: ['打つ', 'i-type'], copy: ['書
 const PLACE_ICON = { file: 'i-doc', mail: 'i-mail', app: 'i-window', voice: 'i-say' };
 const minTxt = (v) => { const m = Math.round(v), h = Math.floor(m / 60); return h ? h + ' 時間' + (m % 60 ? ' ' + (m % 60) + ' 分' : '') : m + ' 分'; };
 /** 困る大きさ: 何の大きさかはアイコン、値は文字 */
-const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', asked: 'i-say', blocked: 'i-err' };
+const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', told: 'k-late', asked: 'i-say', blocked: 'i-err' };
 /** 相手が最後まで開かなかった連絡（seen が null）の言い方。欄が無い連絡（開かずに返事をした・見たかどうかが記録に無い）は、どちらとも言わない */
 const unseenTxt = (m) => (m && m.place === 'voice' ? '届いていない' : '開いていない');
 const sizeTxt = ({ size: { of, value, unit }, n, evidence: e }) => (of === 'unseen' ? unseenTxt(e && e.type === 'messages' && e.list.find((m) => m.seen === null)) : unit === 'trials' ? (value === n && n > 1 ? '毎回' : n + ' 回中 ' + value + ' 回') : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
@@ -547,6 +547,8 @@ const figTop = (rv, id, text) => '<div class="fig-top">' + whoHtml(rv, id) + '<s
 const docsOf = (e) => (e && e.type === 'docs' ? e.sources.concat(e.outputs.map((o) => o.doc)) : []);
 /** 決め手の言葉（words の範囲）に印を付けた文。from は、出し始める位置 */
 const marked = (text, words, from) => { let at = from || 0, h = ''; for (const [a, b] of (words || []).slice().sort((x, y) => x[0] - y[0])) if (b > at) { h += esc(text.slice(at, a)) + '<mark>' + esc(text.slice(Math.max(at, a), b)) + '</mark>'; at = b; } return h + esc(text.slice(at)); };
+/** 根拠の文が、迷いを調べた決まりの文書の中の文なら、その文書 */
+const ruleOf = (rv, e) => (e && e.type === 'source' && issueView(rv).rules.find((r) => r.doc === e.doc && r.clauses.some((c) => c.id === e.at))) || null;
 const FIG = {
   docs(rv, is, e) {
     // 引用は 1 つの物に 3 つまで。それより多いのは中身の並びなので、物が 3 つ以上並ぶときは初めの 2 つだけ出す（残りは押すと見える）
@@ -587,10 +589,10 @@ const FIG = {
       '<div class="span"><div style="left:' + l.toFixed(2) + '%;width:' + (inSpan(e.span.to, from, to) - l).toFixed(2) + '%"></div></div>' + (due ? jobsHtml(e.span.cases, dues, from, to) : '') + dayLane(day, from, to, w, false) + rulerHtml(from, to, w) +
       dues.map((t) => '<span class="due-l" style="left:' + inSpan(t, from, to).toFixed(2) + '%"></span>').join('') + '</div>';
   },
-  rule(rv, is, e) {
-    const doc = issueView(rv).rules.find((r) => r.doc === e.doc);
-    if (!doc) return '';
-    const cur = doc.clauses.find((c) => c.id === (state.clause || e.clause)) || doc.clauses[0], ways = cur.ways || [];
+  source(rv, is, e) {
+    const doc = ruleOf(rv, e);
+    if (!doc) return '<div class="rule"><div><div class="fig-top">' + si('i-doc', '') + '<span>' + esc(e.doc) + '</span></div><div class="rl-doc"><div class="rl-l"><span class="tnum">' + esc((/\d+/.exec(e.at) || [''])[0]) + '</span><span><mark>' + esc(e.quote) + '</mark></span></div></div></div></div>';
+    const cur = doc.clauses.find((c) => c.id === (state.clause || e.at)) || doc.clauses[0], ways = cur.ways || [];
     // 文の頭に番号が書いてあれば、それを番号の欄に出す。無ければ並びの番号
     const numOf = (c) => /^\s*(\d+)\s*[.．)）、]\s*/.exec(c.text);
     const level = (n) => '<span class="sure" role="img" aria-label="質問の来やすさ ' + n + ' / 3">' + [1, 2, 3].map((i) => '<i' + (i <= n ? ' class="on"' : '') + '></i>').join('') + '</span>';
@@ -1205,7 +1207,7 @@ function renderIssue({ rv, is }, again) {
   body.dataset.show = tab;
   if (tab === 'ev' || tab === 'next') {
     drawnIssue = key;
-    const e = is.evidence, rule = e && e.type === 'rule' ? issueView(rv).rules.find((r) => r.doc === e.doc) : null;
+    const e = is.evidence, rule = ruleOf(rv, e);
     const seen = e ? null : evCache.get(rv.id + '|' + is.id + '|');
     if (!e && !seen) { drawnIssue = ''; loadIssueEvidence(rv, is); }
     const clause = state.clause && rule ? rule.clauses.find((c) => c.id === state.clause) : null, asks = (clause && clause.asks) || is.asks;

@@ -109,6 +109,8 @@ function commandsFor(pkgDir: string, h: { kind: Handoff["kind"]; runs: number; a
 export function writeHandoffs(runDirIn: string, opts: { log?: (m: string) => void } = {}): { out_dir: string; packages: PackageRef[]; index: string } {
   const say = opts.log ?? (() => {});
   const runDir = path.resolve(runDirIn);
+  // 名前は架空にしてあるが、書いてある仕事の中身からどこの職場かが分かりうる
+  if (fs.existsSync(path.join(runDir, "intake.json"))) throw new Error(`${runDir} は資料から作った職場の Run なので、まだ人に渡さない（伏せ方の確かめがまだ無い）`);
   const j = readJson<RunJudgement>(path.join(runDir, "judge.json"));
   if (j) requireJudged(j);
   if (!j?.clusters) throw new Error(`${runDir} に judge.json が無い。先に analyze する`);
