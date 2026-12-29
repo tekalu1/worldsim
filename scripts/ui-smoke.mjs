@@ -237,7 +237,7 @@ async function pass2b(theme) {
     check("Runs: 分岐の Run（fx-br）は親（fx-cp）の直後に 1 段下げて並ぶ", ib === ip + 1 && order[ib].child && !order[ip].child, JSON.stringify(order));
     const brItem = page.locator('#listRuns [data-run="fx-br"]');
     check("Runs: 分岐の印（線画アイコン）と分岐の時刻 @09:05 が付く", (await brItem.locator('svg use[href="#i-branch"]').count()) === 1 && (await brItem.textContent()).includes("@09:05"), await brItem.textContent());
-    check("ヘッダーに「← 親の Run @時刻」が出る", /fx-br（1 回）← fx-cp @09:05/.test(await text("#ctxName")), await text("#ctxName"));
+    check("ヘッダーに「← 親の Run @時刻」が出る", /fx-br（動かした 1 回）← fx-cp @09:05/.test(await text("#ctxName")), await text("#ctxName"));
 
     // タイムライン: Environment の行に分岐の印（軸の始まり＝分岐の時刻）
     const brClip = page.locator('#tlBody .lane >> nth=0').locator(".clip.branch");
@@ -434,7 +434,11 @@ TOLD[1].seen = null;
 delete TOLD[2].seen;
 const VOICE = { ...structuredClone(UNSEEN), id: "voice", title: "高橋の声が、佐藤に届いていない" };
 VOICE.evidence.list[0].place = "voice";
-VIEW.issues.push(VOICE);
+// 何度も席を立つ課題と、書類を書いた人が困っている人と別の課題
+const OUT = VIEW.days.find((d) => d.trial === 1 && d.actor === "takahashi").acts.filter((a) => a.act === "away").map(({ from, to }) => ({ from, to }));
+const TRIPS = { ...structuredClone(UNSEEN), id: "trips", kind: "effort", actor: "takahashi", title: "物を運ぶたびに席を立つ", size: { of: "away", value: 70, unit: "min" }, counted: OUT, evidence: { type: "messages", trial: 1, people: ["takahashi"], list: [{ own: "takahashi", at: OUT[0].from, text: "届いた品を運ぶ", act: "away" }] } };
+const WRITER = { ...structuredClone(VIEW.issues.find((x) => x.size.of === "find")), id: "writer", actor: "ito", title: "ほかの人が書いた返事を待っている" };
+VIEW.issues.push(VOICE, TRIPS, WRITER);
 fs.writeFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), JSON.stringify(ANALYSIS));
 {
   // 比べる相手は、同じ記録の写し。天秤の傾きは、比較の結果の burden だけを替えて見る
@@ -461,6 +465,17 @@ const BARE = VIEW.issues.find((x) => x.kind === "gap" && x.refs[0].steps.length)
   const sum = path.join(dir, "summary.json");
   fs.writeFileSync(sum, JSON.stringify({ ...JSON.parse(fs.readFileSync(sum, "utf8")), world: "elsewhere", scenario: "another_day" }));
 }
+// 数えた位置と、矢印の分が何の量かを持たない、前の版の分析。1 日が複数ある Run の課題（その 1 日を動かしたのは 1 回だけ）も 1 つ入れる
+{
+  const dir = path.join(fx3.runsDir, "fx-old"), old = structuredClone(VIEW);
+  fs.cpSync(path.join(fx3.runsDir, "fx-issues"), dir, { recursive: true });
+  for (const x of old.issues) {
+    delete x.counted;
+    for (const o of x.evidence.outputs ?? []) delete o.of;
+    if (x.size.unit === "trials") Object.assign(x, { n: 1, trials: [2] });
+  }
+  fs.writeFileSync(path.join(dir, "analysis.json"), JSON.stringify({ ...ANALYSIS, aggregate: { ...ANALYSIS.aggregate, run_id: "fx-old" }, issues: old }));
+}
 const srv3 = await serveStudio({ port: 0, root: fx3.root });
 
 async function passBare() {
@@ -484,6 +499,26 @@ async function passBare() {
     eq("画面のエラーが出ない", errs, []);
   } catch (e) {
     check(`操作の途中で止まった（根拠の絵の無い課題）: ${String(e.message).split("\n")[0]}`, false);
+  } finally { await ctx.close(); }
+}
+
+async function passOld() {
+  console.log(`\n[前の版の分析]`);
+  const { ctx, page, errs } = await newPage(browser, srv3.url, { theme: "dark", run: "fx-old", width: 1280, height: 800 });
+  const open = (x) => page.click(`#anBody [data-is="${x.id}"]`), texts = (sel) => page.locator(sel).allInnerTexts();
+  try {
+    await page.waitForSelector("#anBody .fr-row.is");
+    await open(INTERRUPT);
+    eq("数えた位置の無い分析では、割り込みの数だけを出し、印は出さない", [(await texts("#fig .big"))[0], await page.locator("#fig .day .lane").count(), await page.locator("#fig .day .up").count()], ["割り込み 7 回", 1, 0]);
+    await open(TRIPS);
+    eq("席を立つ課題は、根拠に挙がった所をそのまま出す", [await page.locator("#fig .trips").count(), await page.locator("#fig .mq .own").count()], [0, 1]);
+    await open(VIEW.issues[0]);
+    eq("何の量か分からない矢印の分は、出さない", [await page.locator("#fig .hop").count(), await page.locator("#fig .hop .sz").count()], [3, 0]);
+    const app = VIEW.issues.find((x) => x.size.unit === "trials");
+    eq("1 日が複数ある Run では、その 1 日を動かした回数で言う", [(await texts(`#anBody [data-is="${app.id}"] .vl`))[0], await page.locator(`#anBody [data-is="${app.id}"] .runs i`).evaluateAll((l) => l.map((e) => e.className)), await page.locator("#ctxName .ctx-n").innerText()], ["同じ 1 日を 1 回中 1 回", ["on"], "（3 回）"]);
+    eq("画面のエラーが出ない", errs, []);
+  } catch (e) {
+    check(`操作の途中で止まった（前の版の分析）: ${String(e.message).split("\n")[0]}`, false);
   } finally { await ctx.close(); }
 }
 
@@ -834,7 +869,7 @@ async function passOrigins(theme) {
     eq("行に、どこで見つけたかの印が付く", await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label"))), ["両方", "動かして", "動かして", "資料に", "よそで"]);
     eq("推測の上に立っている課題だけ、題の後ろに印が付く", await page.locator('#anBody .fr-row.is:has(.nm [aria-label="推測"])').evaluateAll((l) => l.map((e) => e.dataset.is)), issues.filter((x) => x.guess).map((x) => x.id));
     eq("動かしていない課題には、起きた回数を出さない", await row("p1").locator(".vl").innerText(), "");
-    eq("資料に書いてあった時間には、資料の印が付く", [await row("p2").locator(".vl").innerText(), await row("p2").locator(".vl use").getAttribute("href")], ["1 時間 30 分", "#i-doc"]);
+    eq("資料に書いてあった時間には、資料の印が付く", [await row("p2").locator(".vl").innerText(), await row("p2").locator(".vl use").getAttribute("href")], ["かかる 1 時間 30 分", "#i-doc"]);
     await shot("list");
     await page.locator('[data-act="more"]').focus();
     await page.keyboard.press("Enter");
@@ -848,7 +883,7 @@ async function passOrigins(theme) {
     await page.click('#anBody [data-seen="all"]');
     await row(a.id).click();
     eq("両方の課題は、根拠の絵と元の文が並ぶ", [(await count("#fig > *")) > 0, await quotes(), (await tabs())[0]], [true, issues[0].paper.map((q) => q.quote), "根拠"]);
-    eq("書き写しの時間は、1 分に満たない・測れていない物には出さない", await page.locator("#fig .hop").allInnerTexts(), a.evidence.outputs.map((_, i) => (i ? "" : "21 分")));
+    eq("書き写しの時間は、1 分に満たない・測れていない物には出さない", await page.locator("#fig .hop").allInnerTexts(), a.evidence.outputs.map((_, i) => (i ? "" : "写す 21 分")));
     eq("上に立っている推測が、聞くことと並ぶ", await page.locator('#drBody .next .ask-row:has([aria-label="推測"])').allInnerTexts(), ["9:20 の連絡"]);
     await shot("both");
     await row(b.id).click();
@@ -881,6 +916,11 @@ async function passOrigins(theme) {
   check(`コンソールのエラー・警告・失敗した要求が 0（${theme}）`, errs.length === 0, errs.join(" / "));
   await ctx.close();
 }
+
+const INTERRUPT = VIEW.issues.find((x) => x.size.of === "interrupt");
+const WORD = { copy: "写す", type: "書く", find: "探す", wait: "待つ", away: "席を立つ", interrupt: "割り込み", due: "締め切り", late: "18 時過ぎ", ways: "読み方", asked: "聞かれる", blocked: "同じ 1 日を" };
+const NAMES = { watanabe: "渡辺", sato: "佐藤", takahashi: "高橋", ito: "伊藤", kato: "加藤" };
+const hhmm = (t) => `${String(Math.floor(t / 3600000)).padStart(2, "0")}:${String(Math.floor(t / 60000) % 60).padStart(2, "0")}`;
 
 async function passIssues(theme) {
   console.log(`\n[${theme} / 課題]`);
@@ -941,12 +981,29 @@ async function passIssues(theme) {
     const bad = [];
     for (const x of VIEW.issues) {
       await page.click(`#anBody [data-is="${x.id}"]`);
-      if (!(await page.locator(`#fig ${FIG[x.evidence.type]}`).count())) bad.push(`${x.id} の根拠`);
-      const asks = await page.locator("#drBody .next .ask-row").allTextContents();
-      if (JSON.stringify(asks.sort()) !== JSON.stringify(x.asks.map((a) => a.text).sort())) bad.push(`${x.id} の質問`);
-      if (!(await text("#drTitle")).includes(x.title)) bad.push(`${x.id} の題`);
+      if (!(await page.locator(`#fig ${x === TRIPS ? ".trips .up" : FIG[x.evidence.type]}`).count())) bad.push(`${x.id} の根拠`);
+      const no = String(VIEW.issues.indexOf(x) + 1), asks = await page.locator("#drBody .next .ask-row").evaluateAll((l) => l.map((e) => [e.querySelector(".no").textContent, e.lastElementChild.textContent].join()));
+      if (JSON.stringify(asks.sort()) !== JSON.stringify(x.asks.map((a) => [no, a.text].join()).sort())) bad.push(`${x.id} の質問`);
+      if ((await text("#drTitle .no")) !== no || (await text("#drTitle .tt")) !== x.title) bad.push(`${x.id} の題`);
+      // 絵の右上は、一覧と同じ数。続けて働いた長さは、絵の棒の長さで言う
+      const size = (await page.locator(`#anBody [data-is="${x.id}"] .sz`).innerText()).trim(), big = x.evidence.type === "source" || x.evidence.type === "screen" ? size : (await page.locator("#fig .big .sz").innerText()).trim();
+      if (big !== (x === TRIPS ? size.replace("席を立つ", `席を立つ ${OUT.length} 回で`) : size)) bad.push(`${x.id} の大きさ ${size} / ${big}`);
+      if (x.evidence.type !== "source" && x.evidence.type !== "screen" && (await page.locator("#fig .fig-top").evaluate((e) => [e.querySelector("use").getAttribute("href"), e.querySelector(".rl-w").textContent, e.querySelector(".nw").textContent].join())) !== ["#k-hurt", "困っている人", NAMES[x.actor]].join()) bad.push(`${x.id} の困っている人`);
+      if (!(await page.locator("#drBody .who-h").evaluateAll((l) => l.every((e) => e.querySelector("use").getAttribute("href") === "#k-askto" && e.querySelector(".rl-w").textContent === "聞く相手")))) bad.push(`${x.id} の聞く相手`);
     }
-    eq("全部の課題で、根拠の絵と次に聞くことが出る", bad, []);
+    eq("全部の課題で、根拠の絵・次に聞くこと・番号・一覧と同じ数・困っている人と聞く相手が出る", bad, []);
+    eq("数の前に、何の数かの 1 語が付く", await page.locator("#anBody .fr-row.is .vl").evaluateAll((l) => l.map((e) => e.querySelector(".wd")?.textContent ?? null)), VIEW.issues.map((x) => WORD[x.size.of] ?? null));
+    eq("動かした回の 1 つずつに面があり、起きた回だけが濃い", await page.locator(`#anBody [data-is="${VIEW.issues.find((x) => x.size.unit === "trials").id}"] .runs i`).evaluateAll((l) => l.map((e) => e.className)), ["", "on", ""]);
+    await page.click(`#anBody [data-is="${INTERRUPT.id}"]`);
+    eq("割り込みは、数えた回の全部が、その時刻に出る", await page.locator("#fig .day .up").evaluateAll((l) => l.map((e) => e.title)), INTERRUPT.counted.map((x) => `割り込み ${hhmm(x.from)}`));
+    await page.click(`#anBody [data-is="${TRIPS.id}"]`);
+    eq("席を立つ課題は、立った回の全部が、1 日の帯に出る", [await page.locator("#fig .trips .up svg").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label"))), await page.locator("#fig .trips .span div").count(), await page.locator("#fig .trips .lane .k-away").count()], [OUT.map((x) => `席を離れる ${hhmm(x.from)}`), OUT.length, OUT.length]);
+    await shot("trips");
+    await page.click('#anBody [data-is="i1"]');
+    eq("矢印の分は、右上と同じ量のときだけ、同じ言葉で出る", [await page.locator("#fig .hop .sz").allInnerTexts(), await page.locator("#fig .out.by").count()], [["写す 21 分", "写す 21 分", "写す 15 分"], 0]);
+    await page.click(`#anBody [data-is="${WRITER.id}"]`);
+    eq("書類を書いた人が困っている人と別なら、書いた物の上に名前が出る。違う量の混ざる矢印には、分を出さない", [await page.locator("#fig .out.by").innerText(), await page.locator("#fig .hop .sz").count()], [NAMES[WRITER.evidence.actor], 0]);
+    await shot("writer");
     await wholeQuotes("1280 幅");
     check("書類が 5 つ並んでも、1280 幅では送らずに全部見える", await page.evaluate(() => { const box = document.querySelector("#fig .cards").getBoundingClientRect(), all = [...document.querySelectorAll("#fig .card")].map((e) => e.getBoundingClientRect()); return all.length === 5 && box.bottom <= innerHeight && all.every((r) => r.top >= box.top - 1 && r.bottom <= box.bottom + 1); }));
     await shot("quotes");
@@ -1043,7 +1100,8 @@ async function passIssues(theme) {
     const noOf = new Map(VIEW.issues.map((x, i) => [x.id, String(i + 1)]));
     check("問いに、課題の一覧と同じ番号が付く", (await page.locator("#anBody .ask-row").evaluateAll((l) => l.map((r) => [r.dataset.is, r.firstElementChild.className, r.firstElementChild.textContent]))).every(([id, c, no]) => c === "no tnum" && no === noOf.get(id)));
     await page.locator("#anBody .ask-row").nth(3).click();
-    eq("問いを押すと、その番号の課題が下に開く", await text("#drTitle"), VIEW.issues[Number(await page.locator("#anBody .ask-row .no").nth(3).textContent()) - 1].title);
+    eq("一覧と引き出しで、選んでいる課題の問いだけに印が付く", await page.locator('#anBody .ask-row[aria-current="true"]').evaluateAll((l) => [...new Set(l.map((e) => e.dataset.is))]), [await page.locator("#anBody .ask-row").nth(3).getAttribute("data-is")]);
+    eq("問いを押すと、その番号の課題が下に開く", await text("#drTitle .tt"), VIEW.issues[Number(await page.locator("#anBody .ask-row .no").nth(3).textContent()) - 1].title);
     await page.keyboard.press("Escape");
     await page.click('#anBody [data-act="copy-asks"]');
     await page.waitForFunction(() => document.querySelector('#anBody [data-act="copy-asks"]').textContent.includes("Copied"));
@@ -1137,6 +1195,7 @@ try {
   await passIntake("light");
   for (const k of Object.keys(aiEnv)) delete process.env[k];
   await passBare();
+  await passOld();
   await passOrigins("dark");
   await passOrigins("light");
   await passIssues("dark");

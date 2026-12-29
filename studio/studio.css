@@ -495,9 +495,9 @@ body{font-family:var(--font)}
 .cmp-head.an{margin-bottom:var(--space-4)}
 .k-effort{color:var(--track-3)} .k-strain{color:var(--track-4)} .k-doubt{color:var(--track-6)} .k-gap{color:var(--track-5)} .k-app{color:var(--track-2)}
 .seg svg.si{vertical-align:-2px;margin-right:4px}
-.fr-row.is{grid-template-columns:20px 18px minmax(0,1fr) 84px minmax(72px,.28fr) 116px 28px;min-height:36px;padding-top:2px;padding-bottom:2px}
+.fr-row.is{grid-template-columns:20px 18px minmax(0,1fr) 84px minmax(72px,.28fr) 164px 28px;min-height:36px;padding-top:2px;padding-bottom:2px}
 /* どこで見つけた課題か（資料から作った職場の Run だけ） */
-.fr-row.is.o{grid-template-columns:20px 18px minmax(0,1fr) 40px 84px minmax(72px,.28fr) 116px 28px}
+.fr-row.is.o{grid-template-columns:20px 18px minmax(0,1fr) 40px 84px minmax(72px,.28fr) 164px 28px}
 .fr-row.is .nm svg.sm3{width:15px;height:15px;margin-left:6px;vertical-align:-2px}
 .or{display:grid;grid-template-columns:16px 16px;gap:6px;align-items:center;color:var(--ink-strong)}
 .or svg{width:16px;height:16px}
@@ -514,6 +514,16 @@ body{font-family:var(--font)}
 .fr-row.is .cause{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;line-height:1.45}
 .fr-row.is .ps,.fr-row.is .vl{display:flex;align-items:center;gap:6px;font-size:var(--fs-small);color:var(--ink-body);white-space:nowrap}
 .fr-row.is .vl{color:var(--ink-strong);font-feature-settings:"tnum";display:grid;grid-template-columns:auto minmax(0,1fr);row-gap:0}
+/* 数字はいつも「印・何の・数」 */
+.sz{white-space:nowrap;font-feature-settings:"tnum"}
+.sz .wd{font-weight:var(--fw-regular);color:var(--ink-body)}
+/* 動かした回。1 回が 1 つの面で、左が 1 回目。起きた回を濃くする。5 回より多ければ 5 つずつ折り返す */
+.runs{display:grid;grid-auto-flow:column;grid-auto-columns:6px;grid-auto-rows:10px;gap:2px;flex:none}
+.runs i{background:var(--surface-thumb-hover)}
+.runs i.on{background:var(--ink-strong)}
+.runs.many{grid-auto-flow:row;grid-template-columns:repeat(5,3px);grid-auto-rows:5px}
+.big .runs{grid-auto-columns:14px;grid-auto-rows:18px;gap:3px}
+.big .runs.many{grid-template-columns:repeat(5,10px);grid-auto-rows:9px}
 /* 並べるのに使った値。欄の幅いっぱいが 1 番の長さ */
 .fr-row.is .wt{grid-column:1/3;min-width:2px;height:3px;border-radius:var(--radius-xs);background:currentColor;transform-origin:0 50%}
 .sure{display:inline-flex;align-items:flex-end;gap:2px;height:12px}
@@ -522,9 +532,16 @@ body{font-family:var(--font)}
 .sure i.on{background:var(--ink-blue)}
 .asks{display:flex;flex-direction:column;gap:var(--space-5);max-width:760px;padding:0 var(--space-3)}
 .who-h{display:flex;align-items:center;gap:var(--space-2);font-size:var(--fs-lead);font-weight:var(--fw-semibold);color:var(--ink-strong)}
+.who-h{flex-wrap:wrap;row-gap:0}
+.who-h .nw{flex:none;max-width:100%}
+.rl-w{flex:none;font-size:var(--fs-small);font-weight:var(--fw-regular);color:var(--ink-body)}
+.fig-top .big .wd{font-size:var(--fs-body)}
+.drawer.is .dr-head .seg,.drawer.is .dr-head .btn{flex:none;white-space:nowrap}
+.dr-title .no{flex:none;font-size:var(--fs-small);font-weight:var(--fw-regular);color:var(--ink-body)}
 .who-h small{font-size:var(--fs-small);font-weight:var(--fw-regular);color:var(--ink-body)}
 .ask-row{display:flex;align-items:flex-start;gap:var(--space-2);width:calc(100% + 16px);margin:0 -8px;padding:6px var(--space-2);border-radius:var(--radius-s);font-size:var(--fs-body);color:var(--ink-strong);text-align:left;transition:background-color var(--dur-fast) var(--ease-out)}
 button.ask-row:hover{background:var(--surface-hover)}
+button.ask-row[aria-current="true"]{background:var(--surface-sel)}
 .ask-row svg.si{margin-top:5px}
 .ask-row .no{flex:none;width:20px;line-height:calc(var(--fs-body) * var(--lh-body))}
 
@@ -545,8 +562,8 @@ button.ask-row:hover{background:var(--surface-hover)}
 .ev .lab .ib svg.i{width:14px;height:14px}
 .fig .cap{flex:1;min-height:0}
 .fig{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:safe center;gap:var(--space-3)}
-.fig-top{display:flex;align-items:center;gap:var(--space-2);font-size:var(--fs-body);font-weight:var(--fw-medium);color:var(--ink-strong)}
-.fig-top .big{margin-left:auto;font-size:var(--fs-title);font-weight:var(--fw-semibold);font-feature-settings:"tnum"}
+.fig-top{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);font-size:var(--fs-body);font-weight:var(--fw-medium);color:var(--ink-strong)}
+.fig-top .big{margin-left:auto;display:flex;align-items:center;gap:var(--space-2);font-size:var(--fs-title);font-weight:var(--fw-semibold);font-feature-settings:"tnum"}
 
 .hands{display:flex;flex-direction:column;gap:var(--space-2)}
 .hand{display:grid;grid-template-columns:44px 16px minmax(0,1fr);gap:var(--space-2);align-items:baseline;font-size:var(--fs-body);line-height:1.5;color:var(--ink-strong);overflow-wrap:anywhere}
@@ -559,6 +576,7 @@ button.ask-row:hover{background:var(--surface-hover)}
 .outs{flex-basis:56px}
 .srcs .card{flex:none}
 .out{display:flex;align-items:center;gap:var(--space-1)}
+.out.by{font-size:var(--fs-small);font-weight:var(--fw-medium);color:var(--ink-strong)}
 .card{flex:1 1 0;min-width:0;padding:var(--space-2) var(--space-2) var(--space-2) 10px;background:var(--surface-1);border-radius:var(--radius-s);text-align:left;overflow:hidden;transition:background-color var(--dur-fast) var(--ease-out)}
 .card:hover{background:var(--surface-3)}
 .card .cd-h{display:flex;align-items:center;gap:5px;font-size:var(--fs-small);font-weight:var(--fw-medium);color:var(--ink-strong);line-height:1.35}
@@ -566,7 +584,7 @@ button.ask-row:hover{background:var(--surface-hover)}
 /* 決め手の言葉があれば、それだけを濃くする */
 .cards:has(mark) .fld{color:var(--ink-body)}
 .fig mark{background:transparent;color:var(--ink-mark);font-weight:var(--fw-semibold)}
-.hop{flex:none;width:56px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:var(--fs-small);font-weight:var(--fw-medium);color:var(--ink-strong);font-feature-settings:"tnum";white-space:nowrap}
+.hop{flex:none;width:60px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:var(--fs-small);font-weight:var(--fw-medium);color:var(--ink-strong);font-feature-settings:"tnum";white-space:nowrap}
 .hop svg.ln{width:48px;height:10px;fill:none;stroke:var(--line-structure);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 
 /* 人から人へ */
@@ -608,7 +626,8 @@ button.ask-row:hover{background:var(--surface-hover)}
 .strain path.hi{stroke:var(--meter-over)}
 .span{position:relative;height:30px}
 .span div{position:absolute;top:4px;height:6px;border-radius:var(--radius-xs);background:var(--meter-over);transform-origin:0 50%}
-.clip .si.k-copy{color:var(--track-3)}
+.clip .si.k-copy,.trips .clip .si.k-away{color:var(--track-3)}
+.trips .clip .si.k-copy{color:inherit}
 /* 締め切り: 線を帯の下まで引き、仕事の名前をその線に集める。1 日の帯の箱とは、箱の無い文字で見分ける */
 .fig:has(.day.due){gap:var(--space-2)}
 .day.due .span{height:12px}
@@ -709,13 +728,13 @@ button.rl-l:hover{background:var(--surface-hover)}
 .app.drawer-open .drawer.in{animation:rise var(--dur-base) var(--ease-out)}
 
 @container (max-width: 719px){
-  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,1fr) 104px 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
+  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,1fr) 164px 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
   .fr-row.is>.nm{grid-column:3/6;grid-row:1;-webkit-line-clamp:3}
   .fr-row.is>.ps{grid-column:3;grid-row:2}
   .fr-row.is>.cause{grid-column:4;grid-row:2;-webkit-line-clamp:1}
   .fr-row.is>.vl{grid-column:5;grid-row:2}
   .fr-row.is>.ib{grid-column:6;grid-row:1/3}
-  .fr-row.is.o{grid-template-columns:20px 18px max-content max-content minmax(0,1fr) 104px 28px}
+  .fr-row.is.o{grid-template-columns:20px 18px max-content max-content minmax(0,1fr) 164px 28px}
   .fr-row.is.o>.nm{grid-column:3/7}
   .fr-row.is.o>.or{grid-column:3;grid-row:2}
   .fr-row.is.o>.ps{grid-column:4}
@@ -723,9 +742,20 @@ button.rl-l:hover{background:var(--surface-hover)}
   .fr-row.is.o>.vl{grid-column:6}
   .fr-row.is.o>.ib{grid-column:7}
 }
+/* さらに狭ければ、大きさを人・仕事の下の行へ */
+@container (max-width: 479px){
+  .fr-row.is{grid-template-columns:20px 18px minmax(0,max-content) minmax(0,1fr) 28px}
+  .fr-row.is>.nm{grid-column:3/5}
+  .fr-row.is>.vl{grid-column:3/5;grid-row:3;justify-self:start;width:164px}
+  .fr-row.is>.ib{grid-column:5;grid-row:1/4}
+  .fr-row.is.o{grid-template-columns:20px 18px max-content minmax(0,max-content) minmax(0,1fr) 28px}
+  .fr-row.is.o>.nm,.fr-row.is.o>.vl{grid-column:3/6}
+  .fr-row.is.o>.ib{grid-column:6}
+}
 @media (min-width: 560px) and (max-width: 959px){
   .cards{gap:2px}
   .hop{width:36px}
+  .hop .sz{white-space:normal;text-align:center;line-height:1.35}
   .hop svg.ln{width:30px}
   .card{padding:var(--space-2) 6px}
   .card .cd-h svg.si{display:none}
@@ -764,6 +794,8 @@ button.rl-l:hover{background:var(--surface-hover)}
   .card{flex:none;padding:6px var(--space-2)}
   .hop{width:auto;flex-direction:row;justify-content:center;gap:6px}
   .hop{height:28px}
+  .out.by{flex-direction:row;align-items:center}
+  .out.by .hop{display:none}
   .hop svg.ln{width:24px;height:8px;margin:0 -6px;transform:rotate(90deg)}
   .go .fld.mv{animation-name:flyd}
   .rule{grid-template-columns:minmax(0,1fr);gap:var(--space-3)}

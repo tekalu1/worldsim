@@ -439,7 +439,7 @@ function renderCtx() {
   el.title = '';
   if (intake.on()) { el.innerHTML = intake.title() ? '<span class="ctx-t">' + esc(intake.title()) + '</span>' : ''; return; }
   // 見ている記録を何回流したものかは、記録の名前のすぐ後に出す
-  const nOf = (id) => { const r = runEntry(id); return r && r.n ? '（' + r.n + ' 回）' : ''; };
+  const nOf = (id) => { const r = runEntry(id), rv = runCache.get(id); return !r || !r.n ? '' : '（' + (issueView(rv).issues.every((is) => ofAllRuns(rv, is)) ? ranOf(rv) + ' ' : '') + r.n + ' 回）'; };
   if (state.mode === 'compare') el.innerHTML = [state.cmpA, state.cmpB].map((id) => '<span class="ctx-t">' + esc(id || '—') + '</span><span class="ctx-n">' + nOf(id) + '</span>').join('<span class="ctx-n">/</span>');
   else if (state.runId) {
     const r = runEntry(state.runId); const b = r && r.branch;
@@ -527,7 +527,7 @@ const guessMark = (is) => (is.guess && is.guess.length ? intake.mk('g') : '');
 /** 資料に書いてあるだけで、動かした記録には無い課題 */
 const onPaper = (is) => !!(is.paper && is.paper.length) && !is.refs.length;
 const kindIcon = (k) => si(ISSUE_KIND[k][1], 'k-' + k, ISSUE_KIND[k][0]);
-const ACT = { read: ['読む', 'i-eye'], type: ['打つ', 'i-type'], copy: ['書き写す', 'i-copy'], find: ['探す', 'k-find'], think: ['考える', 'k-think'], operate: ['操作する', 'i-click'], speak: ['話す', 'i-say'], wait: ['待つ', 'i-wait'], away: ['席を離れる', 'k-walk'], rest: ['休み', 'k-cup'] };
+const ACT = { read: ['読む', 'i-eye'], type: ['書く', 'i-type'], copy: ['書き写す', 'i-copy'], find: ['探す', 'k-find'], think: ['考える', 'k-think'], operate: ['操作する', 'i-click'], speak: ['話す', 'i-say'], wait: ['待つ', 'i-wait'], away: ['席を離れる', 'k-walk'], rest: ['休み', 'k-cup'] };
 const PLACE_ICON = { file: 'i-doc', mail: 'i-mail', app: 'i-window', voice: 'i-say' };
 const minTxt = (v) => { const m = Math.round(v), h = Math.floor(m / 60); return h ? h + ' 時間' + (m % 60 ? ' ' + (m % 60) + ' 分' : '') : m + ' 分'; };
 /** 根拠の絵に出す時間。1 分に満たない・測れていないときは出さない */
@@ -536,13 +536,27 @@ const spentTxt = (v) => (v >= 1 ? minTxt(v) : '');
 const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', told: 'i-doc', asked: 'i-say', blocked: 'i-err' };
 /** 相手が最後まで開かなかった連絡（seen が null）の言い方。欄が無い連絡（開かずに返事をした・見たかどうかが記録に無い）は、どちらとも言わない */
 const unseenTxt = (m) => (m && m.place === 'voice' ? '届いていない' : '開いていない');
-const sizeTxt = ({ size: { of, value, unit }, n, evidence: e }) => (of === 'unseen' ? unseenTxt(e && e.type === 'messages' && e.list.find((m) => m.seen === null)) : unit === 'trials' ? (value === n && n > 1 ? '毎回' : n + ' 回中 ' + value + ' 回') : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
+const sizeTxt = ({ size: { of, value, unit }, n, evidence: e }) => (of === 'unseen' ? unseenTxt(e && e.type === 'messages' && e.list.find((m) => m.seen === null)) : unit === 'trials' ? n + ' 回中 ' + value + ' 回' : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
+/** 何の大きさか。数字は、いつも「印・この言葉・数」の順に並べる。言葉だけで分かるもの（開いていない）には付けない */
+const SIZE_WORD = { copy: '写す', type: '書く', find: '探す', read: '読む', wait: '待つ', away: '席を立つ', interrupt: '割り込み', due: '締め切り', late: '18 時過ぎ', stretch: '休みなし', ways: '読み方', told: 'かかる', asked: '聞かれる' };
+const withWord = (word, text) => '<span class="sz">' + (word ? '<span class="wd">' + word + '</span> ' : '') + '<span class="nu">' + esc(text) + '</span></span>';
+/** 何の 3 回か。人の 1 日を記録した Run は、同じ 1 日を動かした回数 */
+const ranOf = (rv) => (issueView(rv).days.length ? '同じ 1 日を' : '動かした');
+/** 課題の回数が、Run の全部の回を数えたものか。1 日が複数ある Run では、その 1 日を動かした回だけを数える */
+const ofAllRuns = (rv, is) => is.n === rv.analysis.aggregate.n;
+/** 動かした回を、1 回 1 つの面で左から順に並べ、起きた回の面を濃くする。何回目かが言えないときは、左から数だけ濃くする */
+const runsHtml = (rv, is) => '<span class="runs' + (is.n > 5 ? ' many' : '') + '" aria-hidden="true">' + Array.from({ length: is.n }, (_, i) => '<i' + ((ofAllRuns(rv, is) ? is.trials.includes(i + 1) : i < is.trials.length) ? ' class="on"' : '') + '></i>').join('') + '</span>';
+const sizeHtml = (rv, is, text) => (is.size.unit === 'trials' ? runsHtml(rv, is) + withWord(ranOf(rv), text || sizeTxt(is)) : si(SIZE_ICON[is.size.of], '') + withWord(SIZE_WORD[is.size.of], text || sizeTxt(is)));
 /** 記録の id から人を引く。職場の外の人や部署は、書いてある名前のまま */
 const personOf = (rv, id) => ((rv && rv.people) || []).find((p) => p.id === id) || { id, name: id, role: '' };
 /** 記録の値の中の人の id を名前にする。並びの中の id も替え、ほかの値はそのまま */
 const named = (rv, v) => (typeof v === 'string' ? personOf(rv, v).name : Array.isArray(v) ? v.map((x) => named(rv, x)) : v);
 const whoHtml = (rv, id) => si('i-person', '') + '<span>' + esc(personOf(rv, id).name) + '</span>';
-const whoHead = (rv, id) => { const p = personOf(rv, id); return '<div class="who-h"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg>' + esc(p.name) + '<small>' + esc(p.role) + '</small></div>'; };
+/** 人の役目。困っている人と聞く相手を、名前の前の印と言葉で分ける。一覧の行は印だけ */
+const ROLE = { hurt: ['k-hurt', '困っている人'], ask: ['k-askto', '聞く相手'] };
+const roleHead = (role, name) => '<svg class="i" aria-hidden="true"><use href="#' + ROLE[role][0] + '"/></svg><span class="rl-w">' + ROLE[role][1] + '</span><span class="nw">' + esc(name) + '</span>';
+const hurtHtml = (rv, id) => si(ROLE.hurt[0], '', ROLE.hurt[1]) + '<span>' + esc(personOf(rv, id).name) + '</span>';
+const whoHead = (rv, id) => { const p = personOf(rv, id); return '<div class="who-h">' + roleHead('ask', p.name) + '<small>' + esc(p.role) + '</small></div>'; };
 const askGroups = (asks) => [...asks.reduce((g, a) => g.set(a.to, [...(g.get(a.to) || []), a]), new Map())];
 
 const inSpan = (t, from, to) => ((t - from) / (to - from)) * 100;
@@ -592,11 +606,13 @@ function rulerHtml(from, to, w) {
   for (let t = Math.ceil(from / step) * step; t <= to; t += step) h += '<span class="rl' + (t === from ? ' first' : t === to ? ' last' : '') + '" style="left:' + inSpan(t, from, to).toFixed(2) + '%">' + fmtM(t) + '</span>';
   return '<div class="ruler">' + h + '</div>';
 }
+/** 名前が全部入るか、切れても 8 文字は読める幅か。31 は、印と左右の余白 */
+const nameFits = (name, px) => px - 31 >= Math.min(8, [...name].reduce((n, x) => n + (x.charCodeAt(0) < 256 ? 0.6 : 1), 0)) * 12;
 /** 1 人の 1 日を 1 本で描く（根拠と比較。Studio の行は renderStudio が手ごとに描く） */
 function dayLane(day, from, to, w, ups) {
   const clips = day.acts.filter((a) => a.act !== 'rest' && a.to > from && a.from < to).map((a) => {
     const l = inSpan(Math.max(from, a.from), from, to), r = inSpan(Math.min(to, a.to), from, to), px = ((r - l) / 100) * w, name = a.title || ACT[a.act][0];
-    return '<span class="clip' + (a.act === 'wait' ? ' idle' : '') + sizeClass(px) + '" style="left:' + l.toFixed(2) + '%;width:max(2px,calc(' + (r - l).toFixed(2) + '% - 2px))" title="' + esc(fmtM(a.from) + '–' + fmtM(a.to) + ' ' + ACT[a.act][0] + (a.title ? ' · ' + a.title : '')) + '">' + (px < 20 ? '' : si(ACT[a.act][1], 'k k-' + a.act)) + '<span class="lbl">' + esc(name) + '</span></span>';
+    return '<span class="clip' + (a.act === 'wait' ? ' idle' : '') + (sizeClass(px) || (nameFits(name, px) ? '' : ' sm')) + '" style="left:' + l.toFixed(2) + '%;width:max(2px,calc(' + (r - l).toFixed(2) + '% - 2px))" title="' + esc(fmtM(a.from) + '–' + fmtM(a.to) + ' ' + ACT[a.act][0] + (a.title ? ' · ' + a.title : '')) + '">' + (px < 20 ? '' : si(ACT[a.act][1], 'k k-' + a.act)) + '<span class="lbl">' + esc(name) + '</span></span>';
   }).join('');
   return '<div class="lane dl">' + gridHtml(from, to, w) + clips + restHtml(day, from, to) + strainSvg(day, from, to) + (ups ? upsHtml(day, from, to) : '') + '</div>';
 }
@@ -615,22 +631,33 @@ function jobsHtml(cases, dues, from, to) {
 }
 
 /* --- 根拠の絵。Evidence の種類ごとに 1 つ --- */
-const figTop = (rv, id, text) => '<div class="fig-top">' + whoHtml(rv, id) + '<span class="big">' + esc(text) + '</span></div>';
+const figTop = (rv, id, size) => '<div class="fig-top">' + roleHead('hurt', personOf(rv, id).name) + '<span class="big">' + size + '</span></div>';
+/** 絵の右上の大きさ。1 分に満たない時間は出さない */
+const figSize = (rv, is, text) => (text || !/^min/.test(is.size.unit) || spentTxt(is.size.value) ? sizeHtml(rv, is, text) : '');
 /** 書類の絵から開く書類。絵の中の順 */
 const docsOf = (e) => (e && e.type === 'docs' ? e.sources.concat(e.outputs.map((o) => o.doc)) : []);
 /** 決め手の言葉（words の範囲）に印を付けた文。from は、出し始める位置 */
 const marked = (text, words, from) => { let at = from || 0, h = ''; for (const [a, b] of (words || []).slice().sort((x, y) => x[0] - y[0])) if (b > at) { h += esc(text.slice(at, a)) + '<mark>' + esc(text.slice(Math.max(at, a), b)) + '</mark>'; at = b; } return h + esc(text.slice(at)); };
 /** 根拠の文が、迷いを調べた決まりの文書の中の文なら、その文書 */
 const ruleOf = (rv, e) => (e && e.type === 'source' && issueView(rv).rules.find((r) => r.doc === e.doc && r.clauses.some((c) => c.id === e.at))) || null;
+/** どの絵で描くか。席を立つ課題は、数えた回が分かれば、引用よりも 1 日の帯で見せる */
+const figOf = (rv, is) => {
+  const e = is.evidence;
+  return !e || !FIG[e.type] ? '' : is.size.of === 'away' && is.counted && is.counted.length && dayOf(rv, e.trial, is.actor) ? 'trips' : e.type;
+};
 const FIG = {
   docs(rv, is, e) {
     // 引用は 1 つの物に 3 つまで。それより多いのは中身の並びなので、物が 3 つ以上並ぶときは初めの 2 つだけ出す（残りは押すと見える）
     const n = e.sources.length, some = (d) => d.fields.slice(0, d.fields.length > 3 && Math.max(n, e.outputs.length) > 2 ? 2 : 4), sum = spentTxt(e.outputs.reduce((s, o) => s + o.min, 0));
+    // 矢印の分は、どれも右上の大きさに入っている量のときだけ、右上と同じ言葉で出す。何の量かを持たない、前の版の分析では出さない
+    const same = e.outputs.every((o) => o.of === is.size.of);
+    // 書いた人が困っている人と別なら、書いた物の上に名前を出す
+    const by = is.actor && e.actor !== is.actor && e.outputs.length;
     const card = (d, at, i) => '<button type="button" class="card" data-doc="' + at + '" title="' + esc(d.title) + '"><span class="cd-h">' + si(PLACE_ICON[d.place], '') + '<span>' + esc(d.title) + '</span></span>' +
       some(d).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + marked(f.text, f.words) + '</span>').join('') + '</button>';
     const line = '<svg class="ln" viewBox="0 0 48 10" aria-hidden="true"><path d="M1 5h45M41.5 1L46 5l-4.5 4"/></svg>';
-    return figTop(rv, e.actor, (n && e.times > 1 ? (sum ? sum + ' × ' : '') + e.times + ' 件' : /^min/.test(is.size.unit) ? spentTxt(is.size.value) : sizeTxt(is))) + '<div class="cards">' + (n ? '<div class="srcs">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
-      '<div class="outs">' + e.outputs.map((o, i) => '<div class="out"><span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + (o.min >= 1 ? '<span>' + Math.round(o.min) + ' 分</span>' : '') + '</span>' + card(o.doc, n + i, i) + '</div>').join('') + '</div></div>';
+    return figTop(rv, is.actor || e.actor, figSize(rv, is, /^min/.test(is.size.unit) && n && e.times > 1 ? (sum ? sum + ' × ' : '') + e.times + ' 件' : '')) + '<div class="cards">' + (n ? '<div class="srcs">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
+      '<div class="outs">' + (by ? '<div class="out by"><span class="hop"></span>' + whoHtml(rv, e.actor) + '</div>' : '') + e.outputs.map((o, i) => '<div class="out"><span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + (same && o.min >= 1 ? withWord(SIZE_WORD[is.size.of], Math.round(o.min) + ' 分') : '') + '</span>' + card(o.doc, n + i, i) + '</div>').join('') + '</div></div>';
   },
   messages(rv, is, e, w) {
     // 両端の人の外側に、時刻の入る幅（72px）を残す
@@ -648,19 +675,30 @@ const FIG = {
         '<div class="bar" style="left:calc(' + Math.min(a, end) + '% - ' + (right ? 8 : far) + 'px);width:calc(' + Math.abs(end - a) + '% + ' + (8 + far) + 'px);--o:' + (right ? '0%' : '100%') + '"></div><div class="env" style="--x0:' + a + '%;left:calc(' + end + '% ' + (right ? '- 14px' : '+ 14px') + ')">' + si(PLACE_ICON[m.place], '') + '</div>' +
         (known ? '<div class="end' + (right ? '' : ' to-l') + '" style="left:' + b + '%">' + (miss ? si('k-eyeoff', 'c-over', unseenTxt(m)) : si('i-eye', 'c-keep', '見た') + '<span>' + fmtM(m.seen) + '</span>') + '</div>' : '') + '</div></div>';
     }).join('');
-    return (spentTxt(e.wait_min) ? figTop(rv, is.actor, spentTxt(e.wait_min)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%;max-width:' + gap + '%" title="' + esc(personOf(rv, c).name) + '"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg><span>' + esc(personOf(rv, c).name) + '</span></span>').join('') + rows + '</div>';
+    return (is.actor ? figTop(rv, is.actor, spentTxt(e.wait_min) ? si('i-wait', '') + withWord(SIZE_WORD.wait, spentTxt(e.wait_min)) : figSize(rv, is)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%;max-width:' + gap + '%" title="' + esc(personOf(rv, c).name) + '"><svg class="i" aria-hidden="true"><use href="#' + (c === is.actor ? ROLE.hurt[0] : 'i-person') + '"/></svg><span>' + esc(personOf(rv, c).name) + '</span></span>').join('') + rows + '</div>';
   },
   day(rv, is, e, w) {
-    const day = dayOf(rv, e.trial, e.actor);
-    if (!day) return '';
-    const long = is.size.of === 'interrupt' || is.size.of === 'stretch', due = is.size.of === 'due';
+    const line = dayOf(rv, e.trial, e.actor);
+    if (!line) return '';
+    // 割り込みの印は、課題の数に数えた所だけ。数えた所を持たない、前の版の分析では出さない
+    const day = { ...line, interrupts: is.size.of === 'interrupt' ? (is.counted || []).map((x) => x.from) : [] };
+    const long = is.size.of === 'stretch', due = is.size.of === 'due';
     // 締め切りは、仕事が終わった後に来ることがある。締め切りの線と時刻が枠に入る所まで描く
     const from = Math.min(e.from, e.span.from), dues = due ? (e.span.dues && e.span.dues.length ? e.span.dues : [e.span.to]) : [], last = Math.max(e.to, e.span.to, ...dues);
     const room = due && w ? (last - from) * (32 / w) : 0, to = Math.max(last, ...dues.map((t) => t + room)), l = inSpan(e.span.from, from, to);
     const ups = upsHtml(day, from, to, true);
-    return figTop(rv, e.actor, long ? minTxt((e.span.to - e.span.from) / MIN) : sizeTxt(is)) + '<div class="day' + (due ? ' due' : '') + '">' + (ups ? '<div class="ups">' + ups + '</div>' : '') +
+    return figTop(rv, is.actor || e.actor, figSize(rv, is, long ? minTxt((e.span.to - e.span.from) / MIN) : '')) + '<div class="day' + (due ? ' due' : '') + '">' + (ups ? '<div class="ups">' + ups + '</div>' : '') +
       '<div class="span"><div style="left:' + l.toFixed(2) + '%;width:' + (inSpan(e.span.to, from, to) - l).toFixed(2) + '%"></div></div>' + (due ? jobsHtml(e.span.cases, dues, from, to) : '') + dayLane(day, from, to, w, false) + rulerHtml(from, to, w) +
       dues.map((t) => '<span class="due-l" style="left:' + inSpan(t, from, to).toFixed(2) + '%"></span>').join('') + '</div>';
+  },
+  /** 何度も席を立つ課題。1 日の帯に、数えた回を全部、その時刻に出す */
+  trips(rv, is, e, w) {
+    const day = dayOf(rv, e.trial, is.actor), all = is.counted, from = day.acts[0].from, to = Math.max(...day.acts.map((a) => a.to)), pos = (t) => inSpan(t, from, to), mid = (a) => pos((a.from + a.to) / 2);
+    // 時刻は、隣と重ならないときだけ印に添える（下の目盛りでも読める）
+    const tight = all.some((a, i) => i && ((mid(a) - mid(all[i - 1])) / 100) * w < 54);
+    return figTop(rv, is.actor, figSize(rv, is, all.length + ' 回で ' + sizeTxt(is))) + '<div class="day trips"><div class="ups">' +
+      all.map((a, i) => '<span class="up" style="left:' + mid(a).toFixed(2) + '%;--i:' + i + '">' + si(ACT.away[1], '', ACT.away[0] + ' ' + fmtM(a.from)) + (tight ? '' : fmtM(a.from)) + '</span>').join('') +
+      '</div><div class="span">' + all.map((a) => '<div style="left:' + pos(a.from).toFixed(2) + '%;width:' + (pos(a.to) - pos(a.from)).toFixed(2) + '%"></div>').join('') + '</div>' + dayLane(day, from, to, w, false) + rulerHtml(from, to, w) + '</div>';
   },
   source(rv, is, e) {
     const doc = ruleOf(rv, e);
@@ -980,9 +1018,11 @@ const weightBar = ({ kind, weight: w }) => (w == null ? '' : '<span class="wt k-
 function issueRow(rv, is, no) {
   const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id, sized = !(onPaper(is) && is.size.unit === 'trials');
   return '<div class="fr-row is' + (is.seen ? ' o' : '') + '" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '">' + noHtml(no) + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + guessMark(is) + '</span>' + (is.seen ? seenMark(is.seen) : '') +
-    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + (sized ? si(SIZE_ICON[is.size.of], '') + '<span>' + esc(sizeTxt(is)) + '</span>' + weightBar(is) : '') + '</span>' +
+    '<span class="ps">' + (is.actor ? hurtHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + (sized ? sizeHtml(rv, is) + weightBar(is) : '') + '</span>' +
     (is.refs.length ? '<button type="button" class="ib" data-jump-is="' + esc(is.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button>' : '<span></span>') + '</div>';
 }
+/** 課題の一覧の番号 */
+const issueNo = (rv, is) => issueView(rv).issues.indexOf(is) + 1;
 /** 聞くことの全部。no は、課題の一覧の番号 */
 const allAsks = (rv) => issueView(rv).issues.flatMap((is, i) => is.asks.map((a) => ({ ...a, is, no: i + 1 })));
 /** 人ごとの質問を、そのまま貼れる文字にする */
@@ -1022,7 +1062,7 @@ function renderAnalyze() {
   const from = (s, icon, name, n) => '<button type="button" class="chip" data-seen="' + s + '" aria-pressed="' + (state.seen === s) + '">' + icon + name + ' ' + n + '</button>';
   const origins = all.some((is) => is.seen) ? '<div class="oline">' + from('all', '', 'すべて', all.length) + Object.keys(SEEN).filter(seen).map((s) => from(s, seenIcons(s), SEEN[s][1], seen(s))).join('') + '</div>' : '';
   const body = ask
-    ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" title="' + esc(a.is.title) + '">' + noHtml(a.no) + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
+    ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" aria-current="' + !!(state.open.analyze && state.sel.analyze && state.sel.analyze.id === a.is.id) + '" title="' + esc(a.is.title) + '">' + noHtml(a.no) + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
     : origins + '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
   el.innerHTML = head(tools) + body;
   if (!ask) state.fresh = false;
@@ -1296,15 +1336,15 @@ function renderIssue({ rv, is }, again) {
   if (tab === 'ev' || tab === 'src' || tab === 'next') {
     drawnIssue = key;
     // 描き方を知らない形（ほかの版の分析）は、絵の無い課題と同じに、関わった手を並べる
-    const e = is.evidence && FIG[is.evidence.type] ? is.evidence : null, rule = ruleOf(rv, e);
+    const draw = figOf(rv, is), e = draw ? is.evidence : null, rule = ruleOf(rv, e);
     const seen = e ? null : evCache.get(rv.id + '|' + is.id + '|');
     const bare = !issueTabs({ rv, is }).some((t) => t[0] === 'ev'), paper = is.paper && is.paper.length ? paperHtml(is) : '', guess = guessRows(rv, is);
     if (!e && !seen && !bare) { drawnIssue = ''; loadIssueEvidence(rv, is); }
     const clause = state.clause && rule ? rule.clauses.find((c) => c.id === state.clause) : null, asks = (clause && clause.asks) || is.asks;
     body.innerHTML = (bare ? '' : '<div class="pane ev"><div class="lab">' + (is.seen ? si('i-play', '') : '') + '根拠<button type="button" class="ib" data-act="again" title="もう一度"><svg class="i"><use href="#i-runs"/></svg></button></div><div class="fig go" id="fig"></div></div>') + paper +
-      (asks.length ? '<div class="pane next"><div class="lab">次に聞くこと</div>' + askGroups(asks).map(([to, list], i) => '<div class="blk">' + whoHead(rv, to) + (i ? '' : guess) + list.map((a) => '<div class="ask-row">' + si('i-say', 'c-keep') + '<span>' + esc(a.text) + '</span></div>').join('') + '</div>').join('') + '</div>' : guess ? '<div class="pane next"><div class="lab">' + intake.mk('g') + '推測</div>' + guess + '</div>' : '');
+      (asks.length ? '<div class="pane next"><div class="lab">次に聞くこと</div>' + askGroups(asks).map(([to, list], i) => '<div class="blk">' + whoHead(rv, to) + (i ? '' : guess) + list.map((a) => '<div class="ask-row">' + noHtml(issueNo(rv, is)) + kindIcon(is.kind) + '<span>' + esc(a.text) + '</span></div>').join('') + '</div>').join('') + '</div>' : guess ? '<div class="pane next"><div class="lab">' + intake.mk('g') + '推測</div>' + guess + '</div>' : '');
     const fig = $('fig');
-    if (fig) fig.innerHTML = e ? FIG[e.type](rv, is, e, fig.clientWidth) : seen && !seen.missing ? handsHtml(rv, is, seen) : '';
+    if (fig) fig.innerHTML = e ? FIG[draw](rv, is, e, fig.clientWidth) : seen && !seen.missing ? handsHtml(rv, is, seen) : '';
     return;
   }
   const ev = is.cluster ? evCache.get(rv.id + '|' + is.cluster) : evCache.get(rv.id + '|' + is.id + '|');
@@ -1318,7 +1358,7 @@ function renderIssue({ rv, is }, again) {
   if (is.cluster) { body.innerHTML = evidenceDrawer(ev, is.title, tab, note).html; return; }
   if (ev.missing) { body.innerHTML = '<div class="pane"><div class="tl-note">この課題の記録が見つからない。</div></div>'; return; }
   body.innerHTML = tab === 'detail'
-    ? '<div class="pane">' + note + '<div class="blk"><div class="lab">Fact</div>' + kvHtml([['回数', is.n + ' 回中 ' + is.trials.length + ' 回' + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + factLines(ev.facts, rv) + '</div></div>'
+    ? '<div class="pane">' + note + '<div class="blk"><div class="lab">Fact</div>' + kvHtml([[ranOf(rv), is.n + ' 回中 ' + is.trials.length + ' 回' + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + factLines(ev.facts, rv) + '</div></div>'
     : '<div class="pane"><div class="file-lab">' + esc(rv.id + '/' + (rv.trials.length > 1 ? 'trial-' + p2(ev.trial) + '/' : '')) + 'facts.jsonl</div>' + ev.facts.map((x) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(x.raw) + '</div>').join('') + '</div>';
 }
 /** 書類の絵から、書類の中身を開く */
@@ -1393,7 +1433,7 @@ function groupDrawer(tm, g) {
   if (state.tab === 'detail') {
     const warnFacts = g.facts.filter((f) => factSev(f.o));
     const left = '<div class="lab">Fact</div>' + kvHtml([['time', span], ['actor', rowName], ['手', g.members.length + ' 手（' + kindTxt + '）']]) + factLines(warnFacts, runCache.get(tm.run)) + '<div style="height:12px"></div>' + memberList(g);
-    const right = findings.length ? judgeBlocks(findings) : '';
+    const right = findings.length ? judgeBlocks(findings, runCache.get(tm.run)) : '';
     return { title, html: '<div class="pane">' + left + '</div>' + (right ? '<div class="pane">' + right + '</div>' : '') };
   }
   const html = '<div class="pane"><div class="file-lab">' + esc(dirName) + 'actors.jsonl</div>' + g.members.map((m) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(m.line.raw) + '</div>').join('') + '</div>' +
@@ -1406,9 +1446,9 @@ function factLines(facts, rv) {
   return '<div class="fact-list">' + facts.map((f) => { const s = esc(factSummary(f.o, f.act, rv)); return '<div class="fl"><span>' + esc(f.o.tc || '') + '</span><span class="ty">' + esc(f.o.type) + '</span><span class="sm" title="' + s + '">' + s + '</span></div>'; }).join('') + '</div>';
 }
 
-function judgeBlocks(items, mark = true) {
+function judgeBlocks(items, rv, mark = true) {
   return items.map(({ f, cluster }) =>
-    '<div class="blk"><div class="lab">Judge</div><div class="jrow">' + (mark ? sevIcon(findingSev(f)) : '') + causeChip(f.cause) + '<span class="nm">' + esc(f.title) + '</span>' + (cluster ? '<span class="rr">' + rateTxt(cluster) + '</span>' : '') + '</div>' +
+    '<div class="blk"><div class="lab">Judge</div><div class="jrow">' + (mark ? sevIcon(findingSev(f)) : '') + causeChip(f.cause) + '<span class="nm">' + esc(f.title) + '</span>' + (cluster ? '<span class="rr">' + ranOf(rv) + ' ' + rateTxt(cluster) + '</span>' : '') + '</div>' +
     '<div class="jtxt"><b>事実</b>' + esc(f.observed) + '</div>' +
     (f.evidence?.quotes?.length ? '<div class="jtxt"><b>画面の引用</b>' + f.evidence.quotes.map(q => '「' + esc(q) + '」').join('、') + '</div>' : '') +
     (f.effect === 'screen_only' ? '<div class="jtxt"><b>画面の食い違い</b>この回では誰も止まらなかった</div>' :
@@ -1510,7 +1550,7 @@ function clipDrawer(tm, c) {
         '<div class="say">' + esc(o.thought || '') + '</div><div class="act">' + esc(o.action ? JSON.stringify(o.action) : '（手なし）') + '</div>' +
         (o.result ? '<div class="kv" style="margin-top:6px"><span class="k">result</span><span class="v">' + esc(trunc(o.result, 240)) + '</span></div>' : '') + '</div>';
     }
-    if (c.findings.length) right += judgeBlocks(c.findings);
+    if (c.findings.length) right += judgeBlocks(c.findings, rv);
     return { title, html: '<div class="pane">' + left + '</div>' + (right ? '<div class="pane">' + right + '</div>' : '') };
   }
   let html = '';
@@ -1535,7 +1575,7 @@ function evidenceDrawer(ev, titleText, tab, extraDetail) {
     // Analyze の課題は、並びが重さを言う。評価役の付けた別の重さは、ここでは出さない（JSONL の札で読める）
     const c = ev.cluster, sev = state.mode !== 'analyze';
     const left = '<div class="lab">Fact</div>' + kvHtml([['cluster', c.id], ['title', c.title], ['cause', causeText(c.cause)], sev && ['severity', c.severity], ['k/N', rateTxt(c)], ['trials', (c.trials || []).map((n) => '#' + n).join(' ')], ['time', ev.time], ['actor', actor], ['steps', (f.steps || []).join(', ')]]) + factLines(ev.facts, rv) + (extraDetail || '');
-    const right = judgeBlocks([{ f, cluster: c }], sev);
+    const right = judgeBlocks([{ f, cluster: c }], rv, sev);
     return { title, html: '<div class="pane">' + left + '</div><div class="pane">' + right + '</div>' };
   }
   const dir = (curRunView() && ev.runId === state.runId && curRunView().trials.length <= 1) ? '' : 'trial-' + p2(ev.trial) + '/';
@@ -1589,7 +1629,7 @@ function renderDrawer() {
   document.querySelectorAll('#drTabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === cur)));
   $('btnJump').hidden = isDef || !(own ? own.is.refs.length : m === 'compare');
   const title = own ? own.is.title : d ? d.title : '';
-  $('drTitle').innerHTML = (own ? kindIcon(own.is.kind) : '') + '<span class="tt">' + esc(title) + '</span>' + (own ? guessMark(own.is) : '');
+  $('drTitle').innerHTML = (own ? noHtml(issueNo(own.rv, own.is)) + kindIcon(own.is.kind) : '') + '<span class="tt">' + esc(title) + '</span>' + (own ? guessMark(own.is) : '');
   $('drTitle').title = title;
   if (own) { renderIssue(own); return; }
   drawnIssue = '';
