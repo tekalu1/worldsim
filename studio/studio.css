@@ -478,7 +478,8 @@ body{font-family:var(--font)}
 .fr-row.is{grid-template-columns:20px 18px minmax(0,1fr) 84px minmax(72px,.28fr) 116px 28px;min-height:36px;padding-top:2px;padding-bottom:2px}
 .fr-row.is .no{margin:0;font-size:var(--fs-small);color:var(--ink-body);text-align:right}
 .fr-row.is .nm{-webkit-line-clamp:2;line-height:1.45}
-.fr-row.is .cause,.fr-row.is .ps span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-row.is .ps span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-row.is .cause{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;line-height:1.45}
 .fr-row.is .ps,.fr-row.is .vl{display:flex;align-items:center;gap:6px;font-size:var(--fs-small);color:var(--ink-body);white-space:nowrap}
 .fr-row.is .vl{color:var(--ink-strong);font-feature-settings:"tnum"}
 .sure{display:inline-flex;align-items:flex-end;gap:2px;height:12px}
@@ -651,10 +652,10 @@ button.rl-l:hover{background:var(--surface-hover)}
 .app.drawer-open .drawer.in{animation:rise var(--dur-base) var(--ease-out)}
 
 @container (max-width: 719px){
-  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,max-content) minmax(104px,1fr) 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
+  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,1fr) max-content 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
   .fr-row.is>.nm{grid-column:3/6;grid-row:1}
   .fr-row.is>.ps{grid-column:3;grid-row:2}
-  .fr-row.is>.cause{grid-column:4;grid-row:2}
+  .fr-row.is>.cause{grid-column:4;grid-row:2;-webkit-line-clamp:1}
   .fr-row.is>.vl{grid-column:5;grid-row:2}
   .fr-row.is>.ib{grid-column:6;grid-row:1/3}
 }
