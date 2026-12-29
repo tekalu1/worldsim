@@ -134,7 +134,8 @@ Finding {
   effect?: "goal_not_reached" | "needed_help" | "left_wrong" | "detour" | "minor" | "screen_only",  // left_wrong = 間違い・抜けが直されないまま終わった
   actor, steps: number[],
   evidence { facts: string[] /* facts.jsonl の id。1 つ以上 */, screenshots: string[], time, quotes?: string[],
-             shows?: {fact, quote, lacks?}[] /* 題が言うことを示す、記録の中の文。fact はその文の行、lacks はその物に無いと言う言葉 */ },
+             shows?: {fact, quote, key?, lacks?, undone?}[] /* 題が言うことを示す、記録の中の文。fact はその文の行、key は quote の中の決め手の言葉、lacks はその物に無いと言う言葉 */ },
+             /* undone: {who, did: "open" | "send", to, before?, about?} しなかったこと。to は開かなかった物か送らなかった相手、before はその前にしなかったと言う物を書いた事実、about は送った連絡に無い言葉 */
   observed /* 事実から言えること */, actor_view /* Actor の考え（主観） */, impact,
   root_cause, fix,                        // 何がそうさせたか（1 件に 1 つ）と、防ぐために変える 1 つのこと。まとめるかはこの 2 つで決める
   asks?: {to, text}[],                    // 現場の誰に、何を聞けば確かめられるか
@@ -198,7 +199,7 @@ IssueView {
 ```
 
 - `title` は、`trials` の全部の回で本当になることだけを言う。
-- 評価役と AI が挙げた課題の `evidence` に出る文は、挙げられた引用（`shows`・`quotes`）のうち記録と 1 字ずつ合ったもの。合うものが無ければ、書類の `fields` は空で、名前だけを出す。
+- 評価役と AI が挙げた課題の `evidence` に出る文は、挙げられた引用（`shows`・`quotes`）のうち記録と 1 字ずつ合ったものと、記録で確かめた「無い」「開いていない」。文の `words` は、決め手の言葉の位置。合うものが無ければ、書類の `fields` は空で、名前だけを出す。
 - 連絡の `seen` は見た時刻。社員が最後まで開かなければ `null`。社員でない人に送ったとき・開かずに返事をしたときなど、見たかを言えなければ欄が無い。
 - 1 日の線（`evidence.type` が `day`）の `span.cases` は、休むと遅れる用件か、締め切りの重なる用件の題。
 - 人は社員の id。職場の外の人は、差出人の名前。引けなければ「〈連絡の題〉を送った人」のように、文で指す。id やアドレスのまま画面に出すことは無い。

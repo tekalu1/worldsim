@@ -18,11 +18,13 @@ interface UnitOf {
   interrupt: "times"; due: "times"; asked: "times"; blocked: "trials"; ways: "ways"; unseen: null;
 }
 export type Size = { [K in keyof UnitOf]: { of: K; value: number; unit: UnitOf[K] } }[keyof UnitOf];
-export interface Doc { title: string; place: "file" | "mail" | "app"; fields: { name?: string; text: string }[] }
-export interface Message { from: string; to: string; at: number; text: string; /** 見た時刻。最後まで開かなければ null。記録に無ければ入れない。 */ seen?: number | null; place: "mail" | "voice" | "file" | "app"; ref: { trial: number; step?: number; facts: string[] } }
+/** 見せる 1 行。words は、題の決め手になる言葉の位置。 */
+export interface Line { name?: string; text: string; words?: [number, number][] }
+export interface Doc { title: string; place: "file" | "mail" | "app"; fields: Line[] }
+export interface Message { from: string; to: string; at: number; text: string; words?: Line["words"]; /** 見た時刻。最後まで開かなければ null。記録に無ければ入れない。 */ seen?: number | null; place: "mail" | "voice" | "file" | "app"; ref: { trial: number; step?: number; facts: string[] } }
 export type Evidence =
   | { type: "docs"; trial: number; actor: string; sources: Doc[]; outputs: { doc: Doc; min: number; act: "copy" | "type" | "find" }[]; times: number }
-  | { type: "messages"; trial: number; people: string[]; list: (Message | { own: string; at: number; text: string; act: string })[]; wait_min?: number }
+  | { type: "messages"; trial: number; people: string[]; list: (Message | { own: string; at: number; text: string; words?: Line["words"]; act: string })[]; wait_min?: number }
   | { type: "day"; trial: number; actor: string; from: number; to: number; span: { from: number; to: number; /** 休むと遅れる用件・締め切りの重なる用件の題。 */ cases?: string[] } }
   | { type: "rule"; doc: string; clause: string }
   | { type: "screen"; trial: number; shots: string[] };
