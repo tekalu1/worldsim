@@ -10,16 +10,20 @@ import { fsStore } from "./store-fs.ts";
 export * from "./core/compare.ts";
 
 export function compareRuns(aDir: string, bDir: string, o: { llm?: LlmProvider | null; model?: string; outDir?: string; target?: string; match?: "cause" | "title" | "llm"; maxCostUsd?: number } = {}): Promise<CompareResult & { out_dir: string }> {
-  const model = o.model ?? process.env.WORLDSIM_JUDGE_MODEL ?? "sonnet";
+  const asked = o.model ?? process.env.WORLDSIM_JUDGE_MODEL;
+  const model = asked ?? "sonnet";
+  // 手間と疲れは、小さい差を重いと言わないように、指定が無ければ強いモデルに聞く
+  const weigher = asked ?? "opus";
   // 上限に達したら、欠けた結果を書かずに失敗にする
   const budget = o.maxCostUsd === undefined ? undefined : new CostBudget(o.maxCostUsd);
-  const create = () => (o.llm === undefined ? createProvider({ model, profile: "isolated", timeoutMs: 300_000 }) : o.llm);
+  const use = (model: string) => {
+    const llm = o.llm === undefined ? createProvider({ model, profile: "isolated", timeoutMs: 300_000 }) : o.llm;
+    return llm && withBudget(llm, budget, { throws: true });
+  };
   return compareStores(fsStore(aDir), fsStore(bDir), {
-    llm: () => {
-      const llm = create();
-      return llm && withBudget(llm, budget, { throws: true });
-    },
+    llm: () => use(model),
     model,
+    burden: { llm: () => use(weigher), model: weigher },
     target: o.target,
     match: o.match,
     parts: defaultParts(),

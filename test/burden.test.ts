@@ -1,8 +1,12 @@
 // 手間と疲れ。数える所は台本の記録で、見比べる所は決まった返事をする AI で、聞き方・入れ替え・根拠の無い理由の扱いを確かめる。
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { burdenLines, countBurden, dueOf, readWork, summarizeBurden, type BurdenOf, type Work } from "../src/core/burden.ts";
 import { compareBurden, dayOf, dayText, givenText } from "../src/core/burden-compare.ts";
+import { compareRuns } from "../src/compare.ts";
 import { compareStores } from "../src/core/compare.ts";
 import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
@@ -13,6 +17,7 @@ import { MemoryStore, subStore, writeJson, type RecordStore } from "../src/core/
 import { buildWorkTrace } from "../src/core/trace.ts";
 import { parseScenario, parseWorld } from "../src/core/validate.ts";
 import { office, type OfficePerson } from "../src/embed/office.ts";
+import { fsStore } from "../src/store-fs.ts";
 
 const parts = createParts();
 const STAFF: OfficePerson = { id: "staff", name: "担当者", role: "総務", goal: "依頼に応える" };
@@ -172,15 +177,16 @@ test("遅い時刻・休みの無さ・途中の連絡・締め切りは、疲�
   assert.ok((await load(due, "due")).load > 0 && (await load(DAY, "due")).load === 0);
 });
 
+/** 5 回流して、課題の無い分析を付けた Run。 */
+async function run(store: RecordStore, jobs: Job[]) {
+  for (const [i, k] of NOISE.entries()) await trial(jobs, k, subStore(store, `trial-0${i + 1}`));
+  writeJson(store, "analysis.json", { aggregate: { run_id: store.label, scenario: "requests", n: 5, completed: 5, completion_rate: 1, completion_min_median: 10, app_error_rate: 0, outside_target_rate: 0, retries_total: 0, goals: [] }, clusters: [] });
+  return store;
+}
+
 test("比較の結果に、課題の分類とは別に、手間と疲れを理由と出どころつきで出す", async () => {
-  const run = async (id: string, jobs: Job[]) => {
-    const store = new MemoryStore(id);
-    for (const [i, k] of NOISE.entries()) await trial(jobs, k, subStore(store, `trial-0${i + 1}`));
-    writeJson(store, "analysis.json", { aggregate: { run_id: id, scenario: "requests", n: 5, completed: 5, completion_rate: 1, completion_min_median: 10, app_error_rate: 0, outside_target_rate: 0, retries_total: 0, goals: [] }, clusters: [] });
-    return store;
-  };
   const out = new MemoryStore("out");
-  const r = await compareStores(await run("before", DAY), await run("after", [...DAY, CHANGE]), { llm: () => judge(second).ai.llm, model: "fixed", out: () => out });
+  const r = await compareStores(await run(new MemoryStore("before"), DAY), await run(new MemoryStore("after"), [...DAY, CHANGE]), { llm: () => judge(second).ai.llm, model: "fixed", out: () => out });
   const m = r.metrics.find((x) => x.name === "burden")!;
   assert.equal(m.verdict, "worse");
   assert.equal(r.burden!.verdict, "b");
@@ -189,6 +195,29 @@ test("比較の結果に、課題の分類とは別に、手間と疲れを理�
   assert.match(text, /## 手間と疲れ\n\n\*\*B の方が重い。\*\*\n\n- \*\*一覧の書き直し\*\*: B は一覧を書き直す。/);
   assert.match(text, /見比べた AI: fixed、2 回、\$0.02（A が重い 0、B が重い 2、同じ 0）/);
   assert.match(text, /続けて働いた長さ: 最大で 9% 増える（7.1%〜10.8%。\[出どころ\]\(https:/);
+});
+
+test("手間と疲れだけを別の AI に聞き、どちらの AI も使い終わったら閉じる", async () => {
+  const closed: string[] = [];
+  const [other, weigher] = ["other", "weigher"].map((name) => { const { ai, asked } = judge(second); return { asked, llm: { ...ai.llm, name, dispose: () => void closed.push(name) } }; });
+  const r = await compareStores(await run(new MemoryStore("before"), DAY), await run(new MemoryStore("after"), [...DAY, CHANGE]), { llm: () => other.llm, model: "plain", burden: { llm: () => weigher.llm, model: "strong" }, out: () => new MemoryStore("out") });
+  assert.deepEqual([r.burden!.asked!.model, r.burden!.asked!.provider, weigher.asked.length, other.asked.length], ["strong", "weigher", 2, 0]);
+  assert.deepEqual(closed, ["other", "weigher"]);
+});
+
+test("手間と疲れは、モデルの指定が無ければ強いモデルに、あればそのモデルに聞く", async (t) => {
+  const [dir, set] = [fs.mkdtempSync(path.join(os.tmpdir(), "ws-burden-")), process.env.WORLDSIM_JUDGE_MODEL];
+  const env = (value?: string) => { if (value === undefined) delete process.env.WORLDSIM_JUDGE_MODEL; else process.env.WORLDSIM_JUDGE_MODEL = value; };
+  t.after(() => { env(set); fs.rmSync(dir, { recursive: true, force: true }); });
+  const [a, b] = [path.join(dir, "before"), path.join(dir, "after")];
+  await run(fsStore(a), DAY);
+  await run(fsStore(b), [...DAY, CHANGE]);
+  const model = async (o: { model?: string } = {}) => (await compareRuns(a, b, { llm: judge(second).ai.llm, outDir: path.join(dir, "out"), ...o })).burden!.asked!.model;
+  env();
+  assert.equal(await model(), "opus");
+  assert.equal(await model({ model: "haiku" }), "haiku");
+  env("sonnet");
+  assert.equal(await model(), "sonnet");
 });
 
 test("用件ごとの手間を足し上げる", async () => {
