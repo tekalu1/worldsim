@@ -319,8 +319,8 @@ export interface CompareOptions {
   parts?: WorldParts;
   /** 同時に見直す試行の数。 */
   concurrency?: number;
-  /** false なら、手間と疲れを比べない（既定は比べる）。 */
-  burden?: boolean;
+  /** 手間と疲れを見比べる AI（match が llm のときだけ使う。省くと見直しと同じ）。使い終わったら閉じる。false なら比べない。 */
+  burden?: false | { llm: () => LlmProvider | null; model: string };
   /** 結果の置き場（比べた 2 つの Run の id と、method の添え字から決める）。 */
   out: (aId: string, bId: string, suffix: string) => RecordStore;
 }
@@ -382,6 +382,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   let matched: MatchOutcome;
   let listed: FrictionDiff[];
   let burden: BurdenResult | undefined;
+  let weigher = llm && { llm, model: o.model };
   try {
     if (llm) {
       collect(aStore, issues(A));
@@ -445,9 +446,13 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
         unknown: all.reduce((x, t) => x + t.results.filter((r) => r.result === "unknown").length, 0),
       };
     }
-    if (o.burden !== false && [...trialsA, ...trialsB].every(hasPace)) burden = await compareBurden(trialsA.map((t) => readWork(t)), trialsB.map((t) => readWork(t)), llm && { llm, model: o.model, concurrency: o.concurrency });
+    if (o.burden !== false && [...trialsA, ...trialsB].every(hasPace)) {
+      const own = llm && o.burden?.llm();
+      if (own) weigher = { llm: own, model: o.burden!.model };
+      burden = await compareBurden(trialsA.map((t) => readWork(t)), trialsB.map((t) => readWork(t)), weigher && { ...weigher, concurrency: o.concurrency });
+    }
   } finally {
-    llm?.dispose?.();
+    for (const x of new Set([llm, weigher?.llm])) x?.dispose?.();
   }
   const { pairs: _pairs, method, cost, decisions, groups } = matched;
 
