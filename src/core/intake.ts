@@ -78,46 +78,107 @@ export interface NameUse { text: string; kind: NameKind }
 const FAKE_PEOPLE = ["青木", "石田", "上野", "江口", "大森", "川上", "木下", "黒田", "小島", "坂本", "清水", "須藤", "高木", "千葉", "辻", "寺田", "永井", "西村", "野口", "橋本", "平田", "藤井", "本田", "松井", "宮崎", "村田", "森田", "安田", "山下", "横山", "吉川", "和田"];
 const PATTERNS: [NameKind, RegExp][] = [["mail", /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g], ["phone", /(?<![\d-])0\d{1,4}[-(（ ]\d{1,4}[-)） ]\d{3,4}(?!\d)/g]];
 
-/** 実在の名前 → 架空の名前。形で分かるもの（メール・電話）は、AI が拾い漏らしてもここで拾う。 */
+/** 名字の同じ人どうしを分ける、架空の下の名前。 */
+const FAKE_GIVEN = ["薫", "忍", "歩", "渚", "望", "翼", "葵", "光", "岬", "泉"];
+/** 1 → A、26 → Z、27 → AA。 */
+const letters = (n: number): string => (n > 26 ? letters(Math.floor((n - 1) / 26)) : "") + String.fromCharCode(65 + ((n - 1) % 26));
+/** 名前の中の区切り。 */
+const GAP = /[\s・･．.,，、=＝()（）「」]+/u;
+const partsOf = (name: string) => name.split(GAP).filter(Boolean);
+/** 語の間を空けずに書く文字。この文字で終わる呼び方だけが、空白の無い姓名の頭になる（Kim は Kimberly の頭ではない）。 */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hangul}]$/u;
+
+/**
+ * 名前を、同じ人（会社）ごとに分ける。of は、その名前が当たる組の番号で、2 つ以上なら、だれのことか決まらない呼び方。
+ * - 区切りのある名前は、分けたどれかと同じ呼び方だけを、同じ人とみる。
+ * - 区切りの無い姓名は、頭と同じ呼び方のうち一番長い物を名字とみる（「岡本」も「岡」も出るなら「岡本太郎」は岡本）。資料に出る名字を、別の名字の人にしないため。
+ * - 1 文字の呼び方は、続きがちょうど 2 文字のときだけ名字とみる（「林」と「林太郎」）。続きが 1 文字や 3 文字なら、2 文字の名字のことが多いため（「岡」と「岡本」「岡本太郎」）。
+ */
+function sameNames(names: string[]): { groups: string[][]; of: Map<string, number[]> } {
+  const whole = new Map<string, string[]>(); // 区切りを除いた名前 → 分けた名前。区切りのある書き方があれば、それで分ける
+  for (const n of names) {
+    const parts = partsOf(n), key = parts.join("");
+    if (parts.length > (whole.get(key)?.length ?? 0)) whole.set(key, parts);
+  }
+  const size = (s: string) => [...s].length;
+  const heads = new Set([...whole.values()].map((parts) => parts[0]));
+  const surnames = new Set([...whole.values()].filter((p) => p.length > 1).map((p) => p[0]));
+  const keys = [...whole.keys()].sort((a, b) => size(b) - size(a));
+  const groups: string[][] = [], at = new Map<string, number[]>();
+  for (const key of keys) {
+    const parts = whole.get(key)!;
+    if (parts.length === 1 && !surnames.has(key)) {
+      const head = [...heads].filter((h) => h !== key && key.startsWith(h) && UNSPACED.test(h) && (size(h) > 1 || size(key) === 3)).sort((a, b) => size(b) - size(a))[0];
+      if (head) {
+        whole.set(key, [head, key.slice(head.length)]);
+        surnames.add(head);
+      }
+    }
+    const mine = whole.get(key)!;
+    const longer = keys.slice(0, keys.indexOf(key)).filter((k) => whole.get(k)!.length > parts.length && parts.every((p) => whole.get(k)!.includes(p)));
+    const hit = [...new Set(longer.flatMap((k) => at.get(k)!))];
+    at.set(key, mine === parts && hit.length ? hit : [groups.push([]) - 1]);
+  }
+  const of = new Map(names.map((n) => [n, at.get(partsOf(n).join("")) ?? [groups.push([]) - 1]]));
+  for (const [n, [g, ...more]] of of) if (!more.length) groups[g].push(n);
+  return { groups, of };
+}
+
+/** 実在の名前 → 架空の名前。形で分かるもの（メール・電話）は、AI が拾い漏らしてもここで拾う。前に決めた対応（kept）は変えない。 */
 export function fakeNames(found: NameUse[], texts: string[], kept: Record<string, string> = {}): Record<string, string> {
   const all = texts.join("\n");
   const uses = [...found, ...PATTERNS.flatMap(([kind, re]) => [...all.matchAll(re)].map((m) => ({ text: m[0], kind })))].map((u) => ({ ...u, text: u.text.trim() })).filter((u) => u.text && all.includes(u.text));
   const map: Record<string, string> = { ...kept };
-  const free = FAKE_PEOPLE.filter((n) => !all.includes(n) && !Object.values(map).includes(n));
+  const used = new Set(Object.values(kept).map((n) => n.split(" ")[0]));
+  const free = FAKE_PEOPLE.filter((n) => !all.includes(n) && !used.has(n)), given = FAKE_GIVEN.filter((n) => !all.includes(n));
   const count: Record<string, number> = {};
   const next = (kind: NameKind) => (count[kind] = (count[kind] ?? Object.keys(kept).length) + 1);
-  // 長い名前から決め、短い呼び方（名字だけなど）は同じ人の架空の名前にそろえる
-  for (const { text, kind } of uses.sort((a, b) => b.text.length - a.text.length)) {
-    if (map[text]) continue;
-    const longer = kind === "person" || kind === "org" ? Object.keys(map).find((k) => k.startsWith(text) || k.replace(/\s/g, "") === text) : undefined;
-    map[text] = longer ? map[longer]
-      : kind === "person" ? (free.shift() ?? `人物${next(kind)}`)
-      : kind === "org" ? `${String.fromCharCode(64 + (((next(kind) - 1) % 26) + 1))}社`
-      : kind === "mail" ? `person${next(kind)}@example.test`
-      : kind === "phone" ? `00-0000-${String(next(kind)).padStart(4, "0")}`
-      : kind === "address" ? `架空の住所${next(kind)}` : `番号${next(kind)}`;
+  const fresh = (kind: NameKind) =>
+    kind === "person" ? (free.shift() ?? `人物${next(kind)}`)
+    : kind === "org" ? `${letters(next(kind))}社`
+    : kind === "mail" ? `person${next(kind)}@example.test`
+    : kind === "phone" ? `00-0000-${String(next(kind)).padStart(4, "0")}`
+    : kind === "address" ? `架空の住所${next(kind)}` : `番号${next(kind)}`;
+  for (const kind of ["person", "org"] as const) {
+    const before = Object.keys(kept).filter((k) => (kind === "org" ? /^[A-Z]+社$/.test(kept[k]) : isPerson(kept[k])));
+    const names = [...new Set([...before, ...uses.filter((u) => u.kind === kind && (before.includes(u.text) || !map[u.text])).map((u) => u.text)])];
+    const { groups, of } = sameNames(names);
+    const fake = groups.map((g) => g.map((n) => map[n]).find(Boolean));
+    // 名字だけでは、同じ名字のだれのことか決まらない。片方に寄せず、架空の名前でも名字を同じにして、決まらないまま残す
+    for (const [name, ids] of of) {
+      if (kind !== "person" || ids.length < 2 || (ids.every((g) => fake[g]) && !map[name])) continue;
+      map[name] ??= ids.flatMap((g) => groups[g].flatMap((n) => kept[n] ?? []))[0]?.split(" ")[0] ?? fresh(kind);
+      const rest = given.filter((n) => !Object.values(map).includes(`${map[name]} ${n}`));
+      for (const g of ids) fake[g] ??= rest.length ? `${map[name]} ${rest.shift()}` : undefined;
+    }
+    for (const name of [...names].sort((a, b) => b.length - a.length)) {
+      const ids = of.get(name)!;
+      map[name] ??= ids.length > 1 ? fresh(kind) : (fake[ids[0]] ??= fresh(kind));
+    }
   }
+  for (const { text, kind } of uses) map[text] ??= fresh(kind);
   return map;
 }
+const isPerson = (fake: string) => FAKE_PEOPLE.includes(fake.split(" ")[0]) || /^人物\d+( |$)/.test(fake);
 
 /** 職場の人の id → 資料に書いてあった名前。姓だけと姓名の両方があれば、長い方。資料に名前が無く、役割だけから作った人は入らない。 */
 export function originalNames(names: Record<string, string>, people: { id: string; name: string }[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (const fake of new Set(Object.values(names))) {
-    if (!FAKE_PEOPLE.includes(fake) && !/^人物\d+$/.test(fake)) continue;
+    if (!isPerson(fake)) continue;
     // 名前に役割などが添えてあることがある。だれのことか 1 人に決まるときだけ使う
     const near = people.filter((p) => p.name.includes(fake)), who = people.find((p) => p.name.trim() === fake) ?? (near.length === 1 ? near[0] : undefined);
-    if (who) out[who.id] = Object.keys(names).filter((k) => names[k] === fake).reduce((a, b) => (b.length > a.length ? b : a));
+    if (who) out[who.id] = [out[who.id] ?? "", ...Object.keys(names).filter((k) => names[k] === fake)].reduce((a, b) => (b.length > a.length ? b : a));
   }
   return out;
 }
 
-/** 架空の名前に替える。1 文字の名前は、漢字の言葉の一部でないときだけ替える。 */
+/** 架空の名前に替える。1 文字の名前は漢字の言葉の一部でないとき、英字の名前は英単語の一部でないときだけ替える。 */
 export function masker(names: Record<string, string>): (text: string) => string {
   const keys = Object.keys(names).sort((a, b) => b.length - a.length);
   if (!keys.length) return (t) => t;
   const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(keys.map((k) => (k.length === 1 ? `(?<!\\p{Script=Han})${quote(k)}(?=様|氏|課長|部長|係長|主任|先生|\\P{Script=Han}|$)` : quote(k))).join("|"), "gu");
+  const re = new RegExp(keys.map((k) => (k.length === 1 ? `(?<!\\p{Script=Han})${quote(k)}(?=様|氏|課長|部長|係長|主任|先生|\\P{Script=Han}|$)` : `${/^\p{Script=Latin}/u.test(k) ? "(?<!\\p{Script=Latin})" : ""}${quote(k)}${/\p{Script=Latin}$/u.test(k) ? "(?!\\p{Script=Latin})" : ""}`)).join("|"), "gu");
   return (t) => t.replace(re, (m) => names[m]);
 }
 

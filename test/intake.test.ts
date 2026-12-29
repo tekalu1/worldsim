@@ -189,6 +189,59 @@ test("名前: 同じ人は同じ架空の名前に、1 文字の名前は言葉�
   assert.ok(masked.includes("山林は別"));
 });
 
+test("名前: 別の人は別の架空の名前に、同じ人は 1 つの架空の名前にする", () => {
+  const fake = (texts: string[], kept = {}, kind: "person" | "org" = "person") => fakeNames(texts.map((text) => ({ text, kind })), [texts.join("、")], kept);
+  /** 同じ架空の名前になった物どうしの組。 */
+  const same = (texts: string[], kept = {}, kind: "person" | "org" = "person") => {
+    const names = fake(texts, kept, kind);
+    return [...new Set(texts.map((t) => names[t]))].map((n) => texts.filter((t) => names[t] === n).join("＝")).sort();
+  };
+  assert.deepEqual(same(["岡", "岡本 太郎"]), ["岡", "岡本 太郎"]);
+  assert.deepEqual(same(["岡本", "岡本 太郎", "岡本太郎"]), ["岡本＝岡本 太郎＝岡本太郎"]);
+  assert.deepEqual(same(["Kim", "Kimberly Lee", "Lee"]), ["Kim", "Kimberly Lee＝Lee"]);
+  // 空白の無い姓名: 出てくる一番長い名字で切る。1 文字の名字は、続きが 2 文字のときだけ
+  assert.deepEqual(same(["岡", "岡本太郎"]), ["岡", "岡本太郎"]);
+  assert.deepEqual(same(["岡", "岡本", "岡本太郎"]), ["岡", "岡本＝岡本太郎"]);
+  assert.deepEqual(same(["岡", "岡本"]), ["岡", "岡本"]);
+  assert.deepEqual(same(["林", "林太郎"]), ["林＝林太郎"]);
+  assert.deepEqual(same(["久保", "久保田", "久保田 実"]), ["久保", "久保田＝久保田 実"]);
+  // 会社の名前も同じ決まり。人と会社は混ぜない
+  assert.deepEqual(same(["北町", "北町事務機"], {}, "org"), ["北町＝北町事務機"]);
+  assert.deepEqual(same(["Acme", "Acmeworks", "Acme Trading"], {}, "org"), ["Acmeworks", "Acme＝Acme Trading"]);
+  const many = Array.from({ length: 60 }, (_, i) => `会社その${i + 10}`);
+  assert.equal(new Set(Object.values(fake(many, {}, "org"))).size, 60);
+  const mixed = fakeNames([{ text: "北町", kind: "person" }, { text: "北町事務機", kind: "org" }], ["北町、北町事務機"]);
+  assert.notEqual(mixed["北町"], mixed["北町事務機"]);
+});
+
+test("名前: 同じ名字の 2 人がいれば、名字だけの呼び方をどちらにも寄せない", () => {
+  for (const [a, b] of [["岡本 太郎", "岡本 花子"], ["岡本太郎", "岡本花子"]]) {
+    const names = fakeNames(["岡本", a, b].map((text) => ({ text, kind: "person" })), [`${a}、${b}、岡本`]);
+    assert.equal(new Set(Object.values(names)).size, 3);
+    assert.ok([a, b].every((n) => names[n].startsWith(`${names["岡本"]} `)), JSON.stringify(names));
+    const people = [a, b].map((n, i) => ({ id: `p${i}`, name: names[n] }));
+    assert.deepEqual(originalNames(names, people), { p0: a, p1: b });
+  }
+});
+
+test("名前: 前に決めた対応は変えず、後から出た呼び方を同じ人にそろえる", () => {
+  const add = (kept: Record<string, string>, ...texts: string[]) => {
+    const names = fakeNames(texts.map((text) => ({ text, kind: "person" })), [texts.join("、")], kept);
+    for (const k of Object.keys(kept)) assert.equal(names[k], kept[k]);
+    return names;
+  };
+  assert.equal(add({ 岡本: "石田" }, "岡本 太郎")["岡本 太郎"], "石田");
+  assert.equal(add({ "岡本 太郎": "石田" }, "岡本")["岡本"], "石田");
+  assert.notEqual(add({ 岡本: "石田" }, "岡")["岡"], "石田");
+  add({ "岡本 太郎": "石田", 岡: "石田" }, "岡本 太郎", "岡"); // 前の版が同じ名前にした 2 人も、そのまま
+  assert.match(add({ "岡本 太郎": "石田", 岡本: "石田" }, "岡本 花子")["岡本 花子"], /^石田 ./);
+  assert.ok(!["石田", "上野"].includes(add({ "岡本 太郎": "石田", "岡本 花子": "上野" }, "岡本")["岡本"]));
+});
+
+test("名前: 英字の名前は、英単語の一部を替えない", () => {
+  assert.equal(masker({ Ann: "石田" })("Annさん、Announcement、Joann。Ann."), "石田さん、Announcement、Joann。石田.");
+});
+
 test("元の名前: 姓だけと姓名なら長い方。役割だけから作った人・会社の名前・2 人に当たる名前は出さない", () => {
   const names = { 三浦: "石田", "三浦 花": "石田", 岡: "江口", 北町事務機: "A社", "a@corp.example": "person1@example.test", 名字: "人物33" };
   const people = [["a", "石田"], ["b", "江口（受付）"], ["c", "黒田"], ["d", "A社の担当"], ["e", "人物33"], ["f", "石田の補佐"]].map(([id, name]) => ({ id, name }));
