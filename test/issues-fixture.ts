@@ -109,7 +109,7 @@ const ISSUES: Issue[] = [
   issue({ kind: "strain", actor: "ito", work: null, title: "締め切りが 15:00 から 17:00 までに 3 つある", size: { of: "due", value: 3, unit: "times" }, steps: steps("ito", "15:00", "16:00"),
     evidence: { type: "day", trial: 1, actor: "ito", from: at("13:00"), to: at("18:00"), span: { from: at("15:00"), to: at("17:00") } },
     asks: [{ to: "ito", text: "15:00・16:00・17:00 の締め切りは、それぞれ誰が決めていますか" }] }),
-  issue({ kind: "strain", actor: "ito", work: null, title: "18:00 を過ぎてから 50 分働いている", size: { of: "late", value: 50, unit: "min" }, steps: steps("ito", "18:00"),
+  issue({ kind: "strain", actor: "ito", work: null, title: "18:00 を過ぎてから 50 分働いている", note: { trial: 1, text: "振り込みの準備と月次の集計が夕方まで続き、金額の入力だけが 18:00 の後に残る。" }, size: { of: "late", value: 50, unit: "min" }, steps: steps("ito", "18:00"),
     evidence: { type: "day", trial: 1, actor: "ito", from: at("15:00"), to: at("19:00"), span: { from: at("18:00"), to: at("18:50") } },
     asks: [{ to: "ito", text: "18:00 を過ぎて働く日は、月に何日ありますか" }] }),
   issue({ kind: "gap", actor: "takahashi", work: "問い合わせ", title: "高橋に、同じことが 3 回聞かれている", size: { of: "asked", value: 3, unit: "times" }, steps: steps("takahashi", "10:21", "11:25"), facts: ["q1", "q2", "q3"],

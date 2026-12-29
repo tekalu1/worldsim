@@ -26,20 +26,26 @@ export function givenText(works: Work[], others: Work[]): string {
   return JSON.stringify(given, null, 1).replaceAll("\\n", "\n");
 }
 
-/** 負担が真ん中の回の、人ごとの 1 日の並び。 */
-export function dayText(all: Work[]): string {
-  const [work, { days }] = finished(all).map((w): [Work, Load] => [w, loadOf(w)]).sort(([, x], [, y]) => x.total - y.total).at((finished(all).length - 1) >> 1)!;
+/** 1 日の並びの 1 行。slot は、仕事に当たっている行だけにある。 */
+interface DayLine {
+  actor: string;
+  text: string;
+  slot?: { from: number; to: number; case: string };
+}
+
+/** 負担が真ん中の回の、人ごとの 1 日の並び。work は、その回が渡した works の何番目か。 */
+export function dayOf(all: Work[]): { work: number; names: Map<string, string>; lines: DayLine[] } {
+  const loads = finished(all).map((w): [Work, Load] => [w, loadOf(w)]).sort(([, x], [, y]) => x.total - y.total);
+  const [work, { days }] = loads[(loads.length - 1) >> 1];
   const title = (key: string) => `「${work.cases.get(key)!.title}」`;
-  return days.flatMap(({ actor, slots }) => {
-    const arrivals = work.arrivals.get(actor) ?? [];
-    if (!slots.length && !arrivals.length) return [];
-    const lines: { t: number; order: number; text: string }[] = arrivals.map((m) => {
+  const lines = days.flatMap(({ actor, slots }) => {
+    const out: (DayLine & { t: number; order: number })[] = (work.arrivals.get(actor) ?? []).map((m) => {
       const during = slots.find((s) => s.from < m.t && m.t < s.to);
-      return { t: m.t, order: 0, text: `${clock(m.t)} ${title(m.case)}の連絡が届く${during ? `（${title(during.case)}の途中）` : ""}` };
+      return { actor, t: m.t, order: 0, text: `${clock(m.t)} ${title(m.case)}の連絡が届く${during ? `（${title(during.case)}の途中）` : ""}` };
     });
     for (const [i, s] of slots.entries()) {
       const free = i ? s.from - slots[i - 1].to : 0;
-      if (free >= MIN) lines.push({ t: slots[i - 1].to, order: 2, text: `${clock(slots[i - 1].to)}–${clock(s.from)} 手が空く（${Math.round(free / MIN)} 分）` });
+      if (free >= MIN) out.push({ actor, t: slots[i - 1].to, order: 2, text: `${clock(slots[i - 1].to)}–${clock(s.from)} 手が空く（${Math.round(free / MIN)} 分）` });
       const { pace, work: away } = s.visit;
       const copied = Math.round(pace.copied_chars);
       const what = [
@@ -48,14 +54,24 @@ export function dayText(all: Work[]): string {
         ...(pace.typed_chars ? [`書く ${Math.round(pace.typed_chars)} 字${copied ? `（うち見て写す ${copied} 字）` : ""}`] : []),
         ...away.map((x) => `席を離れて「${x.name}」${x.min} 分`),
       ].join("、");
-      lines.push({ t: s.from, order: 1, text: `${clock(s.from)}–${clock(s.to)} ${title(s.case)}${slots.slice(0, i).some((x) => x.case === s.case) ? "に戻る" : "に取りかかる"}（${what}）` });
+      const again = slots.slice(0, i).some((x) => x.case === s.case);
+      out.push({ actor, t: s.from, order: 1, slot: { from: s.from, to: s.to, case: s.case }, text: `${clock(s.from)}–${clock(s.to)} ${title(s.case)}${again ? "に戻る" : "に取りかかる"}（${what}）` });
     }
-    const name = work.world.actors.find((a) => a.id === actor)!.name;
-    return [`${name}の 1 日`, ...lines.sort((x, y) => x.t - y.t || x.order - y.order).map((x) => `- ${x.text}`)];
-  }).join("\n");
+    return out.sort((x, y) => x.t - y.t || x.order - y.order).map(({ t, order, ...line }) => line);
+  });
+  return { work: all.indexOf(work), names: new Map(work.world.actors.map((a) => [a.id, a.name])), lines };
 }
 
-const countText = (counts: Counted[]) => counts.filter((c) => c.value).map((c) => `${BURDENS[c.of]} ${c.value} ${c.unit === "min" ? "分" : c.of === "due" ? "つ" : "回"}`).join("、");
+/** 1 日の並びを文にする。numbered なら、仕事に当たっている行に 1 からの番号を付ける。 */
+export function dayText({ names, lines }: ReturnType<typeof dayOf>, numbered = false): string {
+  let n = 0;
+  return lines.flatMap((x, i) => [
+    ...(x.actor === lines[i - 1]?.actor ? [] : [`${names.get(x.actor)}の 1 日`]),
+    `- ${numbered && x.slot ? `[${++n}] ` : ""}${x.text}`,
+  ]).join("\n");
+}
+
+export const countText = (counts: Counted[]) => counts.filter((c) => c.value).map((c) => `${BURDENS[c.of]} ${c.value} ${c.unit === "min" ? "分" : c.of === "due" ? "つ" : "回"}`).join("、");
 
 // ---- 聞く ----
 
@@ -86,7 +102,9 @@ interface Vote {
   reasons: BurdenReason[];
 }
 
-const flat = (s: string) => s.replace(/\s+/g, "");
+export const flat = (s: string) => s.replace(/\s+/g, "");
+/** 挙げられた引用のうち、見せた文（空白を除いたもの）にそのままあるもの。 */
+export const ownQuotes = (quotes: unknown, shown: string): string[] => (Array.isArray(quotes) ? quotes : []).filter((q) => typeof q === "string" && flat(q) && shown.includes(flat(q)));
 
 /** 返事を読む。渡した中身に無い引用しか挙げていない理由は捨てる。重いと言うのに理由が 1 つも残らなければ、聞き直す。 */
 function readVote(json: any, prompt: string, [one, two]: [Side, Side]): Vote {
@@ -96,7 +114,7 @@ function readVote(json: any, prompt: string, [one, two]: [Side, Side]): Vote {
   const names = { 重い方: heavier.toUpperCase(), 軽い方: heavier === "a" ? "B" : "A" };
   const named = (s: string) => (heavier === "same" ? s : s.replace(/(重い方|軽い方)(?:の職場)?/g, (_, x: keyof typeof names) => ` ${names[x]} `).replace(/ +/g, " ").trim());
   const reasons = json.reasons.flatMap((r: any): BurdenReason[] => {
-    const quotes = (Array.isArray(r?.quotes) ? r.quotes : []).filter((q: unknown) => typeof q === "string" && flat(q) && shown.includes(flat(q)));
+    const quotes = ownQuotes(r?.quotes, shown);
     if (typeof r?.text !== "string" || !quotes.length) return [];
     const counts = (Object.keys(BURDENS) as BurdenOf[]).filter((k) => Array.isArray(r.counts) && r.counts.includes(BURDENS[k]));
     return [{ title: named(String(r.title ?? "")), text: named(r.text), quotes, counts }];
@@ -151,7 +169,7 @@ export async function compareBurden(a: Work[], b: Work[], ai: { llm: LlmProvider
     ({ verdict, a: summarizeBurden(a), b: summarizeBurden(b), reasons, rows: rowsOf(verdict, counts.a, counts.b, reasons), asked });
   if (!ai) return done("unchecked", [], null);
 
-  const days = { a: dayText(a), b: dayText(b) };
+  const days = { a: dayText(dayOf(a)), b: dayText(dayOf(b)) };
   const spent = { calls: 0, cost_usd: 0 };
   const ask = async (order: [Side, Side]): Promise<Vote> => {
     const prompt = order.map((s, i) => `# 職場 ${i + 1}\n${given[s]}`).concat(order.map((s, i) => `# 職場 ${i + 1} の 1 日\n${days[s]}\n数えた量: ${countText(counts[s])}`)).join("\n\n");

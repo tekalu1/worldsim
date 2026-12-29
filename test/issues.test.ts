@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { findBurdens } from "../src/core/burden-find.ts";
 import type { DoubtReport } from "../src/core/doubts.ts";
 import { awayAt, checker, type Event } from "../src/core/issue-check.ts";
 import { findIn, readTrial, type TrialRecord } from "../src/core/issue-finds.ts";
@@ -379,6 +380,34 @@ test("まとまりと記録の課題を合わせても、題の言うことが�
   assert.deepEqual(find(records, j).map((i) => [i.title, i.trials]), [["承認が遅れて発注が止まった", [1, 2]]]);
 });
 
+test("AI が 1 日を見て挙げた負担は、測った量を大きさにして課題にする。同じ量をもう挙げていれば、説明だけ添える", async () => {
+  const r = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", list("申請書", 5)), write("台帳", list("台帳", 5))] });
+  const said = { title: "同じ品目を打ち直している", text: "sato が 6 つの品目を台帳にもう一度打つ。", kind: "手間", quotes: ["台帳にも書いてください"], lines: [1], count: "書く時間", ask: "台帳は、月に何回書きますか" };
+  const prompts: string[] = [];
+  const ask = async (...burdens: object[]) => {
+    const llm = new ScriptedProvider({ "burden-find": [(q) => (prompts.push(q.prompt), { burdens })] });
+    const found = await findBurdens([r.work!], llm, () => {});
+    return find([r], { ...NONE, burdens: found.map(({ work, ...b }) => ({ ...b, trial: r.trial })) });
+  };
+  const [own] = find([r]);
+  const issues = await ask(said, { ...said, title: "中身に無い引用", quotes: ["倉庫まで取りに行く"] }, { ...said, title: "並びに無い番号", lines: [99] });
+  assert.match(prompts[0], /- \[1\] 09:0\d–/);
+  assert.deepEqual(issues.map((i) => i.title).sort(), [own.title, said.title].sort());
+  const added = issues.find((i) => i.title === said.title)!;
+  assert.deepEqual([added.kind, added.actor, added.work, added.size.of, added.note?.text, added.trials], ["effort", "sato", "備品の申請", "type", "佐藤 が 6 つの品目を台帳にもう一度打つ。", [1]]);
+  assert.ok(added.size.value > own.size.value && added.refs[0].steps.length >= 2);
+  assert.deepEqual(added.asks, [{ to: "sato", text: said.ask }]);
+  // 写す時間は、規則がもう挙げている
+  assert.deepEqual((await ask({ ...said, count: "見て写す時間" })).map((i) => [i.title, i.note?.text]), [[own.title, `${said.title}。佐藤 が 6 つの品目を台帳にもう一度打つ。`]]);
+  await assert.rejects(ask({ ...said, quotes: ["倉庫まで取りに行く"] }), /使える返事がありません/);
+  // ほかの回は、同じ用件で同じ量が半分以上出ていれば数える。疲れは、半分より多くの回で起きたものだけ
+  const wrote = (no: number, times: number) => trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", list("申請書", times))] }, no);
+  const records = [await wrote(1, 5), await wrote(2, 4), await wrote(3, 1), await wrote(4, 1)];
+  const [found] = await findBurdens([records[0].work!], new ScriptedProvider({ "burden-find": [{ burdens: [said] }] }), () => {});
+  const over = (kind: "effort" | "strain") => find(records, { ...NONE, burdens: [{ ...found, kind, trial: 1 }] }).filter((i) => i.title === said.title).map((i) => i.trials);
+  assert.deepEqual([over("effort"), over("strain")], [[[1, 2]], []]);
+});
+
 test("書いた物の中身の話は、元の資料と、抜けた中身を根拠にする。社員でない人が挙がっていれば、手を動かした社員が困る人になる", async () => {
   const src = "品目 / 数 / 置き場\n折りたたみ椅子 / 10 脚 / 倉庫\n油性ペン / 20 本 / 棚\n来客用のカップ / 6 個 / 給湯室";
   const r = await trial([{ ...ORDER, body: `次の一覧を台帳に写してください。\n${src}` }], { sato: [{ mail: "備品の申請" }, write("台帳", "品目と数\n折りたたみ椅子 10 脚\n来客用のカップ 6 個")] });
@@ -451,7 +480,7 @@ test("analyze に決まりの文書を渡すと、迷いを課題と digest.md �
     fs.writeFileSync(rules, "急ぎのときは、課長の了承で発注してよい。\n\n使った後は、棚に戻す。\n");
     const scene = { facts: "事実。", question: "どうするか。", main: "r1" };
     const rulesLlm = () => new ScriptedProvider({ "doubts-rate": [{ r1: 9, r2: 1 }], "doubts-scene": [{ cases: Array(6).fill(scene) }], "doubts-why": [(q) => (q.prompt.includes("provision [r1]") ? { ...REPORT.rules[0].doubt, quote: "課長の了承", settled_by: "" } : { ...REPORT.rules[0].doubt, quote: "棚に戻す", settled_by: "r1" })] });
-    const opts = { specs: "none" as const, judgeLlm: new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }] }), log: () => {} };
+    const opts = { specs: "none" as const, judgeLlm: new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }], "burden-find": [{ burdens: [] }] }), log: () => {} };
     const first = await analyzeRun(run, { ...opts, rules: [rules], rulesLlm });
     const kinds = (a: typeof first) => a.issues!.issues.map((i) => i.kind).sort();
     assert.deepEqual(kinds(first), ["doubt", "gap"]);
