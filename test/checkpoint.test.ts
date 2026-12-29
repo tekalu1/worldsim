@@ -27,7 +27,7 @@ test("依頼直後の分岐では人物ごとに台本の続きを読み、確�
     JSON.parse((await provider.complete({ actorId, prompt, system: "" })).text).action;
   assert.equal((await next("tanaka")).type, "inbox");
   assert.equal((await next("sato")).type, "inbox");
-  assert.deepEqual(await next("sato", "- [m1] 田中 件名: 下書きの確認のお願い"), { type: "read_mail", id: "m1" });
+  assert.deepEqual(await next("sato", '- id "m1" 田中 件名: 下書きの確認のお願い'), { type: "read_mail", id: "m1" });
 });
 
 test("--checkpoint-at / --checkpoint-on の指定を読む", () => {

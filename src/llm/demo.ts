@@ -4,7 +4,7 @@ import type { LlmRequest } from "./types.ts";
 
 /** 直前の操作の結果（inbox の一覧）から、件名が re に合うメールの id を拾う。 */
 export function pickMailId(prompt: string, re: RegExp): string {
-  for (const m of prompt.matchAll(/^- \[([^\]\s]+)\] .*?件名: (.*)$/gm)) if (re.test(m[2])) return m[1];
+  for (const m of prompt.matchAll(/^- id "([^"]+)" .*?件名: (.*)$/gm)) if (re.test(m[2])) return m[1];
   return "unknown";
 }
 

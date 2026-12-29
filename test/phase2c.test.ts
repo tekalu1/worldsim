@@ -58,7 +58,7 @@ test("作業記憶の表示: 読んだ中身だけを載せる。途中までの
   });
   const text = renderReadMemory(m, "2026-10-19");
   assert.match(text, /^## 読んだもの/);
-  assert.match(text, /### メール \[abc\] 差出人: suzuki@example.test \/ 件名: 依頼（10 月 19 日（月）09:12 に読んだ）\n案内文をお願いします/);
+  assert.match(text, /### メール id "abc" 差出人: suzuki@example.test \/ 件名: 依頼（10 月 19 日（月）09:12 に読んだ）\n案内文をお願いします/);
   assert.match(text, /### ファイル \/mnt\/shared\/guide\.md（.* に読んだ・途中まで）\nガイド本文/);
 
   const base = { date: "2026-10-19", now: 0, history: [], newMailCount: 0, heard: [], lastResult: null, browser: null, screenChanged: false };
@@ -297,10 +297,11 @@ test("直近12手を過ぎて分岐しても本人の送信・発言・書込が
 test("古い送信でも再び連絡があった相手を優先し、控えの文字数は増え続けない", () => {
   const history = Array.from({ length: 200 }, (_, t) => ({ t, line: "操作", recipients: [t ? B : S], memo: "送信済 " + (t ? B : S) + " あ".repeat(40) }));
   const { prompt } = buildPrompt({ date: "2026-10-19", now: 300, history, newMailCount: 1,
-    newMail: [{ id: "m", from: "佐藤 <" + S + ">", subject: "確認" }], heard: [], lastResult: null, browser: null });
+    newMail: [{ id: "4mRB0t", from: "佐藤 <" + S + ">", subject: "確認" }], heard: [], lastResult: null, browser: null });
   const old = prompt.split("## これまで")[0];
   assert.ok(old.includes(S));
   assert.ok(old.length < 270);
+  assert.ok(prompt.includes('新着: id "4mRB0t" 差出人'), "メールの番号は、文字の飾りに見えない形で出す");
 });
 
 test("画面の控えには押したボタンと新しい知らせだけを残す", () => {
