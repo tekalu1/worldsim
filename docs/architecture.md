@@ -445,7 +445,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 - Studio: 横軸は仮想時刻。行は Environment（Scenario の Event）と Actor ごと。クリップは 1 手か 1 つの Event。エラー・警告は丸い点ではなく線画アイコンの色で出す（`facts.jsonl` の `ok:false`・`http_error`・`limit_exceeded` と、Judge の所見の重さ）。試行 #1..#N の切り替え・再生・前後の手への移動
 - Studio の 1 日: 人の時間が記録にある手は、かかった長さで描く。分析に `days` があれば、行に手の記号（読む・打つ・書き写す…）・疲れの線・休み・割り込み・締め切りを足す。人から人への連絡は行の間の線で、見ていない連絡は相手の手前で止まる。疲れの線の高さはどの Run でも同じ目盛り（1 倍〜1.4 倍、1.2 倍から色を替える）
 - Analyze: 課題（`analysis.json` の `issues`）を、記録の順のまま 1 つの一覧に出す（種類・題・人・仕事・大きさ）。種類で絞れる。「聞くこと」は人ごとの質問の一覧で、まとめてコピーできる。行を押すと根拠と次に聞くことが引き出しに出て、「Studio で開く」で関わる手をたどれる。起きた回数は Detail、数の枠は一覧の下（値の無い枠は出さない）。digest と `.spec.ts` は Export で見る
-- 根拠の絵は `Evidence` の種類ごとに 1 つ（`studio.js` の `FIG`）: `docs` 書類から書類へ写る値、`messages` 人から人への連絡、`day` 1 日の線、`rule` 決まりの文と割れる場面、`screen` 写真。動きは開いた時に 1 回だけで、`prefers-reduced-motion` では動かさない
+- 根拠の絵は `Evidence` の種類ごとに 1 つ（`studio.js` の `FIG`）: `docs` 書類から書類へ写る値、`messages` 人から人への連絡、`day` 1 日の線、`rule` 決まりの文と割れる場面、`screen` 写真。根拠の形が無い課題（`evidence` が `null`）では、関わった手を時刻の順に並べる。動きは開いた時に 1 回だけで、`prefers-reduced-motion` では動かさない
 - Compare: Run A・B を選ぶ。手間と疲れ（`compare.json` の `burden`）は、重い方へ傾く天秤と、効いた順の理由の表で出す（差が言えないときは水平）。同じ人の 1 日を A と B で上下に並べる。その下に、目標と指標、課題ごとの回数と判定を表示する。回数は「4 回中 1 回（3 回は場面まで進まず）」と書き、起きた割合の差（pt）は前も後も全部の回がその場面まで進んだときだけ出す（`compare.md`・`digest.md` も同じ）。比較が無ければ `--match cause` で作り、課題の判定には「課題を見直して判定する」から AI を使う。
 - Run: World × Scenario × N（1〜5）× `scripted` / `claude`（鍵があれば API）で `worldsim run` を起動し、進み具合を出す。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
 
@@ -455,7 +455,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 - 分岐の Run の Environment の左端に「分岐 ← 親」のクリップ。Detail に Branch・親を開くボタン・Scenario の Event（足した / 使わなかった。理由つき）・Restore・Restore check（`restore_check.json`）
 - 親の Run の Environment に Checkpoint の旗（`checkpoint_taken` / `checkpoint_missed`）。Detail に目録の要約（`run_meta.checkpoints[]`）と、そこから分かれた Run の一覧。今の `fired_events` / `pending_events` はどちらも id の配列だが、古い Run では `fired_events` が件数（数）で入るので、どちらも読む
 - `gui_*` の手はブラウザーの手と同じクリップ・同じ Screen / Detail / JSONL（`action_result` の `kind: desktop` の `rtt`・`error_code`・`error_detail`、`screenshot` の `windows[]`）。Actor の行は、失敗があれば警告の印、ホバーに `GUI n` と `metrics.desktop_ops`
-- **`checkpoints/` の中身（`state.json`・`secret.json`・`volumes/`）は配らない**。Studio が読むのは run_meta・facts・actors・metrics・judge・scenario・resolved_world・`restore_check.json`（既知の欄だけ）・`screenshots/` の画像（名前の正規表現あり）の許可リストで、`checkpoints/` には触れない。`checkpoint_dir` は相対パスの表示だけ。index は `branch`・`checkpoints`（数）・`desktop_ops`（数）を足し、試行の応答は `restore_check` と `messages`（人から人への連絡と、相手が見た時刻。`trace.ts` から）を足す。Run の応答の `people` は社員の id・名前・役割
+- **`checkpoints/` の中身（`state.json`・`secret.json`・`volumes/`）は配らない**。Studio が読むのは run_meta・facts・actors・metrics・judge・scenario・resolved_world・`restore_check.json`（既知の欄だけ）・`screenshots/` の画像（名前の正規表現あり）の許可リストで、`checkpoints/` には触れない。`checkpoint_dir` は相対パスの表示だけ。index は `branch`・`checkpoints`（数）・`desktop_ops`（数）を足し、試行の応答は `restore_check` と `messages`（人から人への連絡と、相手が見た時刻。`trace.ts` から。書きかけの行は読み飛ばし、組み立てられなければ空。流し終わっていない試行では、見ていない連絡を出さない）を足す。Run の応答の `people` は社員の id・名前・役割
 
 **事実 → 行・手の対応**（`studio.js`）: `action_result`・`screenshot` は `actor`+`step` の手に付く。`mail_received`・`actor_step_cap` は、その Actor の `t` 以前で最後の手に付ける。Actor のない `event_fired`・`stop_condition_met`・`limit_exceeded`・`run_error` は Environment の行。`by: "event:<id>"` の事実は、その Event のクリップに付く。Judge の所見は `cluster.members[{trial,index}]` → `judge.trials[trial-1].findings[index]` で根拠に辿る。
 
