@@ -30,7 +30,7 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
       Checkpoint の世界を初期状態にして、その時刻から Scenario の残りのイベントで続ける（分岐）。--world は要らない（Checkpoint の World）。
       --scenario を省くと分岐元と同じ Scenario。別の Scenario なら、その時刻以降のイベントが流れる
   worldsim intake <資料のフォルダー> [--out <runs/run_id>] [--name <名前>] [--runs N] [--days N] [--add j7,j12] [--no-run] [--model sonnet] [--llm api|cli] [--concurrency 3] [--max-run-cost-usd x]
-      職場の資料（UTF-8 の Markdown・テキスト・CSV）から World・Scenario を作り、Docker なしで動かして、課題の一覧まで出す
+      職場の資料（Markdown・テキスト・CSV・PDF・Word・Excel・メール・画像・文字起こし）から World・Scenario を作り、Docker なしで動かして、課題の一覧まで出す
       → .worldsim/intake/<名前>/（world.yaml・scenario.yaml・言えることと根拠・送った記録）と runs/intake-<名前>/。--no-run は職場を作るだけ
       仕事の種類が多い資料は、いくつかの「1 日」に分けて動かす（--days で 1 日の数の上限。短い資料は 1、長い資料は 3）。残りは「まだ動かしていない仕事」として並べる
       --add      まだ動かしていない仕事を選んで 1 日分を足し、その 1 日だけを動かして、前の Run の課題の一覧に合わせる
@@ -45,7 +45,7 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
   worldsim compare <runs/A> <runs/B> [--out <dir>] [--target <課題>] [--match cause|llm|title] [--max-run-cost-usd x]
       2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、目標達成率、課題を見直した判定と回数）
   worldsim doubts <決まりの文書…> [--out <dir>] [--top 10] [--llm api|cli] [--concurrency 3] [--max-run-cost-usd x]
-      決まりの文書（UTF-8 の Markdown・テキスト）から、人が判断に迷いそうな文を上から並べ、上位に理由・割れる場面・聞く相手と聞くことを付ける
+      決まりの文書（Markdown・テキスト）から、人が判断に迷いそうな文を上から並べ、上位に理由・割れる場面・聞く相手と聞くことを付ける
       → doubts.json・doubts.md（--out を省くと runs/doubts-<文書の名前>/）
   worldsim list                                       runs/ の下の Run・比較の一覧
   worldsim mcp                                        stdio の MCP サーバー（道具: run / analyze / handoff / verify / compare / list）

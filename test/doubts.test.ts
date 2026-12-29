@@ -244,7 +244,7 @@ test("文書のファイルから JSON と Markdown を書く。費用の上限�
     assert.match(fs.readFileSync(path.join(out, "doubts.md"), "utf8"), /## 1\. 第1条\n\n会議室\.md:2 \[r1\]\n/);
 
     await assert.rejects(doubtsInFiles([file], { llm: "scripted" }), /api か cli/);
-    fs.writeFileSync(file, Buffer.from([0x93, 0xfa, 0x96, 0x7b]));
+    fs.writeFileSync(file, Buffer.from([0xc6, 0xfc, 0xcb, 0xdc]));
     await assert.rejects(doubtsInFiles([file], { provider: provider(0) }), /UTF-8/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

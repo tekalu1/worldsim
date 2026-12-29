@@ -48,8 +48,13 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "^1.2.1",
     "@types/node": "^22.20.7",
+    "mammoth": "^1.13.1",
+    "numfmt": "^4.2.0",
+    "pdfjs-dist": "^6.5.438",
     "playwright-core": "^1.65.1",
+    "postal-mime": "^4.3.1",
     "typescript": "^5.9.3",
     "yaml": "^2.9.1"
   }

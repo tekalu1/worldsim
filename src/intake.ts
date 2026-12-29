@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
 import { CostBudget, withBudget } from "./core/budget.ts";
-import { checkBasis, checkQuotes, dayKey, fakeNames, IntakeError, itemsOf, leaks, locate, masker, openGuesses, settle, unknowns, type Basis, type Claim, type PaperReport, type PaperTrouble, type Progress, type RawClaim, type Source } from "./core/intake.ts";
-import { buildOffice, findJobs, isSaid, matchTroubles, OTHER, readSource, sameJobs, sortClaims, splitJobs, type Draft } from "./core/intake-ask.ts";
+import { checkBasis, checkQuotes, dayKey, fakeNames, IntakeError, itemsOf, leaks, locate, masker, openGuesses, settle, unknowns, type Basis, type Claim, type PaperReport, type PaperTrouble, type Place as Where, type Progress, type RawClaim, type Source } from "./core/intake.ts";
+import { buildOffice, copyPicture, findJobs, isSaid, matchTroubles, OTHER, readSource, sameJobs, sortClaims, splitJobs, type Draft } from "./core/intake-ask.ts";
 import { DAY_CHARS, nextDay, pagesOf, pick, rankJobs, type Job, type Page, type Sorted } from "./core/intake-jobs.ts";
 import { NoAnswerError } from "./core/judge-json.ts";
 import type { LlmProvider, LlmResult } from "./core/llm.ts";
@@ -14,10 +14,11 @@ import { pool } from "./core/pool.ts";
 import { DEFAULT_DATE, parseClock, type Scenario, type World } from "./core/schema.ts";
 import { ValidationError } from "./core/validate.ts";
 import { office } from "./embed/office.ts";
-import { dayFile, gather, idle, intakeDir, isEdited, lines, put, readDays, readIntake, readLines, readObject, saveProgress, type IntakeState, type ReadRecord } from "./intake-store.ts";
+import { dayFile, drop, fill, gather, idle, intakeDir, isEdited, lines, NO_LETTERS, put, putText, readDays, readIntake, readLines, readObject, saveProgress, type CopyRecord, type IntakeState, type Reading, type ReadRecord } from "./intake-store.ts";
 import { apiKeyFromEnv } from "./llm/anthropic.ts";
 import { createProvider, resolveLlmKind, type ProviderOptions } from "./llm/index.ts";
 import { parseScenario, parseWorld } from "./load.ts";
+import { readPicture, UnreadError } from "./read-text.ts";
 
 export interface IntakeOptions {
   /** .worldsim/intake/ の下の名前。省くとフォルダーの名前。 */
@@ -277,10 +278,10 @@ async function working<T>(dir: string, ready: Progress, stage: Progress["stage"]
 export async function intake(folder: string, o: IntakeOptions = {}): Promise<IntakeResult> {
   const place = intakeDir(folder, o);
   if (isEdited(place)) throw new IntakeError("edited", `手で直した職場があるので、上書きしない: ${path.relative(process.cwd(), place) || place}。流すなら worldsim run、作り直すなら --name で別の名前にする`);
-  const { dir, sources, texts, progress: ready } = await prepare(folder, o);
+  const { dir, sources, files, progress: ready } = await prepare(folder, o);
   return working(dir, ready, "read", o, async (llm, to, step, progress) => {
-    if (!texts.size) throw new IntakeError("no_readable", `読める資料が無い: ${folder}${sources.length ? `（${sources.map((s) => `${s.title}: ${s.unread!.message}`).join("、")}）` : ""}`);
-    return build({ dir, sources, texts, model: o.model ?? DEFAULT_MODEL, llm, to, days: o.days, say: o.log ?? ((m) => console.error(m)), step, progress });
+    const texts = new Map([...files].flatMap(([id, f]) => (f.text === null ? [] : [[id, f.text]]))), places = new Map([...files].map(([id, f]) => [id, f.places]));
+    return build({ folder, dir, sources, files, texts, places, model: o.model ?? DEFAULT_MODEL, llm, to, days: o.days, say: o.log ?? ((m) => console.error(m)), step, progress });
   });
 }
 
@@ -302,11 +303,11 @@ export async function addDay(dir: string, ids: string[], o: IntakeOptions = {}):
 }
 
 /** 言えることの一覧。読み終えた資料の分だけを、資料の順に並べる。 */
-function claimsFrom(sources: Source[], texts: Map<string, string>, readOf: (s: Source) => ReadRecord | undefined, mine: Claim[]): Claim[] {
+function claimsFrom(sources: Source[], texts: Map<string, string>, places: Map<string, Where[]>, readOf: (s: Source) => ReadRecord | undefined, mine: Claim[]): Claim[] {
   const found = sources.flatMap((s) => {
     const r = readOf(s);
     if (!r) return [];
-    const cs = checkQuotes(r.claims.map((c): RawClaim => ({ ...c, source: s.id })), sources, texts);
+    const cs = checkQuotes(r.claims.map((c): RawClaim => ({ ...c, source: s.id })), sources, texts, places);
     return settle(cs, new Map(cs.map((c, i) => [c.id, r.said[i]])));
   });
   // 人が直した物は、直す前の文が同じなら、その場所に置く。読み直して文が変わっていれば、人が足した物として残す
@@ -332,9 +333,9 @@ function ledger({ dir, llm, to }: Pick<Work, "dir" | "llm" | "to">) {
     usage.cost_usd += r.costUsd;
   };
   /** 1 回の呼び出しで送るものを、送る前に書き残す。 */
-  const sent = (what: string, ids: string[], chars: number) => {
+  const sent = (what: string, ids: string[], chars: number, pictures = 0) => {
     usage.sent_chars += chars;
-    fs.appendFileSync(path.join(dir, "sent.jsonl"), lines([{ at: new Date().toISOString(), to, what, sources: ids, chars }]));
+    fs.appendFileSync(path.join(dir, "sent.jsonl"), lines([{ at: new Date().toISOString(), to, what, sources: ids, chars, ...(pictures ? { pictures } : {}) }]));
   };
   /** 引用だけを見て言えるか、をまとめて聞く。 */
   const said = async (pairs: { key: string; quotes: string[]; text: string; ids: string[] }[]) => {
@@ -348,9 +349,54 @@ function ledger({ dir, llm, to }: Pick<Work, "dir" | "llm" | "to">) {
   return { usage, account, sent, said };
 }
 
-async function build(job: Work): Promise<IntakeResult> {
-  const { dir, sources, texts, model, llm, to, say, step, progress } = job;
-  const t0 = Date.now(), at = (f: string) => path.join(dir, f), { usage, account, sent, said } = ledger(job);
+/** 読む段で使う物。texts は、文字になった物だけ。 */
+interface Pile extends Work { folder: string; files: Map<string, Reading>; places: Map<string, Where[]> }
+
+/** 文字の無い画像を AI に写させる。写した物は控えに残す。写せなかった資料は、理由を付けて外し、残りを続ける。 */
+async function copyPictures({ dir, sources, files, texts, places, model, llm, to, say, step }: Pile, { account, sent }: ReturnType<typeof ledger>): Promise<void> {
+  const waiting = sources.filter((s) => s.pictures), file = path.join(dir, "copies.jsonl"), key = (c: Pick<CopyRecord, "sha256" | "ref">) => `${c.sha256} ${c.ref}`;
+  if (!waiting.length) return;
+  const copies = new Map(readLines<CopyRecord>(file).filter((c) => c.model === model).map((c) => [key(c), c.text])), failed = new Map<string, NonNullable<Source["unread"]>>();
+  const todo = waiting.flatMap((s) => [...new Set(files.get(s.id)!.parts.flatMap((p) => p.picture ?? []))].map((ref) => ({ s, sha256: s.sha256, ref }))).filter((x) => !copies.has(key(x)));
+  say(`画像 ${todo.length} 枚を ${to} へ送り、文字を写します`);
+  let left = todo.length;
+  await pool(todo, 3, async ({ s, sha256, ref }) => {
+    try {
+      if (failed.has(s.id)) return;
+      const image = await readPicture(s.at, ref);
+      sent("画像を写す", [s.id], 0, 1);
+      const c: CopyRecord = { sha256, model, ref, text: await copyPicture(llm, image, account) };
+      fs.appendFileSync(file, lines([c]));
+      copies.set(key(c), c.text);
+    } catch (e) {
+      if (!(e instanceof UnreadError || e instanceof NoAnswerError)) throw e;
+      failed.set(s.id, e instanceof UnreadError ? { code: e.code, message: e.message } : { code: "picture", message: "画像の文字を写せなかった。文字にした物を入れる" });
+    } finally {
+      step({ pictures: --left });
+    }
+  });
+  for (const s of waiting) {
+    const f = fill(files.get(s.id)!.parts, (ref) => copies.get(key({ sha256: s.sha256, ref })));
+    delete s.pictures;
+    if (f.text?.trim()) {
+      s.chars = f.text.length;
+      texts.set(s.id, f.text);
+      places.set(s.id, f.places);
+      putText(dir, s.id, f);
+    } else {
+      s.unread = failed.get(s.id) ?? { ...NO_LETTERS };
+      for (const x of ["txt", "json"]) drop(path.join(dir, `sources/${s.id}.${x}`));
+    }
+  }
+  put(path.join(dir, "sources.jsonl"), lines(sources));
+  step({ total: texts.size, chars: sources.reduce((n, s) => n + s.chars, 0) });
+}
+
+async function build(job: Pile): Promise<IntakeResult> {
+  const { folder, dir, sources, texts, places, model, llm, to, say, step, progress } = job;
+  const t0 = Date.now(), at = (f: string) => path.join(dir, f), book = ledger(job), { usage, account, sent, said } = book;
+  await copyPictures(job, book);
+  if (!texts.size) throw new IntakeError("no_readable", `読める資料が無い: ${folder}${sources.length ? `（${sources.map((s) => `${s.title}: ${s.unread!.message}`).join("、")}）` : ""}`);
   const reads = new Map(readLines<ReadRecord>(at("reads.jsonl")).filter((r) => r.model === model).map((r) => [r.sha256, r]));
   const readOf = (s: Source) => (texts.has(s.id) ? reads.get(s.sha256) : undefined);
   const left = sources.filter((s) => texts.has(s.id) && !readOf(s));
@@ -365,7 +411,7 @@ async function build(job: Work): Promise<IntakeResult> {
       const r = readOf(s);
       if (r) for (const f of ["type", "about", "use", "date"] as const) if (!s.fixed?.includes(f)) Object.assign(s, { [f]: r[f] });
     }
-    claims = claimsFrom(sources, texts, readOf, mine);
+    claims = claimsFrom(sources, texts, places, readOf, mine);
     const read = sources.filter(readOf).map((s) => s.id);
     if (read.length === texts.size) {
       const inside = new Set(sources.filter((s) => s.use === "inside").map((s) => s.id));

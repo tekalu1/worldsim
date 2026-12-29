@@ -12,6 +12,7 @@ import { writeHandoffs } from "../src/handoff.ts";
 import { checkIntakeWorld, intake, prepareIntake, type IntakeOptions } from "../src/intake.ts";
 import { confirmItem, intakeDir, listIntakes, readIntake, setClaim, setSource, setValue } from "../src/intake-store.ts";
 import { loadScenario, loadWorld, needsContainers } from "../src/load.ts";
+import { pdf, png } from "./office-files.ts";
 import { analyzeRun } from "../src/run-analysis.ts";
 import { runTrials } from "../src/trials.ts";
 
@@ -62,7 +63,7 @@ const todayOf = (prompt: string) => [.../今日の仕事\n([\s\S]*?)\n終わり/
 const askedIn = (prompt: string) => [...prompt.matchAll(/^([sp]\d+(?:\.\d+)?) /gm)].map((m) => m[1]);
 
 /** 送った文を全部残す代役。said は「引用から言えるか」の答え、build は組み立ての返事の差し替え、jobs は仕事の分け方（省くと、全部で 1 つの仕事）。 */
-function fake(o: { said?: (text: string) => boolean; build?: object | ((prompt: string) => object); read?: (title: string) => object | undefined; jobs?: (prompt: string) => object } = {}): LlmProvider & { seen: LlmRequest[] } {
+function fake(o: { said?: (text: string) => boolean; build?: object | ((prompt: string) => object); read?: (title: string) => object | undefined; jobs?: (prompt: string) => object; copy?: (req: LlmRequest) => object } = {}): LlmProvider & { seen: LlmRequest[] } {
   const seen: LlmRequest[] = [];
   const answer = (req: LlmRequest): object => {
     const p = req.prompt;
@@ -70,6 +71,7 @@ function fake(o: { said?: (text: string) => boolean; build?: object | ((prompt: 
       const title = /^資料 [0-9a-f]+: (.*)$/m.exec(p)![1];
       return o.read?.(title) ?? READ[title];
     }
+    if (req.actorId === "intake-copy") return o.copy!(req);
     if (req.actorId === "intake-said") return { answers: [...p.matchAll(/^資料 [0-9a-f]+: 組 (\d+)$/gm)].map((m) => ({ i: Number(m[1]), ok: o.said?.(p.slice(m.index)) ?? true })) };
     if (req.actorId === "intake-build") return draft(new Map([...p.matchAll(/^([sp]\d+(?:\.\d+)?) \[(\w+)\]/gm)].map((m) => [m[2], m[1]])), typeof o.build === "function" ? o.build(p) : o.build);
     if (req.actorId === "intake-jobs") return o.jobs?.(p) ?? { jobs: /^j1 /m.test(p) ? [] : [{ id: "n1", name: "申し込みを受けて返事をする", who: ["管理係"] }], of: askedIn(p).map((claim) => ({ claim, job: /^j1 /m.test(p) ? "j1" : "n1" })) };
@@ -118,6 +120,40 @@ test("資料から課題の一覧まで: 根拠の無い項目が無く、引用
   // 実在の名前も無い
   for (const text of [made, digest, ...others]) for (const name of ["早川", "三浦", "受付の岡"]) assert.ok(!text.includes(name), name);
   assert.throws(() => writeHandoffs(out), /まだ人に渡さない/);
+});
+
+test("PDF と画像からも同じ職場ができる。画像は始めてから写し、写せない 1 件は理由を付けて外す", async (t) => {
+  const folder = temp(t), base = temp(t), text = (f: string) => fs.readFileSync(path.join(SAMPLE, f), "utf8");
+  for (const f of ["予約表.csv", "使う人への聞き取り.md"]) fs.copyFileSync(path.join(SAMPLE, f), path.join(folder, f));
+  const lines = text("会議室の使い方.md").split("\n").filter((l) => l.trim());
+  fs.writeFileSync(path.join(folder, "会議室の使い方.pdf"), pdf([{ items: [[50, 800, "表紙"]] }, { items: lines.map((l, i) => [50, 800 - i * 14, l]) }]));
+  const letter = png(40, 40), dark = png(41, 40);
+  fs.writeFileSync(path.join(folder, "メールの控え.png"), letter);
+  fs.writeFileSync(path.join(folder, "写せない.png"), dark);
+  fs.writeFileSync(path.join(folder, "途中で切れた.png"), letter.subarray(0, 50));
+  const llm = fake({
+    read: (title) => READ[title.replace("使い方.pdf", "使い方.md").replace(".png", ".txt")],
+    copy: (req) => (req.images![0].data === letter.toString("base64") ? { text: text("メールの控え.txt") } : { x: 1 }),
+  });
+
+  const ready = await prepareIntake(folder, { base, name: "room", provider: llm });
+  assert.equal(llm.seen.length, 0, "用意では、どこへも送らない");
+  assert.deepEqual([ready.progress.total, ready.progress.pictures], [5, 2]);
+  assert.deepEqual(ready.sources.filter((s) => s.pictures || s.unread).map((s) => [s.title, s.got_by, s.pictures ?? s.unread!.code]).sort(), [["メールの控え.png", "read", 1], ["写せない.png", "read", 1], ["途中で切れた.png", "person", "broken"]].sort());
+
+  const r = await make(t, llm, folder, base), of = (title: string) => r.sources.find((s) => s.title === title)!;
+  assert.deepEqual([of("写せない.png").unread?.code, of("メールの控え.png").chars > 0, of("メールの控え.png").pictures], ["picture", true, undefined]);
+  const where = (kind: string) => r.claims.find((c) => c.kind === kind && c.status === "fact")!.from[0].at;
+  assert.deepEqual([where("role"), where("message")], ["2 ページ 4 行目", "AI が写した文字の 1 行目"]);
+  assert.equal(r.basis["actors[0].goal"].status, "fact");
+  const sent = fs.readFileSync(path.join(r.dir, "sent.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(sent.filter((x) => x.pictures === 1).length, 2);
+  assert.equal(readIntake(r.dir)!.progress.state, "done");
+
+  // 写した物は控えから出す。写せなかった物だけを、もう 1 度試す
+  const again = llm.seen.length;
+  await make(t, llm, folder, base);
+  assert.deepEqual([...new Set(llm.seen.slice(again).filter((q) => q.images).map((q) => q.images![0].data))], [dark.toString("base64")]);
 });
 
 test("事実か推測か: 引用だけから言えないもの・よそのもの・消した文は、事実にならない", async (t) => {

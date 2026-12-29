@@ -45,6 +45,24 @@ test("入口は、コンテナ・ブラウザー・MCP・Studio・CLI の口を�
   for (const file of local) assert.match(file, /^dist\/src\/(index\.js|embed\/|core\/|parts\/basic\.js|llm\/(anthropic|types)\.js)/, "入口が読むものを増やすなら、重くないことを確かめてから足す");
 });
 
+test("Studio も、資料を読むまでは、PDF・Word・Excel・メール・画像の部品を読み込まない", async () => {
+  const loaded: string[] = [];
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const r = nextResolve(specifier, context);
+      loaded.push(r.url);
+      return r;
+    },
+  });
+  try {
+    await import("../src/studio.ts");
+  } finally {
+    hooks.deregister();
+  }
+  assert.ok(loaded.some((u) => u.endsWith("/src/read-text.js")));
+  assert.deepEqual(loaded.filter((u) => /node_modules\/(pdfjs-dist|mammoth|postal-mime|numfmt|@napi-rs)\//.test(u)), []);
+});
+
 test("包みの定義: 入口は 1 つ。型も付ける。試験・記録・Studio を入れない", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   assert.deepEqual(Object.keys(pkg.exports), [".", "./package.json"]);

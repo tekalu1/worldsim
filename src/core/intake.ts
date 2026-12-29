@@ -21,14 +21,16 @@ export interface Source {
   sha256: string;
   /** 字数。読めない物は 0。 */
   chars: number;
+  /** これから AI に写させる画像の枚数。写し終わると消えて、chars が入る。 */
+  pictures?: number;
   /** 人が決めた欄。読んでも、作り直しても変えない。 */
   fixed?: SourceField[];
   /** 読めなかった理由。あれば、この資料からは何も取っていない。 */
   unread?: { code: UnreadCode; message: string };
 }
 export type SourceField = "type" | "about" | "use" | "date";
-/** kind: まだ読めない種類 / old: 古い形 / recording: 録音・動画のまま / encoding: UTF-8 の文章ではない / empty / too_long: 前に作った置き場にだけある。 */
-export type UnreadCode = "kind" | "old" | "recording" | "encoding" | "empty" | "too_long";
+/** kind: まだ読めない種類 / old: 古い形 / recording: 録音・動画のまま / encoding: 文字コードが分からない / empty / locked: パスワード付き / broken: 壊れた・途中で切れた / too_big: 大きすぎる・時間かメモリがかかりすぎる / picture: 画像の文字を写せない / too_long: 前に作った置き場にだけある。 */
+export type UnreadCode = "kind" | "old" | "recording" | "encoding" | "empty" | "too_long" | "locked" | "broken" | "too_big" | "picture";
 
 export const CLAIM_KINDS = ["person", "role", "task", "message", "document", "rule", "time", "place", "trouble"] as const;
 export type ClaimKind = (typeof CLAIM_KINDS)[number];
@@ -40,20 +42,43 @@ export interface Claim { id: string; kind: ClaimKind; text: string; status: Stat
 /** AI が資料から拾った、確かめる前の 1 件。 */
 export interface RawClaim { kind: ClaimKind; text: string; source: string; quotes: string[] }
 
-const lineOf = (text: string, at: number) => `${text.slice(0, at).split("\n").length} 行目`;
+/** 文字の from 字目から、次の印までの場所。line は、場所の中の何行目かも出す印。 */
+export interface Place { from: number; at: string; line?: true }
+
+const lineOf = (text: string, from: number, at: number) => `${text.slice(from, at).split("\n").length} 行目`;
+/** 見せるための場所。印の無い資料は、頭から数えた行。 */
+function placeOf(text: string, at: number, places: Place[]): string {
+  const p = places.findLast((x) => x.from <= at);
+  return p ? [p.at, p.line ? lineOf(text, p.from, at) : ""].filter(Boolean).join(" ") : lineOf(text, 0, at);
+}
 
 /** 引用を原文の文字にそろえる。空白と改行のほかに 1 字でも違えば null。 */
-export function locate(text: string, quote: string): { at: string; quote: string } | null {
-  const w = wordsAt(text, quote);
-  return w ? { at: lineOf(text, w[0]), quote: text.slice(...w) } : null;
+export function locate(text: string, quote: string, places: Place[] = []): { at: string; quote: string } | null {
+  return locateAll(text, [quote], places)[0];
+}
+
+/** 1 件の引用をまとめて探す。場所の印のある資料では、何度も出る引用（メールの差出人・表の区分など）は、1 度だけ出るほかの引用に近い所にする。 */
+function locateAll(text: string, quotes: string[], places: Place[]): ({ at: string; quote: string } | null)[] {
+  const hits = quotes.map((quote) => {
+    const first = wordsAt(text, quote), all = first ? [first] : [], same = first ? text.slice(...first) : "";
+    if (same && places.length && quotes.length > 1) for (let at = text.indexOf(same, first![1]); at >= 0; at = text.indexOf(same, at + same.length)) all.push([at, at + same.length]);
+    return all;
+  });
+  const sure = hits.filter((h) => h.length === 1).map((h) => h[0][0]);
+  const far = ([at]: [number, number]) => Math.min(...sure.map((s) => Math.abs(s - at)));
+  return hits.map((h) => {
+    if (!h.length) return null;
+    const w = sure.length ? h.reduce((a, b) => (far(b) < far(a) ? b : a)) : h[0];
+    return { at: placeOf(text, w[0], places), quote: text.slice(...w) };
+  });
 }
 
 /** 引用が合わないか、よその職場の話なら、ここで推測に決まる。残りは、引用から言えるかを別の呼び出しで確かめる（settle）。 */
-export function checkQuotes(raw: RawClaim[], sources: Source[], texts: Map<string, string>): Claim[] {
+export function checkQuotes(raw: RawClaim[], sources: Source[], texts: Map<string, string>, places = new Map<string, Place[]>()): Claim[] {
   const byId = new Map(sources.map((s) => [s.id, s]));
   const count: Record<string, number> = {};
   return raw.map((r) => {
-    const found = r.quotes.map((q) => locate(texts.get(r.source) ?? "", q));
+    const found = locateAll(texts.get(r.source) ?? "", r.quotes, places.get(r.source) ?? []);
     const from = found.flatMap((f) => (f ? [{ source: r.source, ...f }] : []));
     const why = !from.length || from.length < found.length ? "引用が原文に無い" : byId.get(r.source)?.about === "other" ? "よその職場の資料から" : undefined;
     return { id: `${r.source}.${(count[r.source] = (count[r.source] ?? 0) + 1)}`, kind: r.kind, text: r.text, status: why ? "guess" : "fact", from, ...(why ? { why } : {}), by: "ai" };
@@ -310,8 +335,10 @@ export interface Progress {
   folder: string;
   /** 送り先。決まらなければ null。 */
   to: string | null;
-  /** 読める資料の字数の合計。 */
+  /** 読める資料の字数の合計。写す前の画像は 0。 */
   chars: number;
+  /** これから AI に写させる画像の枚数。 */
+  pictures?: number;
   /** 組み立てた 1 日の数と、作る数。 */
   days?: { made: number; total: number };
   started: string | null;

@@ -518,9 +518,11 @@ DoubtReport {
 
 | ファイル | 中身 |
 |---|---|
-| `progress.json` | 進み具合: `state(ready/running/stopped/failed/done), stage(read/build), total, read[], reading[], folder, to, chars, started, updated, pid, days?{made, total}(組み立てた 1 日の数), error?{code, message}`。落ちた処理は `running` のまま残るので、`readIntake`（`src/intake-store.ts`）で読む |
+| `progress.json` | 進み具合: `state(ready/running/stopped/failed/done), stage(read/build), total, read[], reading[], folder, to, chars, pictures?(これから AI に写させる画像の枚数), started, updated, pid, days?{made, total}(組み立てた 1 日の数), error?{code, message}`。落ちた処理は `running` のまま残るので、`readIntake`（`src/intake-store.ts`）で読む |
 | `sources/<id>.txt` | 文字にした原文の控え |
-| `sources.jsonl` | 資料 1 件ずつ: `id, title, type(file/mail/chat/event/ticket/url), at, got_by, about(own/other), use(inside/outside), date, sha256, chars, fixed?[](人が決めた欄), unread?{code, message}(読めなかった理由)`。`id` は、資料を足しても変わらない |
+| `sources/<id>.json` | 文字と元の場所の対応: `[{from(何文字目から), at(「3 ページ」など), line?(場所の中の行も出す)}]`。Markdown・テキスト・CSV には無く、場所は頭から数えた行になる |
+| `copies.jsonl` | AI が写した画像の文字の控え: `sha256, model, ref(資料の中のどの画像か), text`。同じ画像は写し直さない |
+| `sources.jsonl` | 資料 1 件ずつ: `id, title, type(file/mail/chat/event/ticket/url), at, got_by, about(own/other), use(inside/outside), date, sha256(読んだ中身の印), chars, pictures?(まだ写していない画像の枚数), fixed?[](人が決めた欄), unread?{code, message}(読めなかった理由)`。`id` は、資料を足しても変わらない |
 | `reads.jsonl` | 読み終えた資料の控え（`sha256` とモデルが同じなら、読み直さない） |
 | `claims.jsonl` | 言えること 1 件ずつ: `id(s2.5 は資料 s2 の 5 件目・u1 は不明・p1 は人が足した物), kind(person/role/task/message/document/rule/time/place/trouble), text, status(fact/guess/unknown), from[{source, at, quote}], why?, by(ai/person), was?(人が直す前の文)`。`fact` は引用を 1 つ以上持つ |
 | `names.json` | 実在の名前 → 架空の名前。Studio は、職場の人の横に元の名前を並べるときだけ読む（`readOriginals`）。World・Scenario・Run の記録・AI へ送る文・書き出しには入れない |
@@ -529,6 +531,6 @@ DoubtReport {
 | `world.yaml`・`scenario.yaml`・`scenario-2.yaml`… | 作った職場と、1 つ目・2 つ目からの 1 日。`worldsim run` にそのまま渡せる |
 | `basis.json` | World・Scenario の項目（例 `events[0].at`。2 つ目の 1 日は `day2.events[0].at`）→ `{text, status, from[], why?, by}` |
 | `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・取り込みの名前 `name`・推測で置いた連絡と書類と人の仕事 `guesses`（`path` は `basis.json` の項目）・動かせない範囲 `cannot`・仕事の一覧 `jobs[] {id, name, day, cannot?}`（名前は架空）。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
-| `sent.jsonl` | AI に送った記録: `at, to, what, sources[], chars` |
+| `sent.jsonl` | AI に送った記録: `at, to, what, sources[], chars, pictures?` |
 
 **`sources/`・`sources.jsonl`・`reads.jsonl`・`claims.jsonl`・`names.json`・`sorted.jsonl`・`sent.jsonl` には実在の名前が入りうる。共有・commit しない。** Run のフォルダーの記録は架空の名前だが、仕事の中身から職場が分かりうるので、同じに扱う。

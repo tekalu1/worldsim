@@ -1,39 +1,37 @@
-// 人のファイルを文字にする所。読める種類を足すときは、READERS に拡張子と読み方を足す。
-import { isUtf8 } from "node:buffer";
+// 人のファイルを文字にする所。読める種類の表は read/kinds.ts。
 import fs from "node:fs";
 import path from "node:path";
-import type { UnreadCode } from "./core/intake.ts";
+import { pictureApart, readApart } from "./read/apart.ts";
+import { decode } from "./read/decode.ts";
+import { kindOf, KINDS, readBytes } from "./read/kinds.ts";
+import { tooBig, UnreadError, type Part, type Picture } from "./read/part.ts";
 
-type Reader = (bytes: Buffer) => string | Promise<string>;
+export { decode as plainText, UnreadError };
 
-/** 読めない理由。 */
-export class UnreadError extends Error {
-  readonly code: UnreadCode;
-  constructor(code: UnreadCode, message: string) {
-    super(message);
-    this.code = code;
+/** 読める種類（拡張子）。 */
+export const READABLE: readonly string[] = Object.keys(KINDS);
+
+const MAX_MB = 50;
+/** 部品で読んだ文字の上限（字）。分けて読むが、ここまで長い 1 件は、入れ間違いを疑う。 */
+const MAX_CHARS = 5_000_000;
+
+function load(file: string): Buffer {
+  try {
+    if (fs.statSync(file).size > MAX_MB * 1024 * 1024) throw tooBig(`${MAX_MB} MB を超える`);
+    return fs.readFileSync(file);
+  } catch (e) {
+    throw e instanceof UnreadError ? e : new UnreadError("broken", "開けない。ほかのアプリで開いていれば、閉じてから入れ直す");
   }
 }
 
-/** Markdown・テキスト・CSV。改行は \n にそろえる。 */
-export function plainText(bytes: Buffer): string {
-  if (!isUtf8(bytes) || bytes.includes(0)) throw new UnreadError("encoding", "UTF-8 の文章ではない");
-  return bytes.toString("utf8").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+/** 種類に合う読み方で、場所の付いた部分の並びにする。読めなければ UnreadError を投げる。長さは分けて読むので、短く切らない。 */
+export async function readFile(file: string): Promise<{ parts: Part[]; bytes: Buffer }> {
+  const ext = path.extname(file).toLowerCase(), kind = kindOf(ext), bytes = load(file);
+  const parts = await (kind.apart && bytes.length ? readApart(ext, bytes) : readBytes(ext, bytes));
+  if (!parts.some((p) => p.picture || p.text.trim())) throw new UnreadError("empty", "空");
+  if (kind.apart && parts.reduce((n, p) => n + p.text.length, 0) > MAX_CHARS) throw tooBig(`${MAX_CHARS.toLocaleString("en")} 字を超える`);
+  return { parts, bytes };
 }
 
-const READERS: Record<string, Reader> = { ".md": plainText, ".markdown": plainText, ".txt": plainText, ".csv": plainText };
-/** 読める種類（拡張子）。 */
-export const READABLE: readonly string[] = Object.keys(READERS);
-const OLD = new Set([".doc", ".xls", ".ppt", ".msg"]);
-const RECORDING = new Set([".m4a", ".mp3", ".wav", ".aac", ".ogg", ".flac", ".wma", ".mp4", ".mov", ".webm", ".mkv", ".avi"]);
-
-/** 種類に合う読み方で文字にする。読めなければ UnreadError を投げる。長さの上限は無い（分けて読む）。 */
-export async function fileText(file: string): Promise<{ text: string; bytes: Buffer }> {
-  const ext = path.extname(file).toLowerCase(), read = READERS[ext];
-  if (RECORDING.has(ext)) throw new UnreadError("recording", "録音のまま。文字起こしを入れる");
-  if (OLD.has(ext)) throw new UnreadError("old", "古い形。新しい形で保存し直す");
-  if (!read) throw new UnreadError("kind", `まだ読めない種類（読めるのは ${READABLE.join(" ")}）`);
-  const bytes = fs.readFileSync(file), text = await read(bytes);
-  if (!text.trim()) throw new UnreadError("empty", "空");
-  return { text, bytes };
-}
+/** 文字の無い所を、AI に写させる画像にする。 */
+export const readPicture = (file: string, ref: string): Promise<Picture> => pictureApart(path.extname(file).toLowerCase(), load(file), ref);
