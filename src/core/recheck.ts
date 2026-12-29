@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { retryNote, schemas } from "./judge-json.ts";
 import { extractJson } from "./actions.ts";
-import { type Cluster, type Finding, timelineWithScreens, renderTimeline, describeTarget } from "./judge.ts";
+import { type Cluster, type Finding, timelineWithScreens, renderTimeline, describeEnd, describeTarget } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import type { WorldParts } from "./parts.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
@@ -92,7 +92,7 @@ ${describeTarget(world, parts)}
 ${people}
 
 ## 終わり方
-${meta.stop_reason ?? "?"}
+${describeEnd(meta.stop_reason)}
 
 ## 記録（時刻順）
 ${renderTimeline(timelineWithScreens(store, world, parts, facts, steps).rows).text}`;
