@@ -135,7 +135,8 @@ export interface ObservationInput {
   newMailCount: number;
   /** 新しく届いたメールの通知（差出人・件名だけ。メールソフトの通知と同じ程度）。 */
   newMail?: { id: string; from: string; subject: string }[];
-  heard: { from: string; to?: string; text: string }[];
+  /** aside は、ほかの人に向けた声が耳に入った時刻。 */
+  heard: { from: string; to?: string; text: string; aside?: number }[];
   lastResult: string | null;
   browser: { url: string; title: string; snapshot: string | null } | null;
   /** 待っている間に、開いていた画面が変わった。 */
@@ -169,7 +170,7 @@ export function buildPrompt(o: ObservationInput, retryNote?: string): { prompt: 
     news.push(`新しいメールが ${o.newMailCount} 通届いています。`);
     for (const m of o.newMail ?? []) news.push(`  新着: ${mailRef(m.id)} 差出人 ${m.from} / 件名「${m.subject}」`);
   }
-  for (const h of o.heard) news.push(`${h.from}が${h.to ? `${h.to}に` : ""}話しかけてきました: 「${h.text}」`);
+  for (const h of o.heard) news.push(h.aside === undefined ? `${h.from}が${h.to ? `${h.to}に` : ""}話しかけてきました: 「${h.text}」` : `${formatClock(h.aside).slice(0, 5)} に、${h.from}が${h.to}に話しているのが聞こえました: 「${h.text}」`);
   if (o.screenChanged) news.push("開いているブラウザーの画面が変わりました。");
   if (news.length) obs.push(`## 新しいできごと\n${news.map((n) => (n.startsWith("  ") ? n : `- ${n}`)).join("\n")}`);
   if (o.lastResult !== null) obs.push(`## 直前の操作の結果\n${o.lastResult}`);
