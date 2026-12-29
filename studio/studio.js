@@ -1000,7 +1000,7 @@ function weighHtml(b) {
   const top = Math.max(0, ...b.rows.map((r) => r.share || 0));
   const val = (v, r) => (r.unit === 'min' ? (r.share && v < 10 && Math.round(r.a) === Math.round(r.b) ? Math.round(v * 10) / 10 + ' 分' : minTxt(v)) : Math.round(v * 10) / 10 + (r.of === 'due' ? ' つ' : ' 回'));
   const rows = b.rows.map((r, i) => '<div class="wr' + (top && !r.share ? ' off' : '') + '">' + si(WEIGH[r.of][1], '') + '<span class="nm">' + WEIGH[r.of][0] + '</span><span class="a">' + val(r.a, r) + '</span><span class="ar">' + si('i-jump', '') + '</span><span class="bv">' + val(r.b, r) + '</span><span class="bw">' +
-    (r.share ? '<div class="b" role="img" aria-label="影響 ' + Math.round(r.share * 100) + '%" style="width:' + ((r.share / top) * 100).toFixed(1) + '%;--i:' + i + '"></div>' : '') + '</span></div>').join('');
+    (r.share >= 0.01 ? '<div class="b" role="img" aria-label="影響 ' + Math.round(r.share * 100) + '%" style="width:' + ((r.share / top) * 100).toFixed(1) + '%;--i:' + i + '"></div>' : '') + '</span></div>').join('');
   return '<div class="weigh"><div class="scale" style="--deg:' + deg + 'deg"><svg viewBox="0 0 320 200" role="img" aria-label="' + text + '"><path d="M160 40v140M120 182h80"/><g class="beam"><path d="M66 52L160 44l94 8"/>' + pan(66, 'A') + pan(254, 'B') + '</g><circle cx="160" cy="44" r="5"/></svg><div class="vd">' + text + '</div></div>' +
     (rows ? '<div><div class="wr h"><span></span><span></span><span>A</span><span></span><span>B</span><span>' + (top ? '影響' : '') + '</span></div>' + rows + '</div>' : '') + '</div>';
 }
@@ -1865,7 +1865,10 @@ $('anBody').addEventListener('click', (e) => {
   const jb = e.target.closest('[data-jump-is]');
   if (jb) { issueEvidence(state.runId, jb.dataset.jumpIs).then(jumpTo); return; }
   const r = e.target.closest('[data-is]');
-  if (r) pickIssue(r.dataset.is);
+  if (!r) return;
+  pickIssue(r.dataset.is);
+  // 引き出しが開いて一覧が低くなっても、選んだ行を見える所に残す
+  $('anBody').querySelector('.fr-row[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
 });
 /** 行の上で: Enter・Space で開き、上下の矢印で隣の行を開く */
 function onRowKey(e) {
