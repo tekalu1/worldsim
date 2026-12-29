@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compareBurden, dueOf, readWork, summarizeBurden, type Work } from "../src/core/burden.ts";
+import { pairCases } from "../src/core/burden-given.ts";
 import { compareStores } from "../src/core/compare.ts";
-import type { LlmProvider } from "../src/core/llm.ts";
+import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
 import { createParts } from "../src/core/parts.ts";
 import { runWorld } from "../src/core/run.ts";
@@ -11,41 +12,58 @@ import { parseClock } from "../src/core/schema.ts";
 import { MemoryStore, subStore, writeJson, type RecordStore } from "../src/core/store.ts";
 import { buildWorkTrace } from "../src/core/trace.ts";
 import { parseScenario, parseWorld } from "../src/core/validate.ts";
-import { office } from "../src/embed/office.ts";
+import { office, type OfficePerson } from "../src/embed/office.ts";
 
 const parts = createParts();
-const world = parseWorld(office({ name: "office", people: [{ id: "staff", name: "担当者", role: "総務", goal: "依頼に応える" }] }), parts);
+const STAFF: OfficePerson = { id: "staff", name: "担当者", role: "総務", goal: "依頼に応える" };
+const world = parseWorld(office({ name: "office", people: [STAFF] }), parts);
 const FILLER = "備品の置き場と使い方をまとめ、足りない物を書き出す。";
 
-/** 届く依頼。chars はでき上がりの長さ（無ければ、短い返事だけ）。file は作る文書の名前（無ければ件名）。 */
-interface Job { at: string; subject: string; body?: string; chars?: number; rewrites?: number; file?: string }
+/** 届く依頼。chars はでき上がりの長さ（無ければ、短い返事だけ）。file は作る文書の名前（無ければ件名）。reads は先に読む資料、tell は先に担当者が受け取る、ほかの人からの連絡。 */
+interface Job { at: string; subject: string; body?: string; chars?: number; rewrites?: number; file?: string; reads?: string[]; tell?: { from: string; body: string } }
+/** 職場に置いてある物。files は共有フォルダーの名前 → 中身。 */
+interface Place { world?: typeof world; files?: Record<string, string> }
+const shared = (name: string) => `/mnt/shared/${name}`;
 
 /** 届いた順に片付ける台本を 1 回流す。k は、書く長さに掛ける AI のばらつき。 */
-async function trial(jobs: Job[], k = 1, store: RecordStore = new MemoryStore(), upTo = jobs.length): Promise<Work> {
+async function trial(jobs: Job[], k = 1, store: RecordStore = new MemoryStore(), upTo = jobs.length, place: Place = {}): Promise<Work> {
+  const { world: here = world, files = {} } = place;
   const events = jobs.map((j, i) => ({ id: `e${i}`, type: "external", at: j.at, action: { kind: "mail", from: "desk@example.test", to: ["staff@example.test"], subject: j.subject, body: j.body ?? `${j.subject}をお願いします。` } }));
   const steps = jobs.slice(0, upTo).flatMap((j) => [
-    { at: j.at, action: { type: "read_mail", id: j.subject } },
+    { at: j.at, action: { type: "read_mail", id: j.subject, text: j.body } },
+    ...(j.reads ?? []).map((name) => ({ action: { type: "read_file", path: shared(name) } })),
+    ...(j.tell ? [{ action: { type: "send_mail", to: [`${j.tell.from}@example.test`], subject: `確認: ${j.subject}`, body: "決まりを教えてください。" } }, { action: { type: "wait", minutes: 5 } }, { action: { type: "read_mail", id: `Re: 確認: ${j.subject}` } }] : []),
     ...(j.chars
-      ? Array.from({ length: j.rewrites ?? 1 }, (_, n) => ({ action: { type: "write_file", path: `/mnt/shared/${j.file ?? j.subject}.txt`, content: `${n}版 ${FILLER.repeat(Math.ceil((j.chars! * k) / FILLER.length))}` } }))
+      ? Array.from({ length: j.rewrites ?? 1 }, (_, n) => ({ action: { type: "write_file", path: shared(`${j.file ?? j.subject}.txt`), content: `${n}版 ${FILLER.repeat(Math.ceil((j.chars! * k) / FILLER.length))}` } }))
       : [{ action: { type: "send_mail", to: ["desk@example.test"], subject: `Re: ${j.subject}`, body: "倉庫の棚の右下にあります。" } }]),
   ] as { at?: string; action: object }[]);
-  const scenario = parseScenario({ name: "requests", start: jobs[0].at < "09:00" ? jobs[0].at : "09:00", stop: { at: "23:50" }, events }, world, parts);
-  const env = new MemoryEnvironment(world);
+  const [opened, answered] = [new Set<string>(), new Set<string>()];
+  const said = (action: object) => ({ text: JSON.stringify({ thought: "", action }), costUsd: 0, wallMs: 0, usage: zeroUsage() });
+  const scenario = parseScenario({ name: "requests", start: jobs[0].at < "09:00" ? jobs[0].at : "09:00", stop: { at: "23:50" }, events }, here, parts);
+  const env = new MemoryEnvironment(here, { files: Object.fromEntries(Object.entries(files).map(([name, text]) => [shared(name), text])) });
   // 次の連絡がまだ届いていなければ待つ
   const llm: LlmProvider = {
     name: "in-order",
-    async complete({ prompt }) {
+    async complete({ prompt, actorId }) {
       const now = /(\d{2}:\d{2})/.exec(prompt.slice(prompt.indexOf("## いまの時刻")))![1];
-      const next = !steps.length ? { type: "finish" } : (steps[0].at ?? "") > now ? { type: "wait", minutes: 60 } : steps.shift()!.action as { type: string; id?: string };
-      const action = "id" in next ? { ...next, id: (await env.mails()).find((m) => m.subject === next.id)!.id } : next;
-      return { text: JSON.stringify({ thought: "", action }), costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+      if (actorId !== "staff") {
+        // 聞かれた人は、連絡を開いてから、自分の決まりを返す
+        const ask = env.inbox.find((m) => m.to.includes(`${actorId}@example.test`) && !answered.has(m.id));
+        const told = ask && jobs.find((j) => ask.subject === `確認: ${j.subject}`)!.tell!.body;
+        const reply = !ask ? { type: "wait", minutes: 1 } : opened.has(ask.id) ? { type: "send_mail", to: [ask.from], subject: `Re: ${ask.subject}`, body: told } : { type: "read_mail", id: ask.id };
+        if (ask) (opened.has(ask.id) ? answered : opened).add(ask.id);
+        return said(reply);
+      }
+      const next = !steps.length ? { type: "finish" } : (steps[0].at ?? "") > now ? { type: "wait", minutes: 60 } : steps.shift()!.action as { type: string; id?: string; text?: string };
+      const action = "id" in next ? { type: next.type, id: env.inbox.find((m) => m.subject === next.id && m.text.includes(next.text ?? ""))!.id } : next;
+      return said(action);
     },
   };
-  await runWorld({ world, scenario, env, store, llm, runId: "r" });
+  await runWorld({ world: here, scenario, env, store, llm, runId: "r" });
   return readWork(store);
 }
 const NOISE = [0.8, 0.9, 1, 1.15, 1.3];
-const side = (jobs: Job[], noise = NOISE) => Promise.all(noise.map((k) => trial(jobs, k)));
+const side = (jobs: Job[], noise = NOISE, place?: Place) => Promise.all(noise.map((k) => trial(jobs, k, undefined, undefined, place)));
 
 const DAY: Job[] = [
   { at: "09:00", subject: "備品の一覧", chars: 1500 },
@@ -129,6 +147,69 @@ test("量が同じでも、遅い時刻・休みの無さ・途中の割り込�
   // 期限と一緒に仕事が増えていれば、量の差になる
   const more = compareBurden(await side(said(["", "", ""])), await side(said(["", "", "11:30 までに、締め切りの一覧も作ってください。"]).map((j, i) => (i === 2 ? { ...j, chars: 3000 } : j))));
   assert.deepEqual([more.verdict, more.reasons[0].kind], ["b", "amount"]);
+});
+
+test("件名や本文の時刻だけが違う用件は、同じ用件として量をそろえ、締め切りの違いとして扱う", async () => {
+  const by = (due: string[]) => DAY.map((j, i) => ({ ...j, at: "09:00", subject: `${j.subject}（${due[i]} まで）`, body: `${j.subject}を今日の ${due[i]} までにお願いします。`, file: j.subject }));
+  const r = compareBurden(await side(by(["11:30", "15:00", "17:30"])), await side(by(["11:30", "11:30", "11:30"]), [1.4, 1.2, 1.1, 0.95, 0.85]));
+  assert.deepEqual([r.verdict, ...r.reasons.map((x) => x.kind)], ["b", "deadline"]);
+  assert.equal(r.a.worked, r.b.worked);
+
+  // 同じ人から同じ件名が続き、途中に 1 件割り込んでも、対になる用件は変わらない
+  const notes: Job[] = ["会議室の椅子を 6 脚に増やしてください。", "コピー用紙を 3 箱、棚に足してください。", "来客用の名札を、名簿の順に作ってください。"].map((body, i) => ({ at: `${9 + i}:00`.padStart(5, "0"), subject: "お願い", body, chars: 900 + i * 300, file: `控え ${i}` }));
+  const extra: Job = { at: "09:30", subject: "お願い", body: "傘立ての点検の記録を、月ごとに書き起こしてください。", chars: 1200, file: "傘立て" };
+  const [a, b] = [await side(notes), await side([notes[0], extra, notes[1], notes[2]])];
+  const keyOf = (w: Work, word: string) => [...w.cases].find(([, c]) => c.given.includes(word))![0];
+  const paired = pairCases(a, b)[0];
+  for (const word of ["椅子", "コピー用紙", "名札"]) assert.equal(keyOf(paired, word), keyOf(a[0], word));
+  assert.ok(!a[0].cases.has(keyOf(paired, "傘立て")));
+  const more = compareBurden(a, b);
+  assert.equal(more.verdict, "b");
+  assert.equal(more.reasons.filter((x) => x.kind === "amount").length, 1);
+  assert.match(more.reasons.find((x) => x.kind === "amount")!.text, /B だけにあり.*傘立ての点検/);
+});
+
+const ROWS = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1} 番の棚には、${["封筒", "電池", "付せん", "ファイル"][i % 4]}が ${10 + i} 個ある。`).join("\n");
+
+test("資料が長いだけなら、読む分だけを理由にし、AI が長く書いた分を理由にしない", async () => {
+  const jobs = DAY.map((j, i) => (i === 0 ? { ...j, reads: ["棚の控え.txt"] } : j));
+  const long = jobs.map((j, i) => (i === 0 ? { ...j, chars: 2100 } : j));
+  const r = compareBurden(await side(jobs, NOISE, { files: { "棚の控え.txt": `棚の中身のまとめ。\n${ROWS(4)}` } }), await side(long, NOISE, { files: { "棚の控え.txt": `見回った人の書き込みを、順に写した控え。\n${ROWS(300).replaceAll("棚には", "棚を見たところ")}` } }));
+  assert.equal(r.verdict, "b");
+  const amount = r.reasons.find((x) => x.kind === "amount")!;
+  assert.match(amount.text, /^読む資料が長い。.*「棚の控え\.txt」が \d+ 字から \d+ 字/);
+  assert.doesNotMatch(r.reasons.map((x) => x.text).join(), /書く字/);
+  assert.ok(amount.minutes < r.b.worked - r.a.worked, `${amount.minutes} 分`);
+});
+
+test("片方だけの資料は、何の代わりに何を読むのかを言い、頼む文は違う文だけを引く", async () => {
+  const body = (line: string) => `お疲れさまです。\n備品の一覧を ${shared("備品の一覧.txt")} に作ってください。\n${line}\nよろしくお願いします。`;
+  const ready: Job = { ...DAY[0], body: body("数は集計の表にまとまっています。"), reads: ["集計.txt"] };
+  const raw: Job = { ...DAY[0], body: body("集計の表は無いので、階ごとの控えから数えてください。"), reads: ["1階.txt", "2階.txt"], chars: 3000 };
+  const r = compareBurden(await side([ready, ...DAY.slice(1)], NOISE, { files: { "集計.txt": `数の合計。\n${ROWS(3)}` } }), await side([raw, ...DAY.slice(1)], NOISE, { files: { "1階.txt": `1 階の控え。\n${ROWS(40)}`, "2階.txt": `2 階の控え。\n${ROWS(50)}` } }));
+  assert.deepEqual([r.verdict, r.reasons[0].kind], ["b", "amount"]);
+  const { text } = r.reasons[0];
+  assert.match(text, /A にある「集計\.txt」（\d+ 字）の代わりに「1階\.txt」「2階\.txt」（\d+ 字）を読む/);
+  assert.match(text, /B は依頼の文に「集計の表は無いので、階ごとの控えから数えてください」とある、A は依頼の文に「数は集計の表にまとまっています」とある/);
+  assert.doesNotMatch(text, /お疲れさま|よろしく/);
+});
+
+test("ほかの人の決まりの違いは、その人が伝えた文だけを引く", async () => {
+  const rule = "備品の一覧は、棚ごとに分けて、置き場の写真の番号も書くこと。";
+  const people = (own: string) => parseWorld(office({ name: "office", people: [STAFF, { id: "chief", name: "主任", role: "総務の主任", goal: "決まりを守ってもらう", knowledge: [own, "受付の内線は 11 番、倉庫の内線は 12 番。"], behavior: "reactive" }] }), parts);
+  const jobs = (told: string, chars: number) => DAY.map((j, i) => (i === 0 ? { ...j, chars, tell: { from: "chief", body: told } } : j));
+  const plain = "備品の一覧は、品名と数だけでよい。";
+  const r = compareBurden(await side(jobs(plain, 1500), NOISE, { world: people(plain) }), await side(jobs(rule, 3200), NOISE, { world: people(rule) }));
+  assert.deepEqual([r.verdict, r.reasons[0].kind], ["b", "amount"]);
+  assert.match(r.reasons[0].text, /B は主任の決まりに「備品の一覧は、棚ごとに分けて、置き場の写真の番号も書くこと」とある/);
+  assert.doesNotMatch(r.reasons[0].text, /内線/);
+});
+
+test("席を離れる仕事の決まりが違えば、増えた分と、その仕事の名前を言う", async () => {
+  const away = (minutes: number) => ({ world: parseWorld({ ...office({ name: "office", people: [STAFF] }), work_time: [{ name: "倉庫で数を数える", when: { new_files: { dir: shared("") } }, minutes }] }, parts) });
+  const r = compareBurden(await side(DAY, NOISE, away(10)), await side(DAY, NOISE, away(50)));
+  assert.deepEqual([r.verdict, r.reasons[0].kind], ["b", "amount"]);
+  assert.match(r.reasons[0].text, /席を離れる仕事が 40 分多い（倉庫で数を数える）/);
 });
 
 test("比較の結果に、課題の分類とは別に、手間と疲れを理由と出どころつきで出す", async () => {
