@@ -12,7 +12,7 @@ import { readJson, type RecordStore } from "./store.ts";
 import { recordsOf } from "./trace-input.ts";
 import { BREAK_MIN } from "./trace-segments.ts";
 import { buildWorkTrace, type Exposure, type Place, type Production, type WorkTrace } from "./trace.ts";
-import { buildWorkFlow, SLOW_REPLY_MIN, topicOf, type FlowMessage, type WorkFlow } from "./work-flow.ts";
+import { buildWorkFlow, SLOW_REPLY_MIN, topicOf, unopened, type FlowMessage, type WorkFlow } from "./work-flow.ts";
 
 const MIN = 60_000;
 /** 手間は、1 日にこれだけ減らせるときに課題と呼ぶ（分）。 */
@@ -474,17 +474,11 @@ function strains(r: TrialRecord): Found[] {
 
 // ---- 行き違い ----
 
-/** 開かずに終わったと言える連絡か。返事をしていれば、開いていなくても中身は届いている。 */
-function unopened(r: TrialRecord, p: Production): boolean {
-  const m = r.flow.messages.find((x) => p.source.facts.includes(x.id));
-  return !m?.reply && !m?.uncertainReply && r.trace.deliveries.some((d) => d.result === "not_seen" && r.trace.expectations.some((x) => x.id === d.expectation && x.production === p.id));
-}
-
 /** seen は、社員が見た時刻。最後まで開かなければ null。社員でない人に送ったときなど、見たかどうかが記録に無ければ入れない。 */
 export function messageOf(r: TrialRecord, p: Production): Message {
   const to = p.to?.[0] ?? "";
   const seen = r.trace.exposures.find((e) => (p.to ?? []).includes(e.actor) && r.trace.links.some((l) => l.production === p.id && l.exposure === e.id && l.kind === "handoff" && l.strength === "strong"));
-  return { from: r.who(p.from ?? p.actor ?? ""), to: r.who(seen?.actor ?? to), at: p.t, text: withoutMail(r.people, p.subject && !p.text.startsWith(p.subject) ? `${p.subject}\n${p.text}` : p.text), ...(seen ? { seen: seen.t } : unopened(r, p) ? { seen: null } : {}), place: p.place.kind === "observation" ? "app" : p.place.kind, ref: { trial: r.trial, ...(p.source.step === undefined ? {} : { step: p.source.step }), facts: p.source.facts } };
+  return { from: r.who(p.from ?? p.actor ?? ""), to: r.who(seen?.actor ?? to), at: p.t, text: withoutMail(r.people, p.subject && !p.text.startsWith(p.subject) ? `${p.subject}\n${p.text}` : p.text), ...(seen ? { seen: seen.t } : unopened(r.trace, r.flow, p) ? { seen: null } : {}), place: p.place.kind === "observation" ? "app" : p.place.kind, ref: { trial: r.trial, ...(p.source.step === undefined ? {} : { step: p.source.step }), facts: p.source.facts } };
 }
 
 /** 同じ問いとみなす、語の重なり。言い回しの違う同じ問いは 0.5 前後、同じ形で別の物を頼む連絡は 0.45 に届かない。 */
@@ -533,7 +527,7 @@ function gaps(r: TrialRecord): Found[] {
     const from = p.from ?? p.actor;
     // 席に戻ってメールが届いてから、読む間があったときだけ
     const mail = p.place.kind === "mail" && r.facts.find((f) => f.type === "mail_received" && f.actor === want.to && f.mail_id === p.place.object);
-    if (!from || !unopened(r, p) || d.until - (mail ? mail.t : p.t) < SLOW_REPLY_MIN * MIN) continue;
+    if (!from || !unopened(r.trace, r.flow, p) || d.until - (mail ? mail.t : p.t) < SLOW_REPLY_MIN * MIN) continue;
     // 聞かれてもいないことへの返事（お礼・承知しました）は、見られなくても困らない
     const m = flow.messages.find((x) => p.source.facts.includes(x.id));
     const before = m && flow.messages.find((x) => x.reply?.id === m.id);

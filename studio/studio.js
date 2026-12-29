@@ -461,7 +461,7 @@ const PLACE_ICON = { file: 'i-doc', mail: 'i-mail', app: 'i-window', voice: 'i-s
 const minTxt = (v) => { const m = Math.round(v), h = Math.floor(m / 60); return h ? h + ' 時間' + (m % 60 ? ' ' + (m % 60) + ' 分' : '') : m + ' 分'; };
 /** 困る大きさ: 何の大きさかはアイコン、値は文字 */
 const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', asked: 'i-say', blocked: 'i-err' };
-/** 相手が最後まで開かなかった連絡（seen が null）の言い方。欄が無い連絡は、見たかどうかが記録に無いので、どちらとも言わない */
+/** 相手が最後まで開かなかった連絡（seen が null）の言い方。欄が無い連絡（開かずに返事をした・見たかどうかが記録に無い）は、どちらとも言わない */
 const unseenTxt = (m) => (m && m.place === 'voice' ? '届いていない' : '開いていない');
 const sizeTxt = ({ size: { of, value, unit }, n, evidence: e }) => (of === 'unseen' ? unseenTxt(e && e.type === 'messages' && e.list.find((m) => m.seen === null)) : unit === 'trials' ? (value === n && n > 1 ? '毎回' : n + ' 回中 ' + value + ' 回') : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
 /** 記録の id から人を引く。職場の外の人や部署は、書いてある名前のまま */
