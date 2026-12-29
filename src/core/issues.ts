@@ -1,7 +1,7 @@
 // 画面と書き出しに出す課題を、記録・評価役のまとまり・決まりの迷いから組み立てる。新しい AI の呼び出しはしない。
 // 時刻は仮想ミリ秒、長さは分。
 import type { DoubtReport } from "./doubts.ts";
-import { daysOf, findIn, length, messageOf, type Found, type TrialRecord } from "./issue-finds.ts";
+import { caseTitle, daysOf, docsOf, findIn, length, messageOf, type Found, type TrialRecord } from "./issue-finds.ts";
 import { SEVERITY_RULES, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
 import type { RuleText } from "./rules-text.ts";
 import { SLOW_REPLY_MIN } from "./work-flow.ts";
@@ -87,7 +87,7 @@ const KIND_OF: Record<NonNullable<Finding["work_process_kind"]>, [IssueKind, Siz
   miscommunication: ["gap", "unseen"],
   waiting_for_confirmation: ["gap", "wait"],
   person_dependency: ["gap", "asked"],
-  workaround: ["effort", "type"],
+  workaround: ["gap", "unseen"],
   duplicate_or_rework: ["effort", "type"],
 };
 
@@ -106,7 +106,7 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
   const minutes = Math.round(median(members.map((m) => m.f.detour?.minutes ?? 0)));
   const actor = f.actor && (!record || record.trace.people.some((p) => p.id === f.actor)) ? f.actor : null;
   const seg = record?.trace.segments.find((s) => (!actor || s.actor === actor) && s.steps.some((x) => f.steps.includes(x)));
-  const title = record?.trace.cases.find((x) => x.key === seg?.case)?.title ?? null;
+  const title = record && seg ? caseTitle(record, seg.case) : null;
   return {
     issue: {
       kind, title: c.title, actor, work: title,
@@ -124,6 +124,8 @@ function evidenceOf(kind: IssueKind, f: Finding, r: TrialRecord | undefined): Ev
   const shots = f.evidence.screenshots.length ? f.evidence.screenshots : r.steps.flatMap((s) => (f.steps.includes(s.step) && s.screenshot ? [s.screenshot] : []));
   const screen: Evidence | null = shots.length ? { type: "screen", trial: r.trial, shots: [...new Set(shots)].slice(0, 4) } : null;
   if (kind === "app") return screen;
+  const docs = kind === "effort" ? docsOf(r, f.steps, f.evidence.facts) : null;
+  if (docs) return docs;
   const list = r.trace.productions
     .filter((p) => p.status === "committed" && p.to?.length && (p.source.facts.some((id) => f.evidence.facts.includes(id)) || f.steps.includes(p.source.step!)))
     .map((p) => messageOf(r, p));

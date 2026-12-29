@@ -71,7 +71,6 @@ export function readTrial(store: RecordStore, index: number): TrialRecord {
     Object.values(v).forEach(collect);
   };
   collect(readJson(store, "scenario.json"));
-  const short = (s: string) => (s.length > 24 ? `${s.slice(0, 24)}…` : s);
   return {
     trial: trace.trial ?? index + 1, store, steps: input.steps, facts: input.facts, trace, flow: buildWorkFlow(trace),
     ...(hasPace(store) ? { work: readWork(store, input, trace) } : {}),
@@ -81,6 +80,7 @@ export function readTrial(store: RecordStore, index: number): TrialRecord {
   };
 }
 
+const short = (s: string) => (s.length > 24 ? `${s.slice(0, 24)}…` : s);
 export const hhmm = (ms: number) => formatClock(ms).slice(0, 5).replace(/^0/, "");
 export const length = (min: number) => {
   const n = Math.round(min);
@@ -156,12 +156,25 @@ function covered(text: string, shared: Set<string>): number {
   const lines = text.split("\n").map((l) => ({ n: clean(l).length, hit: [...partsOf(l)].some((x) => shared.has(x)) }));
   return sum(lines.map((l) => (l.hit ? l.n : 0))) / Math.max(1, sum(lines.map((l) => l.n)));
 }
-const caseTitle = (r: TrialRecord, key: string | null) => {
+export const caseTitle = (r: TrialRecord, key: string | null) => {
   const c = key === null ? undefined : r.trace.cases.find((x) => x.key === key);
-  return c ? topicOf(c.title) || c.title : null;
+  return c ? short(topicOf(c.title) || c.title) : null;
 };
 const sum = (xs: number[]) => xs.reduce((n, x) => n + x, 0);
 const round = (n: number) => Math.round(n);
+
+/** 挙げられた手で書いた物を、根拠の形にする。 */
+export function docsOf(r: TrialRecord, steps: number[], facts: string[]): Extract<Issue["evidence"], { type: "docs" }> | null {
+  const all = writtenOf(r).filter((w) => w.steps.some((s) => steps.includes(s)) || w.facts.some((f) => facts.includes(f)));
+  if (!all.length) return null;
+  // 2 つ以上の物に同じ中身があれば、その行を見せる
+  const shared = new Set(all.flatMap((a) => all.flatMap((b) => (a.place.object === b.place.object ? [] : [...common(a.parts, b.parts)]))));
+  const pace = (w: Written) => r.steps.filter((s) => w.steps.includes(s.step)).flatMap((s) => s.pace ?? []);
+  return {
+    type: "docs", trial: r.trial, actor: all[0].actor, sources: [], times: 1,
+    outputs: all.slice(0, 4).map((w) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(w.text, shared.size ? shared : undefined) }, min: round(w.min), act: sum(pace(w).map((p) => p.copied_chars)) * 2 > sum(pace(w).map((p) => p.typed_chars)) ? "copy" : "type" })),
+  };
+}
 
 /** 同じ中身を、何か所にも書いた。 */
 function copies(r: TrialRecord, all: Written[]): Found[] {
@@ -245,20 +258,30 @@ function redone(r: TrialRecord, all: Written[]): Found[] {
 
 /** 同じ形の物を、毎回はじめから書いた。 */
 function scratch(r: TrialRecord, all: Written[]): Found[] {
-  const labels = (w: Written) => new Set(w.text.split("\n").flatMap((l) => /^[\s\-*・#■●【]*([^:：|】]{2,16})[:：】]/.exec(l)?.[1].trim() ?? []));
+  const labels = (w: Written) => new Map(w.text.split("\n").flatMap((l) => {
+    const m = /^[\s\-*・#■●【]*([^:：|】]{2,16})[:：】](.*)$/.exec(l);
+    return m ? [[m[1].trim(), clean(m[2])] as const] : [];
+  }));
+  /** 置き場だけが違う同じ名前の文書か、欄の名前が 3 つ以上同じ物。中身まで同じなら、同じ物の写し（copies で見る）。 */
+  const sameForm = (a: Written, b: Written) => {
+    if (a.place.object === b.place.object || covered(b.text, common(a.parts, b.parts)) >= 0.5) return false;
+    if (a.place.kind === "file" && b.place.kind === "file" && r.title(a.place) === r.title(b.place)) return true;
+    const [x, y] = [labels(a), labels(b)];
+    const both = [...x.keys()].filter((k) => y.has(k));
+    return both.length >= SAME_PARTS && both.filter((k) => x.get(k) && y.get(k) && !x.get(k)!.includes(y.get(k)!) && !y.get(k)!.includes(x.get(k)!)).length >= 2;
+  };
   const out: Found[] = [];
   for (const { id } of r.trace.people) {
-    const left = all.filter((w) => w.actor === id && w.min >= 1).map((w) => ({ w, labels: labels(w) }));
+    const left = all.filter((w) => w.actor === id && w.min >= 1);
     while (left.length) {
       const first = left.shift()!;
-      const same = left.filter((x) => x.w.place.object !== first.w.place.object && common(x.labels, first.labels).size >= SAME_PARTS && common(x.w.parts, first.w.parts).size * 2 < Math.min(x.w.parts.size, first.w.parts.size));
-      for (const x of same) left.splice(left.indexOf(x), 1);
-      const group = [first, ...same].map((x) => x.w);
+      const group = [first, ...left.filter((w) => sameForm(first, w))];
+      for (const w of group.slice(1)) left.splice(left.indexOf(w), 1);
       const min = sum(group.slice(1).map((w) => w.min));
       if (group.length < AGAIN || min < WORTH_MIN) continue;
-      const title = r.title(first.w.place);
+      const title = r.title(first.place);
       out.push({
-        key: `scratch\n${id}\n${title}`, trial: r.trial, kind: "effort", actor: id, work: caseTitle(r, first.w.case),
+        key: `scratch\n${id}\n${title}`, trial: r.trial, kind: "effort", actor: id, work: caseTitle(r, first.case),
         title: `「${title}」と同じ形の物を、${group.length} 回はじめから書いている`,
         size: { of: "type", value: round(sum(group.map((w) => w.min))), unit: "min" }, loss: min,
         evidence: { type: "docs", trial: r.trial, actor: id, sources: [], outputs: group.map((w) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(w.text) }, min: round(w.min), act: "type" })), times: group.length },
@@ -366,7 +389,7 @@ function gaps(r: TrialRecord): Found[] {
     const s = r.steps.find((x) => x.actor === actor && x.t > from && x.t <= to && !["wait", "finish"].includes((x.action as Action | null)?.type ?? "finish"));
     return s ? [{ own: actor, at: s.began ?? s.t, text: actText(r, s), act: actOf(s) }] : [];
   };
-  const about = (m: FlowMessage) => (m.subject && topicOf(m.subject)) || (m.body.length > 24 ? `${m.body.slice(0, 24)}…` : m.body);
+  const about = (m: FlowMessage) => (m.subject && topicOf(m.subject)) || short(m.body);
 
   for (const d of trace.deliveries) {
     if (d.result !== "not_seen") continue;

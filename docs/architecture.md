@@ -11,7 +11,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 | World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） + 仕事にかかる時間（任意の `work_time`）+ 人の速さの上書き（任意の `pace`） |
 | Scenario | `scenarios/*.yaml` | Events（deploy / external / state_change。時刻 `at` か条件 `when` で発火）+ 目標（`goals`。名前つきの条件）+ StopCondition + `limits` |
 | Run(World, Scenario) | `src/core/run.ts`（1 試行の繰り返し）/ `src/run.ts`（コンテナとディスクの組み立て）/ `src/trials.ts`（×N） | 実行環境を立てる → 離散イベントループ → 証跡を取り出す → 片付ける → 試行の Analyze。×N は試行ごとに別の Compose の世界（`worldsim-<run_id>-tNN`）で並列に走らせ、`summary.json` を書く |
-| Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
+| Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/issues.ts`（出す課題の組み立て）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
 | Compare(RunA, RunB) | `src/core/compare.ts`・`recheck.ts`・`verdict.ts` | 課題ごとに両方の全部の試行を見直し、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数で判定する。目標の達成と数（時間・エラー率・逸脱率・やり直し）も同じ考え方で。下の「比べ方」 |
 | 決まりの文書から、迷う所を探す（World は要らない） | `src/core/doubts.ts`（点・順位・理由）/ `src/core/rules-text.ts`（文書を文に分ける）/ `src/doubts.ts`（ファイルと AI の組み立て） | 下の「決まりの文書から、人が迷う所を探す」 |
 | 直しへの受け渡し | `src/core/handoff.ts`（包みの中身と判定）/ `src/handoff.ts`（書き出し）/ `src/verify.ts`（確かめ直し） | 課題ごとの包み（`handoff/`）を作り、直した版で自動テストと流し直し・比較を行って「直ったか」を返す（[`artifact-schema.md`](artifact-schema.md) §13） |
@@ -322,6 +322,20 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 ```
 
 初回はイメージのビルド（Pleiad・Workstation）で時間がかかる。内容が同じなら 2 回目からはキャッシュを使う。
+
+### 課題を組み立てる（`issues.ts`・`issue-finds.ts`）
+
+画面と `digest.md` に出す課題は、記録から規則で拾ったもの・評価役のまとまり・決まりの迷いを 1 つの一覧にしたもの。AI は呼ばない。
+
+1. **記録から拾う**（`issue-finds.ts`）: どの仕事にも出る読み書き・返事・忙しさを課題と呼ばないように、線を越えたものだけを拾う。
+   - 手間（減らせる時間が 1 日 10 分以上）: 同じ中身を別の物にも書いた・後から来た用件でできた物を書き直した・同じ形の物を 3 回以上はじめから書いた・答えを 3 か所以上から探した。写す字の時間は、同じ中身を含む行の分だけを数える。同じ用件の中の書き直しは、書き方の癖なので数えない。
+   - 疲れ: 休まずに 120 分以上（疲れの伸びが測られているのはここまで）・手が止まる 5 回以上・18 時から後に 30 分以上・締め切りが 2 つ以上あって残りの時間の 8 割を仕事が埋めた。半分より多くの回で起きたものだけを出す。時刻は記録のまま（`burden.ts` の `dayAsRecorded`）で、比べるときのように並べ直さない。
+   - 行き違い: 宛先の人が 30 分以上たっても最後まで見ていない連絡（聞いていないことへのお礼は除く）・返事を待って 30 分以上手が止まった・同じことを 3 回以上聞かれた（どちらの文にもある決まり文句は除いて比べる。物を作る頼みごとは数えない）。
+2. **評価役のまとまりと合わせる**: 同じ回で、根拠の手か連絡の半分以上が重なれば 1 件にする。題の言葉の近さでは決めない。大きさと根拠は記録から、つながりは評価役から取る。評価役が模擬の都合と見た出来事は、記録からも出さない。
+3. **迷いを足す**: 決まりの文書を渡したとき、上位 3 つまで。答えがほかの文に書いてあるものは入れない。
+4. **並べる**（`order`）: 起きた割合 × 失った分。並べ方を替えるときは、この関数だけを替える。
+
+現場で聞くことは、回数・時刻・場所・誰が、のように事実で答えられる問いにする。型に合わない評価役のまとまりには、評価役が同じ返事の中で書いた問い（`asks`）を使う。
 
 ### GitHub Actions（`.github/workflows/`）
 
