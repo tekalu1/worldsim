@@ -185,7 +185,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 ```ts
 IssueView {
   issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */,
-            size: {of, value, unit}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
+            size: {of, value, unit /* of ごとに 1 つ */}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
             trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */ }[],  // 並びは出す順
   rules: { doc, clauses: {id, text, words? /* text の中の位置 */, level: 0..3, scene?, ways?, asks?}[] }[],  // 迷いを調べたときだけ
   days: { trial, actor, acts: {from, to, act, title, steps}[], interrupts, dues, strain: {t, v /* 1 が疲れの無いとき */}[] }[],  // 人の時間が記録にあるときだけ
