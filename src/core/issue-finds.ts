@@ -1,7 +1,7 @@
 // 1 回の試行の記録から、課題になりそうな出来事を決まった規則で拾う（AI は使わない）。
 // どの仕事にも出る読み書き・返事・忙しさは課題と呼ばない。下の線を越えたものだけを拾う。
 import type { Action } from "./actions.ts";
-import { dayAsRecorded, readWork, hasPace, type Work } from "./burden.ts";
+import { dayAsRecorded, readWork, hasPace, type BurdenOf, type Work } from "./burden.ts";
 import { awayAt, hhmm, type Claim, type Thing } from "./issue-check.ts";
 import type { DayView, Doc, Issue, Message, Size } from "./issues.ts";
 import { isCode, personOf, withoutMail, withOutsiders, type Named } from "./names.ts";
@@ -653,6 +653,27 @@ export function spentOn(r: TrialRecord, steps: number[], facts: string[]): { wai
   const asked = [...asksOf(r)].filter((m) => (facts.includes(m.id) || steps.includes(r.trace.productions.find((p) => p.source.facts.includes(m.id))?.source.step ?? -1)));
   const waits = r.trace.people.flatMap(({ id }) => waitsOf(r, id).filter((w) => steps.includes(w.step) || asked.some((m) => m.from === id && w.from >= m.t && (!m.reply || w.from < m.t + m.reply.after_min * MIN))));
   return { wait: sum(waits.map((w) => w.to - w.from)) / MIN, type: sum(mine.map((s) => s.pace?.type ?? 0)) / MIN, read: sum(mine.map((s) => s.pace?.read ?? 0)) / MIN };
+}
+
+/** 1 人が spans の間に払った、名指しの量と、それで失った分（分）。測れなければ size は無い。 */
+export function measure(r: TrialRecord, id: string, spans: { from: number; to: number }[], count: BurdenOf): { size?: Size; loss: number } {
+  const inside = (t: number) => spans.some((s) => s.from <= t && t < s.to);
+  const day = dayAsRecorded(r.work!, id);
+  const [slots, moments] = [day.slots.filter((s) => inside(s.from)), day.moments.filter((m) => inside(m.t))];
+  const pace = (of: (p: Pace) => number) => sum(slots.map((s) => of(s.visit.pace))) / MIN;
+  const copied = (p: Pace) => (p.typed_chars ? (p.type * p.copied_chars) / p.typed_chars : 0);
+  const extra = (f: keyof (typeof moments)[number]["up"]) => sum(moments.map((m) => m.up[f])) / MIN;
+  const min = <K extends "read" | "type" | "away" | "stretch" | "late">(of: K, value: number, loss = value) => (round(value) ? { size: { of, value: round(value), unit: "min" } as Size, loss } : { loss: 0 });
+  const times = (of: "interrupt" | "due", value: number, loss: number) => (value ? { size: { of, value, unit: "times" } as Size, loss } : { loss: 0 });
+  if (count === "copy") return round(pace(copied)) ? { size: { of: "copy", value: round(pace(copied)), unit: "min_per_day" }, loss: pace(copied) } : { loss: 0 };
+  if (count === "read") return min("read", pace((p) => p.read));
+  if (count === "type") return min("type", pace((p) => p.type));
+  if (count === "away") return min("away", sum(slots.flatMap((s) => s.visit.work.map((x) => x.min))));
+  if (count === "late") return min("late", sum(moments.filter((m) => m.late).map((m) => m.ms)) / MIN, extra("late"));
+  if (count === "interrupt") return times("interrupt", day.interruptions.filter((x) => inside(x.at)).length, extra("interruption"));
+  if (count === "due") return times("due", new Set(slots.flatMap((s) => r.work!.cases.get(s.case)?.due ?? [])).size, extra("deadline"));
+  if (count === "stretch") return min("stretch", Math.max(0, ...moments.map((m) => m.since)) / MIN, extra("continuous"));
+  return { loss: count === "long_day" ? extra("long_day") : pace((p) => p.think + p.operate + p.speak) };
 }
 
 export function daysOf(r: TrialRecord): DayView[] {

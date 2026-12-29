@@ -231,6 +231,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     // 評価役だけが見つけたものは、下に根拠の全部が出る
     const what = i.title === c?.title ? "" : measured(i.evidence);
     if (what) L.push(`- 記録: ${what}`);
+    if (i.note) L.push(`- 中身: ${oneLine(i.note.text)}（trial ${i.note.trial}）`);
     for (const x of i.asks) L.push(`- 聞く（${name(x.to)}）: ${oneLine(x.text)}`);
     if (c) {
       L.push(`- 評価役: ${c.id}. ${text(c.title)}（${causeText(c.cause)}${kindOf(c)} / ${c.severity}）`);

@@ -45,6 +45,7 @@ export async function compare(before: Compared, after: Compared, o: CompareOptio
     match: model ? "llm" : "cause",
     parts: embedParts(),
     out: () => new MemoryStore("compare"),
+    burden: false,
   });
   const rateOf = (r: Compared, name: string) => r.goals.find((g) => g.name === name)?.rate ?? null;
   return {

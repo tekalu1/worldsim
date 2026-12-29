@@ -116,7 +116,9 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 判定できなかった試行は `status: "failed"` と `llm.error` を残し、再現率の分母 n から除く。未判定があると analyze は失敗で終了する。同じ設定で再実行すると失敗分を判定し直す。比較・受け渡しは判定が揃ってから行う。
 
 ```ts
-RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[], llm {calls, cost_usd, wall_ms, error?} }
+RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[],
+  burdens?: { trial /* 1 日を見せた回 */, actor, title, text, kind: "effort"|"strain", quotes: string[], spans: {from, to, case}[], count /* 表れている量 */, ask }[],  // 人の時間が記録にあるときだけ
+  llm {calls, cost_usd, wall_ms, error?} }
 TrialJudgement {
   trial, dir, model, status: "ok" | "failed", findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
   dropped?: {finding, reason}[],                                                                          // 確かめる段で落としたもの（理由つき）
@@ -186,7 +188,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 IssueView {
   issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */,
             size: {of, value, unit /* of ごとに 1 つ。時間が測れない blocked は trials（起きた回の数） */}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
-            trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */ }[],  // 並びは出す順
+            trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */, note? /* AI が 1 日を見て書いた、その回で起きていることの説明 */: {trial, text} }[],  // 並びは出す順
   rules: { doc, clauses: {id, text, words? /* text の中の位置 */, level: 0..3, scene?, ways?, asks?}[] }[],  // 迷いを調べたときだけ
   days: { trial, actor, acts: {from, to, act, title, steps}[], interrupts, dues, strain: {t, v /* 1 が疲れの無いとき */}[] }[],  // 人の時間が記録にあるときだけ
 }

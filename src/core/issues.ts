@@ -1,8 +1,9 @@
 // 画面と書き出しに出す課題を、記録・評価役のまとまり・決まりの迷いから組み立てる。新しい AI の呼び出しはしない。
 // 時刻は仮想ミリ秒、長さは分。
+import { dayAsRecorded } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { checker, length, titleOf } from "./issue-check.ts";
-import { caseTitle, citedSteps, daysOf, docsOf, findIn, messageOf, repeats, spentOn, type Found, type TrialRecord } from "./issue-finds.ts";
+import { caseTitle, citedSteps, daysOf, docsOf, findIn, measure, messageOf, repeats, spentOn, type Found, type TrialRecord } from "./issue-finds.ts";
 import { SEVERITY_RULES, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
 import { withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
@@ -37,6 +38,8 @@ export interface Issue {
   refs: { trial: number; steps: number[]; facts: string[] }[];
   /** 評価役のまとまりから来たもの。 */
   cluster?: string;
+  /** 題だけでは分からないときの、その回で起きていることの説明。 */
+  note?: { trial: number; text: string };
 }
 /** 決まりの文書と、迷いの結果。 */
 export interface RuleView { doc: string; clauses: { id: string; text: string; words?: [number, number][]; level: 0 | 1 | 2 | 3; scene?: string; ways?: { text: string; who?: string }[]; asks?: { to: string; text: string }[] }[] }
@@ -145,6 +148,39 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
       trials: refs.map((x) => x.trial), n: c.n, refs, cluster: c.id,
     },
     loss: Math.max(minutes, { high: SEVERITY_RULES.high_minutes, medium: SEVERITY_RULES.medium_steps, low: 1 }[c.severity]),
+  };
+}
+
+/** AI が 1 日を見て挙げた負担を課題の形にする。大きさは、挙げた仕事の間に記録で測った量。ほかの回は、同じ用件で同じ量が半分以上出ていれば、起きた回に数える。 */
+function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: TrialRecord[], ok: ReturnType<typeof checker>): Weighed | undefined {
+  const shown = records.find((r) => r.trial === b.trial);
+  if (!shown?.work) return undefined;
+  const keys = [...new Set(b.spans.map((s) => s.case))];
+  const seen = (r: TrialRecord) => {
+    const spans = r === shown ? b.spans : r.work?.days.some((d) => d.actor === b.actor) ? dayAsRecorded(r.work, b.actor).slots.filter((s) => keys.includes(s.case)) : [];
+    const { size, loss } = spans.length ? measure(r, b.actor, spans, b.count) : { loss: 0 };
+    const steps = r.steps.filter((s) => s.actor === b.actor && s.pace && spans.some((x) => s.t > x.from && (s.began ?? s.t) < x.to)).map((s) => s.step);
+    return { r, size, loss, steps, amount: size?.value ?? loss };
+  };
+  const own = seen(shown);
+  const refs = records.map((r) => (r === shown ? own : seen(r)))
+    .filter((x) => (x === own || (own.amount > 0 && x.amount * 2 >= own.amount)) && ok({ trial: x.r.trial, actor: b.actor, steps: x.steps, facts: [], ...(x === own ? { said: b.text } : {}) }))
+    .map((x) => ({ trial: x.r.trial, steps: x.steps, facts: [] }));
+  // 1 日の疲れは、その回の並び方の偶然でも出る。記録から拾うときと同じく、半分より多くの回で起きたものだけを言う
+  if (!refs.some((x) => x.trial === shown.trial) || (b.kind === "strain" && refs.length * 2 <= records.length)) return undefined;
+  const span = { from: Math.min(...b.spans.map((s) => s.from)), to: Math.max(...b.spans.map((s) => s.to)) };
+  const text = (s: string) => withNames(shown.people, s);
+  const { slots } = dayAsRecorded(shown.work, b.actor);
+  const docs = b.kind === "effort" ? docsOf(shown, own.steps, [], [b.title, b.text, ...b.quotes].join("\n")) : null;
+  return {
+    issue: {
+      kind: b.kind, title: text(b.title), note: { trial: shown.trial, text: text(b.text) }, actor: b.actor,
+      work: keys.length === 1 && shown.trace.cases.some((c) => c.key === keys[0]) ? caseTitle(shown, keys[0]) : null,
+      size: own.size ?? { of: "blocked", value: refs.length, unit: "trials" },
+      evidence: docs ?? { type: "day", trial: shown.trial, actor: b.actor, from: slots[0].from, to: slots.at(-1)!.to, span },
+      asks: [{ to: b.actor, text: text(b.ask) }], trials: refs.map((x) => x.trial), n: records.length, refs,
+    },
+    loss: own.loss,
   };
 }
 
@@ -265,12 +301,21 @@ export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: Do
   });
   const artifact = (c: Cluster) => c.cause === "simulation_artifact";
   const ok = checker(records);
-  const all = merge(
+  const events = merge(
     gather(records.flatMap(findIn).filter(ok), records.length, (id) => records[0].name(id)),
     j.clusters.filter((c) => !artifact(c)).flatMap((c) => fromCluster(c, j, byTrial, ok) ?? []),
     j.clusters.filter(artifact).map(refsOf),
     byTrial,
   );
+  // 規則か評価役が、同じ人の同じ量をもう挙げていれば（手間は、手の半分以上も重なれば）、新しい課題にせず説明だけ添える
+  const all = [...events];
+  for (const w of (j.burdens ?? []).flatMap((b) => fromBurden(b, records, ok) ?? [])) {
+    const { kind, actor, size, refs, title, note } = w.issue;
+    const mine = marksOf(byTrial, refs);
+    const at = events.findIndex(({ issue: x }) => x.kind === kind && x.actor === actor && x.size.of === size.of && (kind === "strain" || overlap(marksOf(byTrial, x.refs), mine) >= SAME_EVENT));
+    if (at < 0) all.push(w);
+    else if (!all[at].issue.note) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note!, text: `${title}。${note!.text}` } } };
+  }
   return {
     issues: order([...all, ...(doubts ? fromDoubts(doubts, records) : [])]).map(({ issue }, i) => ({ id: `i${i + 1}`, ...issue })),
     rules: doubts ? rulesOf(doubts) : [],

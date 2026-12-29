@@ -8,6 +8,8 @@ import { z } from "zod";
 import { collectScreens, screenFinding, SCREEN_SYSTEM } from "./screen-review.ts";
 import { describeIssue, recheckTrial, type IssueCheck } from "./recheck.ts";
 import { askJson, schemas, retryNote } from "./judge-json.ts";
+import { hasPace, readWork } from "./burden.ts";
+import { findBurdens, type FoundBurden } from "./burden-find.ts";
 import { extractJson } from "./actions.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
@@ -166,6 +168,8 @@ export interface RunJudgement {
   n: number;
   trials: TrialJudgement[];
   clusters: Cluster[];
+  /** 手間と疲れ（trial は、1 日を見せた試行）。人の時間が記録に無ければ無い。 */
+  burdens?: (Omit<FoundBurden, "work"> & { trial: number })[];
   llm: { calls: number; cost_usd: number; wall_ms: number; error?: string };
 }
 
@@ -1215,9 +1219,22 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
     await recheckMissing(trials, results, clusters, llm, opts.parts, usage);
     if (usage.error) clusters.length = 0;
   }
+  let burdens: RunJudgement["burdens"];
+  if (valid.length === trials.length && !usage.error && trials.length && trials.every(hasPace)) {
+    const account = (r: LlmResult) => {
+      usage.calls++;
+      usage.cost_usd += r.costUsd;
+      usage.wall_ms += r.wallMs;
+    };
+    try {
+      burdens = (await findBurdens(trials.map((t) => readWork(t)), llm, account)).map(({ work, ...b }) => ({ ...b, trial: results[work].trial! }));
+    } catch (e) {
+      usage.error = `手間と疲れを調べられなかった（${(e as Error).message}）`;
+    }
+  }
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   llm.dispose?.();
-  const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: valid.length, trials: results, clusters, llm: usage };
+  const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: valid.length, trials: results, clusters, ...(burdens ? { burdens } : {}), llm: usage };
   writeJson(opts.outStore ?? store, "judge.json", out);
   requireJudged(out);
   return out;

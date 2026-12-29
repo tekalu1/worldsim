@@ -576,6 +576,12 @@ async function passIssues(theme) {
     await page.keyboard.press("Escape");
     eq("Esc は窓だけを閉じ、フォーカスは Run に戻り、何も流れない", [await dialog.count(), await page.evaluate(() => document.activeElement.id), await page.locator("#app.drawer-open").count(), posts.length], [0, "btnRun", 1, 0]);
     check("JSONL に、根拠の事実がそのまま出る", (await text("#drBody")).includes('"id":"' + doubt.refs[0].facts[0] + '"'));
+    const noted = VIEW.issues.find((x) => x.note);
+    await page.click(`#anBody [data-is="${noted.id}"]`);
+    await page.click('#drTabs [data-tab="detail"]');
+    await page.waitForFunction((note) => document.querySelector("#drBody").textContent.includes(note), noted.note.text, { timeout: 5000 });
+    check("課題の説明は Detail に出る", true);
+    await shot("note");
 
     // ---------- キーボード ----------
     await page.locator('#anBody [data-is="i1"]').focus();

@@ -319,6 +319,8 @@ export interface CompareOptions {
   parts?: WorldParts;
   /** 同時に見直す試行の数。 */
   concurrency?: number;
+  /** false なら、手間と疲れを比べない（既定は比べる）。 */
+  burden?: boolean;
   /** 結果の置き場（比べた 2 つの Run の id と、method の添え字から決める）。 */
   out: (aId: string, bId: string, suffix: string) => RecordStore;
 }
@@ -443,7 +445,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
         unknown: all.reduce((x, t) => x + t.results.filter((r) => r.result === "unknown").length, 0),
       };
     }
-    if ([...trialsA, ...trialsB].every(hasPace)) burden = await compareBurden(trialsA.map((t) => readWork(t)), trialsB.map((t) => readWork(t)), llm && { llm, model: o.model, concurrency: o.concurrency });
+    if (o.burden !== false && [...trialsA, ...trialsB].every(hasPace)) burden = await compareBurden(trialsA.map((t) => readWork(t)), trialsB.map((t) => readWork(t)), llm && { llm, model: o.model, concurrency: o.concurrency });
   } finally {
     llm?.dispose?.();
   }

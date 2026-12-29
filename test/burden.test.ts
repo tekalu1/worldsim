@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { burdenLines, countBurden, dueOf, readWork, summarizeBurden, type BurdenOf, type Work } from "../src/core/burden.ts";
-import { compareBurden, dayText, givenText } from "../src/core/burden-compare.ts";
+import { compareBurden, dayOf, dayText, givenText } from "../src/core/burden-compare.ts";
 import { compareStores } from "../src/core/compare.ts";
 import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
@@ -151,9 +151,9 @@ test("片方の回だけで開いた資料も、もう片方のフォルダー�
 
 test("途中でやめた回は、1 日の並びにも数えた量にも使わない", async () => {
   const [all, stopped] = [await trial(DAY), await trial(DAY, 1, undefined, 1)];
-  assert.equal(dayText([stopped, all, stopped]), dayText([all]));
+  assert.equal(dayText(dayOf([stopped, all, stopped])), dayText(dayOf([all])));
   assert.deepEqual(countBurden([stopped, all, stopped]), countBurden([all]));
-  assert.match(dayText([all]), /- 09:00 「備品の一覧」の連絡が届く\n- 09:00–09:\d\d 「備品の一覧」に取りかかる（\d+ 分、読む \d+ 字、書く \d+ 字.*\n- 09:\d\d–10:00 手が空く/);
+  assert.match(dayText(dayOf([all])), /- 09:00 「備品の一覧」の連絡が届く\n- 09:00–09:\d\d 「備品の一覧」に取りかかる（\d+ 分、読む \d+ 字、書く \d+ 字.*\n- 09:\d\d–10:00 手が空く/);
 });
 
 test("遅い時刻・休みの無さ・途中の連絡・締め切りは、疲れを増やす量として数える", async () => {

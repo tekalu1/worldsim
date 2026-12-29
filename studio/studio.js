@@ -1215,10 +1215,11 @@ function renderIssue({ rv, is }, again) {
     return;
   }
   drawnIssue = key;
-  if (is.cluster) { body.innerHTML = evidenceDrawer(ev, is.title, tab).html; return; }
+  const note = is.note ? '<div class="blk"><div class="jtxt"><b>#' + is.note.trial + '</b>' + esc(is.note.text) + '</div></div>' : '';
+  if (is.cluster) { body.innerHTML = evidenceDrawer(ev, is.title, tab, note).html; return; }
   if (ev.missing) { body.innerHTML = '<div class="pane"><div class="tl-note">この課題の記録が見つからない。</div></div>'; return; }
   body.innerHTML = tab === 'detail'
-    ? '<div class="pane"><div class="lab">Fact</div>' + kvHtml([['回数', is.n + ' 回中 ' + is.trials.length + ' 回' + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + factLines(ev.facts, rv) + '</div>'
+    ? '<div class="pane">' + note + '<div class="blk"><div class="lab">Fact</div>' + kvHtml([['回数', is.n + ' 回中 ' + is.trials.length + ' 回' + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + factLines(ev.facts, rv) + '</div></div>'
     : '<div class="pane"><div class="file-lab">' + esc(rv.id + '/' + (rv.trials.length > 1 ? 'trial-' + p2(ev.trial) + '/' : '')) + 'facts.jsonl</div>' + ev.facts.map((x) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(x.raw) + '</div>').join('') + '</div>';
 }
 /** 書類の絵から、書類の中身を開く */
