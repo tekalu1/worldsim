@@ -94,7 +94,7 @@ const ISSUES: Issue[] = [
     asks: [{ to: "takahashi", text: "「問い合わせ」は、いつまでに要ると言われていますか" }] }),
   issue({ kind: "doubt", actor: "sato", work: "購入", title: "「課長の了承」が、人によって 2 通りに読める", size: { of: "ways", value: 2, unit: "ways" }, steps: steps("sato", "10:00", "10:30"), facts: ["m2"], trials: [1, 3],
     evidence: { type: "rule", doc: "購入のきまり", clause: "3" }, asks: RULES[0].clauses[2].asks! }),
-  issue({ kind: "gap", actor: "sato", work: "購入", title: "高橋からの連絡を、佐藤が最後まで見ていない", size: { of: "unseen", value: 1, unit: null }, steps: steps("takahashi", "14:10"), facts: ["m8"],
+  issue({ kind: "gap", actor: "sato", work: "購入", title: "高橋からの連絡を、佐藤が最後まで開いていない", size: { of: "unseen", value: 1, unit: null }, steps: steps("takahashi", "14:10"), facts: ["m8"],
     evidence: { type: "messages", trial: 1, people: ["takahashi", "sato"], list: [msg("m8"), { own: "sato", at: at("15:00"), text: "会議の準備", act: "away" }] },
     asks: [{ to: "sato", text: "納期が変わったことを、いつ、どこで知りますか" }, { to: "takahashi", text: "納期を変えたとき、誰に知らせていますか" }] }),
   issue({ kind: "gap", actor: "sato", work: "購入", title: "渡辺の返事が来るまで、佐藤の仕事が止まる", size: { of: "wait", value: 210, unit: "min" }, steps: [...steps("sato", "10:30", "13:00"), ...steps("watanabe", "13:50")], facts: ["m2", "m3"],
