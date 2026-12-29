@@ -10,11 +10,19 @@ const object = (properties: Schema, required = Object.keys(properties)) =>
 const body = { title: str, signature: str, observed: str, actor_view: str, root_cause: str, impact: str, fix: str, effect: str };
 const finding = { ...body, cause: str, work_process_kind: str, actor: str, steps: array(int),
   evidence: object({ facts: strings, screenshots: strings, time: str }, ["facts"]), asks: array(object({ to: str, text: str })) };
-const findings = object({ findings: array(object(finding, ["title", "signature", "observed", "impact", "root_cause", "fix", "effect", "cause", "actor", "steps", "evidence", "asks"])) });
+const findingList = array(object(finding, ["title", "signature", "observed", "impact", "root_cause", "fix", "effect", "cause", "actor", "steps", "evidence", "asks"]));
+const findings = object({ findings: findingList });
+/** 課題の前に埋める控え（judge.ts の WORK_CHECKS）。 */
+const checks = object({
+  rules: array(object({ rule: str, requires: str, actual: str, ok: bool })),
+  handoffs: array(object({ what: str, times: str, missed: str })),
+  knowledge: array(object({ what: str, holder: str, written: str })),
+  repeated: array(object({ what: str, who: str, added: str })),
+});
 
 export const schemas: Record<string, Schema> = {
   judge: findings,
-  "judge-work": findings,
+  "judge-work": object({ checks, findings: findingList }),
   "judge-screen": object({ findings: array(object({ step: int, quotes: strings, title: str, observed: str, root_cause: str, fix: str })) }),
   "judge-verify": object({ reviews: array(object({
     i: int, verdict: str, simulation_quote: str, simulation: { type: "string", enum: ["explained", "possible", "no"] }, reason: str, into: int, cause: str, work_process_kind: str,

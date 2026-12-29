@@ -123,7 +123,7 @@ TrialJudgement {
   trial, dir, model, status: "ok" | "failed", findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
   dropped?: {finding, reason}[],                                                                          // 確かめる段で落としたもの（理由つき）
   input? { rows_total, compressed, chars },
-  fixes?  { severity_changed, cause_changed, visual_changed?, merged?, split? },                          // 後処理で直した件数（visual_changed は画面確認で app_ux から変えた件数。merged / split は確かめる段でまとめた・分けた件数）
+  fixes?  { severity_changed, cause_changed, visual_changed?, merged?, split? },                          // 後処理で直した件数（visual_changed は画面確認で app_ux から変えた件数。merged / split は確かめる段でまとめた・分けた件数。merged は同じ受け渡しの課題をまとめた分も含む）
   visual? { candidates, checked, changed, images, image_bytes, snapshot_fallback, llm_calls, cost_usd, wall_ms }   // app_ux の画面確認（Phase 3b）
 }
 Finding {
@@ -154,7 +154,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 - `members` は初回の指摘。見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
 - **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・遠回りの時間が 10 分以上。`medium` = 遠回りの手数が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。
-- **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。
+- **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。候補の `steps` が空なら、根拠の事実が起きた手で補う。
 - **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を画像として渡し（CLI は `--input-format stream-json`、API は base64 の image）、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
 - **cause_key**: Compare のために、cause・画面/対象・要素・仕組みから作る鍵。オンボーディングのモーダル・送信ボタンの被り・ログイン方法・実在しないメール id・足りない世界の情報・AI の代役の文面などは規則で同じ鍵にし、当てはまらないものは signature/title を正規化した fallback にする。`work_process` は言葉の規則に当てず、いつも fallback にする。
 - 時系列は全件を渡す。4 万文字を超えると同じ人の連続入力をまとめ、短くなった場合に compressed を true にする。時系列と画面はそれぞれ約 8 万文字ずつに分ける。

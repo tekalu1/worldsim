@@ -16,9 +16,11 @@ import {
   checkAppUxVisually,
   clusterFindings,
   decideSeverity,
+  describeEnd,
   describeTarget,
   judgeTrial,
   measureDetour,
+  mergeByHandoff,
   renderTimeline,
   verifyFindings,
   type Cluster,
@@ -232,6 +234,32 @@ test("verifyFindings: 答えが読めない・まとめる先が残らない・�
   assert.deepEqual(odd.findings.map((f) => f.title), ["b"], "落とす候補にはまとめない");
   const half = await verifyFindings(two(), verifyContext(), new ScriptedProvider({ "judge-verify": [{ reviews: [{ i: 0, verdict: "split", parts: [{ title: "片方だけ" }] }] }] }), usage());
   assert.deepEqual(half.findings.map((f) => f.title), ["a", "b"]);
+});
+
+test("mergeByHandoff: 同じ受け渡しの両側を根拠にする同じ種類の課題だけを 1 件にする", () => {
+  const saw = (step: number) => ({ source: { step, facts: [`f10${step}`] } }) as never;
+  // 手 1 の記入を sato が手 4・5 で見た。手 2 の記入を sato が手 6 で見た。
+  const handoffs = [
+    { production: "p1", to: "sato", wrote: { step: 1, facts: ["f0001"] }, saw: [saw(4), saw(5)] },
+    { production: "p2", to: "sato", wrote: { step: 2, facts: ["f0002"] }, saw: [saw(6)] },
+  ];
+  const work = (title: string, steps: number[], kind = "miscommunication", over: Partial<Finding> = {}) =>
+    baseFinding({ title, observed: title, cause: "work_process", work_process_kind: kind as Finding["work_process_kind"], steps, evidence: { facts: ["f0900"], screenshots: [] }, ...over });
+  const titles = (...findings: Finding[]) => mergeByHandoff(findings, handoffs).findings.map(f => f.title);
+
+  const both = mergeByHandoff([work("頼み方", [1, 4]), work("答えられない", [5], undefined, { evidence: { facts: ["f0001"], screenshots: ["a.png"] } })], handoffs);
+  assert.equal(both.merged, 1);
+  assert.equal(both.findings.length, 1);
+  assert.deepEqual(both.findings[0].steps, [1, 4, 5]);
+  assert.deepEqual(both.findings[0].evidence, { facts: ["f0900", "f0001"], screenshots: ["a.png"] });
+  assert.equal(both.findings[0].observed, "頼み方\n答えられない", "まとめた側の出来事も残す");
+
+  assert.deepEqual(titles(work("a", [1, 4]), work("b", [1, 4], "duplicate_or_rework")), ["a", "b"], "種類が違う");
+  assert.deepEqual(titles(work("a", [1, 4]), work("b", [2, 6])), ["a", "b"], "受け渡しが違う");
+  assert.deepEqual(titles(work("a", [1, 4]), work("b", [4, 5])), ["a", "b"], "見た側だけ");
+  assert.deepEqual(titles(work("a", [1, 4]), work("b", [1])), ["a", "b"], "書いた側だけ");
+  assert.deepEqual(titles(work("a", [1, 4]), work("b", [1, 4], undefined, { cause: "app_ux" })), ["a", "b"], "仕事の課題でない");
+  assert.deepEqual(titles(work("a", [1, 4]), work("b", [2, 6]), work("c", [1, 2, 4, 6])), ["a", "b"], "両方に当たるものは先の 1 件へ");
 });
 
 test("checkAppUxVisually: app_ux の候補だけ画面の写真を渡し、設計どおりなら agent_blocked に変える", async () => {
@@ -451,7 +479,7 @@ test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別�
   };
   fs.writeFileSync(path.join(d, "resolved_world.json"), JSON.stringify({ world }));
   const llm = new ScriptedProvider({
-    "judge-work": [{ findings: [judged({ cause: undefined, work_process_kind: "waiting_for_confirmation", evidence: { facts: ["f0001", "f0002"] }, steps: [1], root_cause: "確認が要る", fix: "要らなくする" })] }],
+    "judge-work": [{ findings: [judged({ cause: undefined, work_process_kind: "waiting_for_confirmation", evidence: { facts: ["f0001", "f0002"] }, steps: [], root_cause: "確認が要る", fix: "要らなくする" })] }],
     "judge-verify": [{ reviews: [{ i: 0, verdict: "keep" }] }],
   });
   const j = await judgeTrial(d, llm, "m", { outDir: tmp(), visualCheck: false });
@@ -461,15 +489,25 @@ test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別�
   assert.match(llm.calls[0].prompt, /40 分後/);
   assert.match(llm.calls[0].prompt, /考え（主観）: 次へ進む/);
   assert.equal(j.findings[0].cause, "work_process", "仕事の流れの目の答えは、cause が無ければ work_process");
+  // 答えの形はスキーマで縛るので、指示文の見本にだけある項目は返ってこない
+  const missing = (example: any, schema: any): string[] => Array.isArray(example)
+    ? example.flatMap((x) => missing(x, schema?.items))
+    : example && typeof example === "object"
+      ? Object.entries(example).flatMap(([k, v]) => (schema?.properties?.[k] ? missing(v, schema.properties[k]) : [k]))
+      : [];
   for (const c of llm.calls) {
-    // 答えの形はスキーマで縛るので、指示文の見本にだけある項目は返ってこない
-    const example = JSON.parse(c.system.split("\n").findLast((l) => l.includes('{"findings"') || l.includes('{"reviews"'))!.replace(/^[^{]*/, ""));
-    const [list, items] = Object.entries<any[]>(example)[0];
-    const known = Object.keys((c.responseSchema as any).properties[list].items.properties);
-    assert.deepEqual(items.flatMap((x) => Object.keys(x)).filter((k) => !known.includes(k)), [], c.actorId);
+    const line = c.system.split("\n").findLast((l) => /"(findings|reviews)":\[/.test(l))!;
+    assert.deepEqual(missing(JSON.parse(line.replace(/^[^{]*/, "")), c.responseSchema), [], c.actorId);
   }
   assert.equal(j.findings[0].root_cause, "確認が要る");
+  assert.deepEqual(j.findings[0].steps, [1, 41], "手を書き落とした候補は、根拠の事実が起きた手で補う");
   assert.equal(j.findings[0].cause_key?.basis, "fallback", "仕事の課題は言葉の規則で束ねない");
+});
+
+test("describeEnd: 内部の語ではなく、残った用をこの後に済ませる人がいるかが分かる文を渡す", () => {
+  assert.match(describeEnd("quiescent"), /済ませる人がいないまま残った/);
+  for (const reason of ["stop_condition", "stop_time", "limit:max_llm_calls", "aborted", undefined]) assert.match(describeEnd(reason), /この先は記録に無い/);
+  for (const reason of ["quiescent", "stop_condition", "stop_time"]) assert.doesNotMatch(describeEnd(reason), new RegExp(reason));
 });
 
 test("describeTarget: 旧形式の記録でも対象を落とさず、新しい世界では旧形式を受け付けない", () => {
