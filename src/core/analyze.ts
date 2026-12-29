@@ -5,7 +5,7 @@ import type { ActorStepRecord, FactBase } from "./records.ts";
 import { readJson, readJsonl, writeJson, type RecordStore } from "./store.ts";
 
 /** 記録の形の版。合わない記録は読まない（古い記録との互換は作らない）。 */
-export const RECORD_VERSION = 2;
+export const RECORD_VERSION = 3;
 
 /** run_meta を読む。形の版が合わなければ、読めないと分かる誤りにする。 */
 export function readRunMeta(store: RecordStore): RunMeta {

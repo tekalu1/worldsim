@@ -1,6 +1,7 @@
 node_modules/
 dist/
 runs/
+.worldsim/
 .cache/
 *.log
 .env

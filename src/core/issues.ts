@@ -5,6 +5,7 @@ import type { DoubtReport } from "./doubts.ts";
 import { checker, length, titleOf } from "./issue-check.ts";
 import { caseTitle, citedSteps, daysOf, docsOf, findIn, lostIn, measure, messageOf, quotedIn, repeats, sheetsOf, talkOf, took, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
 import type { Cluster, Finding, RunJudgement } from "./judge.ts";
+import { minutesLost, type PaperReport, type PaperTrouble } from "./intake.ts";
 import { withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
 import { wordsAt } from "./shows.ts";
@@ -15,7 +16,7 @@ export type IssueKind = "effort" | "strain" | "doubt" | "gap" | "app";
 /** 大きさの記号と単位。1 つの記号の単位は 1 つ。時間の記号は、何に使った時間かを表す。 */
 interface UnitOf {
   copy: "min_per_day"; type: "min"; find: "min"; read: "min"; wait: "min"; away: "min"; late: "min"; stretch: "min";
-  interrupt: "times"; due: "times"; asked: "times"; blocked: "trials"; ways: "ways"; unseen: null;
+  interrupt: "times"; due: "times"; asked: "times"; blocked: "trials"; ways: "ways"; unseen: null; told: "min";
 }
 export type Size = { [K in keyof UnitOf]: { of: K; value: number; unit: UnitOf[K] } }[keyof UnitOf];
 /** 見せる 1 行。words は、題の決め手になる言葉の位置。 */
@@ -26,7 +27,8 @@ export type Evidence =
   | { type: "docs"; trial: number; actor: string; sources: Doc[]; outputs: { doc: Doc; min: number; act: "copy" | "type" | "find" }[]; times: number }
   | { type: "messages"; trial: number; people: string[]; list: (Message | { own: string; at: number; text: string; words?: Line["words"]; act: string })[]; wait_min?: number }
   | { type: "day"; trial: number; actor: string; from: number; to: number; span: { from: number; to: number; /** 休むと遅れる用件・締め切りの重なる用件の題。 */ cases?: string[] } }
-  | { type: "rule"; doc: string; clause: string }
+  /** 文書の中の文。at は、決まりの文書なら文の番号（RuleView の clauses の id）、ほかの資料なら書いてある所。 */
+  | { type: "source"; doc: string; at: string; quote: string }
   | { type: "screen"; trial: number; shots: string[] };
 export interface Issue {
   id: string; kind: IssueKind; title: string;
@@ -45,7 +47,16 @@ export interface Issue {
   note?: { trial: number; text: string };
   /** 並べるのに使った値を、1 番を 1 とした割合（0〜1）。order が付ける。1 番の値が 0 なら無い。 */
   weight?: number;
+  /** どこで見つけたか（資料から作った職場だけ）。run: 動かして。paper: 資料に。both: 両方。elsewhere: よその職場の資料に。 */
+  seen?: "run" | "paper" | "both" | "elsewhere";
+  /** 資料の中の、同じ困りごとの文。 */
+  paper?: { doc: string; at: string; quote: string }[];
+  /** この課題が上に立っている、推測で置いた連絡・書類。 */
+  guess?: string[];
+  /** 表に出さず畳んでおくもの。 */
+  folded?: true;
 }
+export const SEEN_TEXT = { run: "動かして", paper: "資料に", both: "両方", elsewhere: "よそで" } as const;
 /** 決まりの文書と、迷いの結果。 */
 export interface RuleView { doc: string; clauses: { id: string; text: string; words?: [number, number][]; level: 0 | 1 | 2 | 3; scene?: string; ways?: { text: string; who?: string }[]; asks?: { to: string; text: string }[] }[] }
 /** 人ごとの 1 日の線（試行ごと）。 */
@@ -58,13 +69,16 @@ const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[(xs.length - 1) >
 export interface Weighed {
   issue: Omit<Issue, "id">;
   loss: number;
+  /** 起きる割合。省くと、起きた回の割合。 */
+  rate?: number;
 }
 
-/** 並び: 1 回あたりに失う分（起きた割合 × 失った分）の多い順。画面の棒の長さ（weight）も、同じ値からここで付ける。並べ方を替えるときは、ここだけを替える。 */
+/** 並び: 1 回あたりに失う分（起きた割合 × 失った分）の多い順。よその職場の話と、畳むものは後ろ。画面の棒の長さ（weight）も、同じ値からここで付ける。並べ方を替えるときは、ここだけを替える。 */
 export function order(all: Weighed[]): Weighed[] {
-  const cost = ({ issue, loss }: Weighed) => (issue.n ? issue.trials.length / issue.n : 0) * loss;
-  const sorted = [...all].sort((a, b) => cost(b) - cost(a) || b.issue.trials.length - a.issue.trials.length);
-  const top = sorted.length ? cost(sorted[0]) : 0;
+  const cost = ({ issue, loss, rate }: Weighed) => (rate ?? (issue.n ? issue.trials.length / issue.n : 0)) * loss;
+  const back = ({ issue }: Weighed) => (issue.folded ? 2 : issue.seen === "elsewhere" ? 1 : 0);
+  const sorted = [...all].sort((a, b) => back(a) - back(b) || cost(b) - cost(a) || b.issue.trials.length - a.issue.trials.length);
+  const top = Math.max(0, ...sorted.map(cost));
   return top > 0 ? sorted.map((w) => ({ ...w, issue: { ...w.issue, weight: cost(w) / top } })) : sorted;
 }
 
@@ -290,7 +304,7 @@ function fromDoubts(report: DoubtReport<RuleText>, records: TrialRecord[]): Weig
     return {
       issue: {
         kind: "doubt" as const, title: `「${d.quote.length > 24 ? `${d.quote.slice(0, 24)}…` : d.quote}」が、2 通りに読める`, actor: refs[0]?.actor ?? null, work: null,
-        size: { of: "ways" as const, value: 2, unit: "ways" as const }, evidence: { type: "rule" as const, doc: docOf(r.path), clause: r.id }, asks: [{ to: records[0]?.who(d.ask_whom) ?? d.ask_whom, text: d.ask_what }],
+        size: { of: "ways" as const, value: 2, unit: "ways" as const }, evidence: { type: "source" as const, doc: docOf(r.path), at: r.id, quote: d.quote }, asks: [{ to: records[0]?.who(d.ask_whom) ?? d.ask_whom, text: d.ask_what }],
         trials: refs.map((x) => x.trial), n: records.length, refs: refs.map(({ trial, steps, facts }) => ({ trial, steps, facts })),
       },
       loss: SLOW_REPLY_MIN * r.score,
@@ -298,9 +312,55 @@ function fromDoubts(report: DoubtReport<RuleText>, records: TrialRecord[]): Weig
   });
 }
 
+// ---- 資料に書いてある困りごと ----
+
+/** 動かして見つけた課題に、資料の同じ困りごとと、上に立っている推測を付ける。残りの困りごとは、資料だけの課題にする。 */
+function withPaper(found: Weighed[], paper: PaperReport, records: TrialRecord[], doubts: Weighed[]): Weighed[] {
+  const quotes = (ts: PaperTrouble[]) => ts.flatMap((t) => t.from.map(({ title, at, quote }) => ({ doc: title, at, quote })));
+  const matched = (title: string | undefined) => paper.troubles.filter((t) => paper.matches?.some((m) => m.trouble === t.id && m.issue === title));
+  const tag = (w: Weighed): Weighed => {
+    const same = matched(w.issue.title), own = same.filter((t) => t.about === "own");
+    const guesses = guessesUnder(w.issue, paper, records);
+    const asks = [...new Set(guesses.map((g) => g.ask))].map((text) => ({ to: w.issue.actor ?? w.issue.asks[0]?.to ?? records[0].people[0].id, text }));
+    return { ...w, issue: { ...w.issue, asks: [...asks, ...w.issue.asks], seen: own.length || (w.issue.evidence?.type === "source" && w.issue.trials.length) ? "both" : w.issue.trials.length ? "run" : "paper", ...(same.length ? { paper: quotes(same) } : {}), ...(guesses.length ? { guess: guesses.map((g) => g.text) } : {}) } };
+  };
+  const titles = new Set([...found, ...doubts].map((w) => w.issue.title));
+  const alone = paper.troubles.filter((t) => !paper.matches?.some((m) => m.trouble === t.id && m.issue && titles.has(m.issue))).map((t): Weighed => {
+    const q = t.from[0], min = minutesLost(t.text, t.from.map((f) => f.quote).join("\n"));
+    return {
+      issue: {
+        kind: min && !t.conflict ? "effort" : "gap", title: t.text, actor: null, work: null,
+        size: min ? { of: "told", value: min, unit: "min" } : { of: "blocked", value: 0, unit: "trials" },
+        evidence: { type: "source", doc: q.title, at: q.at, quote: q.quote }, asks: t.about === "other" ? [{ to: records[0].people[0].id, text: `「${t.text}」は、ここでも起きますか。` }] : [], trials: [], n: records.length, refs: [],
+        seen: t.about === "other" ? "elsewhere" : "paper", paper: quotes([t]), ...(t.status === "guess" ? { guess: ["元の文だけからは言えない読み取り"] } : {}),
+      },
+      loss: min ?? UNMEASURED.minor, rate: 1,
+    };
+  });
+  // 大きさの分からない紙だけの物は、決まりの迷いと合わせて上位だけを表に出す
+  const [measured, bare] = [alone.filter((w) => w.issue.size.of === "told"), [...doubts.map(tag), ...alone.filter((w) => w.issue.size.of !== "told")]];
+  const shown = new Set(order(bare).slice(0, DOUBTS_SHOWN));
+  const keep = new Set([...shown].map((w) => w.issue.title));
+  return [...found.map(tag), ...measured, ...bare.map((w) => (keep.has(w.issue.title) || w.issue.seen === "both" ? w : { ...w, issue: { ...w.issue, folded: true as const } }))];
+}
+
+/** 課題の根拠が、推測で置いた連絡・書類に触れているもの。 */
+function guessesUnder(issue: Weighed["issue"], paper: PaperReport, records: TrialRecord[]): PaperReport["guesses"] {
+  type F = { id?: string; step?: number | null; by?: string; mail_id?: string; path?: string; desc?: string };
+  const near = records.flatMap((r) => {
+    const ref = issue.refs.find((x) => x.trial === r.trial), facts = r.facts as F[];
+    return ref ? [{ facts, used: facts.filter((f) => (f.id && ref.facts.includes(f.id)) || (f.step && ref.steps.includes(f.step))) }] : [];
+  });
+  return paper.guesses.filter((g) => near.some(({ facts, used }) => {
+    if (g.file) return used.some((f) => f.path?.endsWith(`/${g.file}`) || f.desc?.includes(`/${g.file}`));
+    const mails = new Set(facts.filter((f) => f.by === `event:${g.event}`).map((f) => f.mail_id));
+    return used.some((f) => (f.mail_id && mails.has(f.mail_id)) || [...mails].some((m) => f.desc === `read_mail ${m}`)) || Boolean(g.subject && issue.work?.includes(g.subject));
+  }));
+}
+
 // ---- 組み立て ----
 
-export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: DoubtReport<RuleText>): IssueView {
+export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: DoubtReport<RuleText>, paper?: PaperReport): IssueView {
   const byTrial = new Map(records.map((r) => [r.trial, r]));
   const refsOf = (c: Cluster) => c.members.flatMap((m) => {
     const f = j.trials.find((t) => t.trial === m.trial)?.findings[m.index];
@@ -323,8 +383,9 @@ export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: Do
     if (at < 0) all.push(w);
     else if (!all[at].issue.note) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note!, text: `${title}。${note!.text}` } } };
   }
+  const unsure = doubts ? fromDoubts(doubts, records) : [];
   return {
-    issues: order([...all, ...(doubts ? fromDoubts(doubts, records) : [])]).map(({ issue }, i) => ({ id: `i${i + 1}`, ...issue })),
+    issues: order(paper ? withPaper(all, paper, records, unsure) : [...all, ...unsure]).map(({ issue }, i) => ({ id: `i${i + 1}`, ...issue })),
     rules: doubts ? rulesOf(doubts) : [],
     days: records.flatMap(daysOf),
   };

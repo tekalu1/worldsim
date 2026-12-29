@@ -14,6 +14,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 | Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/issues.ts`（出す課題の組み立て）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
 | Compare(RunA, RunB) | `src/core/compare.ts`・`recheck.ts`・`verdict.ts` | 課題ごとに両方の全部の試行を見直し、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数で判定する。目標の達成と数（時間・エラー率・逸脱率・やり直し）も同じ考え方で。下の「比べ方」 |
 | 決まりの文書から、迷う所を探す（World は要らない） | `src/core/doubts.ts`（点・順位・理由）/ `src/core/rules-text.ts`（文書を文に分ける）/ `src/doubts.ts`（ファイルと AI の組み立て） | 下の「決まりの文書から、人が迷う所を探す」 |
+| 資料のフォルダーから、World と Scenario を作る | `src/core/intake.ts`（事実か推測か・根拠・名前・漏れの検査）/ `src/core/intake-ask.ts`（AI に聞くこと）/ `src/intake.ts`（ファイルと組み立て）/ `src/read-text.ts`（文字にする所） | 下の「資料から職場を作る（`intake`）」 |
 | 直しへの受け渡し | `src/core/handoff.ts`（包みの中身と判定）/ `src/handoff.ts`（書き出し）/ `src/verify.ts`（確かめ直し） | 課題ごとの包み（`handoff/`）を作り、直した版で自動テストと流し直し・比較を行って「直ったか」を返す（[`artifact-schema.md`](artifact-schema.md) §13） |
 | AI の代役 | `src/standin.ts` | World の `ai_stand_in` で宣言。`.cache/` の Pleiad の写しの fake バックエンドに、名前の表示と返事の出どころだけを当てる（元のリポジトリは触らない）。返事は中継（下の §2.1）で LLM が作る |
 | MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `handoff` / `verify` / `compare` / `list` |
@@ -422,6 +423,22 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 - 点はその決まりの中の順番で、確率ではない。別の決まりの点とは比べられない。
 - 測ったのは、公的な決まり 3 つ（見ていないもの）で、`claude` コマンドの sonnet と haiku。質問が実際に来た文を上に並べる力は平均 0.79（0.5 が偶然、1 が完璧）。社内の決まり、API から呼んだとき、120 文を超える決まりでは測っていない。測ったときは、分け終わった文の一覧を渡した（1 の分け方で切った文書では測っていない）。理由の中身の正しさにも点は付けていない。指示文・回数・計算を変えたら測り直す。
 - 中核の `splitRules([{path, content}])` と `findDoubts(文の一覧, {raters, writer})` は、ファイルも AI の提供元も知らない。World の共有フォルダーの `files` は、`path` と `content` をそのまま渡せる。
+
+### 資料から職場を作る（`intake`）
+
+`worldsim intake <フォルダー>`。出すものは [`artifact-schema.md`](artifact-schema.md) §15。対象のアプリの無い World（メールと共有フォルダーだけ）になるので、Docker なしで、メモリの上の実行環境（`core/memory-env.ts`）で動く。自分で書いた World も、アプリの service が無ければ `worldsim run` で同じ道を通る。
+
+1. **読む**: 資料を文字にし、1 件ずつ AI に渡して、言えることを引用つきで拾う。資料ごとに、職場で回っている物（`inside`）か、職場について書いた物（`outside`。聞き取り・報告書・手記など）かも決める。
+2. **事実か推測かを決める**: AI の自己申告は使わない。引用が原文と 1 字でも違えば推測、よその職場の資料なら推測。残りは、別の呼び出しに引用と文だけを見せ、引用から言えないものを推測にする。要るのに書いていないことは不明として並べる。
+3. **名前を替える**: 人・会社・メールアドレス・電話番号などを、架空の物に替える。対応は `names.json` だけに残る。
+4. **組み立てる**: 渡すのは `inside` の資料と、困りごとを除いた言えることだけ。決まりや様式は原文のまま共有フォルダーに入る。職場の項目ごとに根拠の番号か推測の理由を求め、番号があるものも、引用から言えるかを 2 と同じ確かめに通す。留守は、資料に書いてあるときだけ入れる。
+5. **止める検査**: 根拠の無い項目がある・`outside` の困りごとの文が World か Scenario に入った・実在の名前が残った、のどれかなら止める。
+6. **動かして、合わせる**: 評価役は資料の困りごとを見ない。評価が全部終わった後に、別の呼び出しで見つけた課題と合わせ、「動かして」「資料に」「両方」「よそで」の印を付ける。かかった時間が引用に書いてある困りごとは、その分で並べる。書いていないものは、決まりの迷いと合わせて上位 3 つだけを表に出し、残りは後ろにまとめる。
+
+- 資料は、毎回変わる目印で囲んで渡す。AI は道具を持たず、決めた形の JSON だけを返す。資料の中に指示が書いてあっても、作る物は変わらない（`test/intake.test.ts`）。
+- 人が直した所は残る。`world.yaml`・`scenario.yaml` を直して `worldsim run` で流すと、その項目の根拠は「人」になる。直した職場は、同じ名前の `intake` で上書きしない。資料の種類の判断が違うときは、`sources.jsonl` の `use` を直して `"by": "person"` を足し、もう一度取り込む。`claims.jsonl` の行も同じ。
+- 読める種類を足すときは、`src/read-text.ts` に拡張子と読み方を足す。
+- 資料から作った職場の Run は、`handoff` で書き出せない（伏せ方の確かめがまだ無い）。
 
 ### 計測・診断のスクリプト（`scripts/`、先に `npm run build`）
 
