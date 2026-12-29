@@ -11,9 +11,10 @@ import type { RunJudgement } from "../src/core/judge.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
 import { createParts } from "../src/core/parts.ts";
+import { noRest } from "../src/core/rest.ts";
 import type { RuleText } from "../src/core/rules-text.ts";
 import { runWorld } from "../src/core/run.ts";
-import { parseClock } from "../src/core/schema.ts";
+import { formatClock, parseClock } from "../src/core/schema.ts";
 import { MemoryStore, writeJson } from "../src/core/store.ts";
 import { parseScenario, parseWorld } from "../src/core/validate.ts";
 import { office } from "../src/embed/office.ts";
@@ -123,13 +124,52 @@ test("届いた連絡を最後まで見なければ課題にする。聞いて�
   assert.ok(i.evidence?.type === "messages" && "from" in i.evidence.list[0] && i.evidence.list[0].seen === null);
 });
 
+/** 頼まれごとを、届いた順に 1 つずつ片付ける。times は、書く量（110 で 45 分ほど）。0 は読むだけ。 */
+const inTurn = (asks: { at: string; subject: string; times: number; by?: string }[]) => trial(asks.map(({ at, subject, by }) => ({ at, to: "sato", subject, body: `${subject}${by ? `を、${by} までに書いてください。` : "のことです。"}` })), {
+  sato: asks.flatMap(({ subject, times }) => [{ mail: subject }, ...(times ? [write(subject, "倉庫の棚を数えて足りない物を書き出す。".repeat(times))] : [])]),
+});
+const strains = (r: TrialRecord) => find([r]).filter((i) => i.kind === "strain");
+
+test("休まずに働いた長さではなく、休むと何かが遅れる長さを課題にする", async () => {
+  // 1 つの仕事だけ・次の仕事が手の空くころに届く・読むだけの知らせと短い用件が待っている日は、いつでも休める
+  assert.deepEqual(strains(await busy("09:00")), []);
+  const calm = [{ at: "09:00", subject: "棚の報告", times: 110 }, { at: "09:40", subject: "机の報告", times: 111 }, { at: "10:25", subject: "椅子の報告", times: 112 }];
+  assert.deepEqual(strains(await inTurn(calm)), []);
+  assert.deepEqual(strains(await inTurn([...calm, { at: "09:01", subject: "清掃の日", times: 0 }, { at: "09:02", subject: "鍵の場所", times: 3 }])), []);
+  // 頼まれごとがたまり続ける日は、休むと最後の仕事を待たせる
+  const piled = [calm[0], { ...calm[1], at: "09:05" }, { ...calm[2], at: "09:10" }];
+  const [i, ...rest] = strains(await inTurn(piled));
+  assert.deepEqual(rest, []);
+  assert.match(i.title, /^休むと 2 件の仕事が遅れるので、2 時間( \d+ 分)?休めない$/);
+  assert.deepEqual([i.size.of, i.asks], ["stretch", [{ to: "sato", text: "「椅子の報告」は、いつまでに要ると言われていますか" }]]);
+  // 同じたまり方でも、締め切りに余裕があれば休める。余裕が無ければ、締め切りを理由に挙げる
+  assert.deepEqual(strains(await inTurn(piled.map((x) => ({ ...x, by: "17:00" })))), []);
+  const tight = strains(await inTurn(piled.map((x, n) => ({ ...x, by: n === 2 ? "11:00" : "17:00" }))));
+  assert.match(tight[0].title, /^休むと「椅子の報告」が遅れるので、2 時間/);
+  assert.equal(tight[0].asks[0].text, "「椅子の報告」の 11:00 の締め切りは、誰が決めていますか");
+});
+
+test("手が止まる回数には、今の仕事が終わるまで置いておける連絡を数えない", async () => {
+  const day = (from: number, times = 3) => inTurn([{ at: "09:00", subject: "棚の報告", times: 200 }, ...[0, 1, 2, 3, 4].map((n) => ({ subject: `質問 ${n + 1}`, times, at: formatClock(parseClock("09:00") + (from + n * 4) * 60_000).slice(0, 5) }))]);
+  const stops = (r: TrialRecord) => strains(r).filter((i) => i.size.of === "interrupt").map((i) => i.size.value);
+  assert.deepEqual(stops(await day(5)), [5]);
+  assert.deepEqual(stops(await day(5, 0)), []);
+  assert.deepEqual(stops(await day(55)), []);
+});
+
+test("席を離れる仕事の途中では休めない。終わった所では休める", () => {
+  const m = (min: number) => min * 60_000;
+  const slot = { case: "見回り", ready: 0, ms: m(180), waited: 0, from: 0, to: m(180) };
+  const day = { slots: [slot], interruptions: [], dues: [], moments: Array.from({ length: 36 }, (_, i) => ({ t: m(i * 5), ms: m(5) })) } as unknown as Parameters<typeof noRest>[2];
+  const work = { arrivals: new Map([["sato", [{ t: 0, case: "見回り" }]]]), cases: new Map() } as unknown as Parameters<typeof noRest>[0];
+  assert.deepEqual(noRest(work, "sato", day, [{ from: 0, to: m(150) }]), { from: 0, to: m(150), cases: [] });
+  assert.equal(noRest(work, "sato", day, [{ from: 0, to: m(90) }, { from: m(90), to: m(180) }]), null);
+});
+
 const busy = (at: string, no = 1) => trial([{ ...ORDER, at }], { sato: [{ mail: "備品の申請" }, ...[1, 2, 3].map((n) => write(`報告 ${n}`, "倉庫の棚を数えて足りない物を書き出す。".repeat(110 + n)))] }, no);
 
-test("休まない長さと遅い時刻は、半分より多くの回で起きたときだけ課題にする", async () => {
+test("遅い時刻は、半分より多くの回で起きたときだけ課題にする", async () => {
   const [day, evening] = await Promise.all([busy("09:00"), busy("16:00", 2)]);
-  const only = find([day]);
-  assert.deepEqual(only.map((i) => [i.kind, i.size.of]), [["strain", "stretch"]]);
-  assert.match(only[0].title, /^2 時間 \d+ 分休まずに働いている$/);
   const late = find([evening]).find((i) => i.size.of === "late")!;
   assert.match(late.title, /^18:00 を過ぎてから \d+ 分働いている$|^18:00 を過ぎてから 1 時間/);
   assert.equal(find([day, evening]).some((i) => i.size.of === "late"), false);
