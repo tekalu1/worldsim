@@ -40,6 +40,8 @@ export interface Issue {
   cluster?: string;
   /** 題だけでは分からないときの、その回で起きていることの説明。 */
   note?: { trial: number; text: string };
+  /** 並べるのに使った値を、1 番を 1 とした割合（0〜1）。order が付ける。1 番の値が 0 なら無い。 */
+  weight?: number;
 }
 /** 決まりの文書と、迷いの結果。 */
 export interface RuleView { doc: string; clauses: { id: string; text: string; words?: [number, number][]; level: 0 | 1 | 2 | 3; scene?: string; ways?: { text: string; who?: string }[]; asks?: { to: string; text: string }[] }[] }
@@ -55,10 +57,12 @@ export interface Weighed {
   loss: number;
 }
 
-/** 並び: 1 回あたりに失う分（起きた割合 × 失った分）の多い順。並べ方を替えるときは、ここだけを替える。 */
+/** 並び: 1 回あたりに失う分（起きた割合 × 失った分）の多い順。画面の棒の長さ（weight）も、同じ値からここで付ける。並べ方を替えるときは、ここだけを替える。 */
 export function order(all: Weighed[]): Weighed[] {
   const cost = ({ issue, loss }: Weighed) => (issue.n ? issue.trials.length / issue.n : 0) * loss;
-  return [...all].sort((a, b) => cost(b) - cost(a) || b.issue.trials.length - a.issue.trials.length);
+  const sorted = [...all].sort((a, b) => cost(b) - cost(a) || b.issue.trials.length - a.issue.trials.length);
+  const top = sorted.length ? cost(sorted[0]) : 0;
+  return top > 0 ? sorted.map((w) => ({ ...w, issue: { ...w.issue, weight: cost(w) / top } })) : sorted;
 }
 
 /** 同じ出来事かを見る印。手の番号と、手から出ていない事実（外から届いた連絡など）の id。 */

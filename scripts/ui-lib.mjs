@@ -33,7 +33,7 @@ export function watchErrors(page) {
   return errs;
 }
 
-export async function newPage(browser, url, { theme = "dark", run, mode, width = 1600, height = 900 } = {}) {
+export async function newPage(browser, url, { theme = "dark", run, mode, width = 1600, height = 900, before } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(url).origin }).catch(() => {});
   const page = await ctx.newPage();
@@ -42,6 +42,7 @@ export async function newPage(browser, url, { theme = "dark", run, mode, width =
   u.searchParams.set("theme", theme);
   if (run) u.searchParams.set("run", run);
   if (mode) u.searchParams.set("mode", mode);
+  await before?.(page);
   await page.goto(u.toString());
   return { ctx, page, errs };
 }

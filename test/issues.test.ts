@@ -396,6 +396,8 @@ test("AI が 1 日を見て挙げた負担は、測った量を大きさにし�
   const added = issues.find((i) => i.title === said.title)!;
   assert.deepEqual([added.kind, added.actor, added.work, added.size.of, added.note?.text, added.trials], ["effort", "sato", "備品の申請", "type", "佐藤 が 6 つの品目を台帳にもう一度打つ。", [1]]);
   assert.ok(added.size.value > own.size.value && added.refs[0].steps.length >= 2);
+  const weights = issues.map((i) => i.weight!);
+  assert.ok(weights[0] === 1 && weights.every((w) => w > 0 && w <= 1), `挙げた負担も、並べるのに使った値を持つ: ${weights}`);
   assert.deepEqual(added.asks, [{ to: "sato", text: said.ask }]);
   // 写す時間は、規則がもう挙げている
   assert.deepEqual((await ask({ ...said, count: "見て写す時間" })).map((i) => [i.title, i.note?.text]), [[own.title, `${said.title}。佐藤 が 6 つの品目を台帳にもう一度打つ。`]]);
@@ -449,6 +451,15 @@ test("並びは、起きた割合と失った分の掛け算", () => {
   assert.deepEqual(order([w("まれで重い", [1], 60), w("いつも軽い", [1, 2, 3, 4], 10), w("いつも重い", [1, 2, 3, 4], 30)]).map((x) => x.issue.title), ["いつも重い", "まれで重い", "いつも軽い"]);
 });
 
+test("並べるのに使った値を、1 番を 1 とした割合で課題に持たせる", () => {
+  const w = (trials: number[], loss: number): Weighed => ({ loss, issue: { trials, n: 4 } as unknown as Omit<Issue, "id"> });
+  const weights = (all: Weighed[]) => order(all).map((x) => x.issue.weight);
+  // 1 回あたりに失う分は、30・15・10・0
+  assert.deepEqual(weights([w([1], 60), w([], 90), w([1, 2, 3, 4], 10), w([1, 2, 3, 4], 30)]), [1, 0.5, 10 / 30, 0]);
+  assert.deepEqual(weights([w([1, 2], 20), w([1, 2, 3, 4], 10)]), [1, 1], "差が無ければ、同じ長さ");
+  assert.deepEqual([weights([]), weights([w([], 5), w([], 9)])], [[], [undefined, undefined]], "比べる元が 0 のときは、割合を言わない");
+});
+
 const clause = (n: number, text: string, quote?: string, settled: string[] = []) => ({
   id: `r${n}`, heading: "", text, path: "docs/購入のきまり.md", line: n, source: text, rank: n, score: 1 - n / 10, look: 0, scene: 0, cases: [],
   ...(quote ? { doubt: { quote, why: "", split: { facts: "課長が外出中", reading_a: "先に発注する", reading_b: "了承を待つ" }, settled_by: settled, ask_whom: "課長", ask_what: "外出中の了承は、誰が代わりますか" } } : {}),
@@ -465,6 +476,7 @@ test("迷いは、文書の順に並べて印と読み方を付ける。答え�
   assert.ok(text.startsWith("急ぎ"), "箇条書きの印は出さない");
   const { issues } = buildIssues([await trial([ORDER], { sato: [{ mail: "備品の申請" }] })], NONE, REPORT);
   assert.deepEqual(issues.map((i) => [i.kind, i.title, i.trials.length, i.n]), [["doubt", "「課長の了承」が、2 通りに読める", 0, 1]]);
+  assert.ok(!("weight" in issues[0]), "失った分を言えなければ、欄を入れない");
   assert.deepEqual(issues[0].evidence, { type: "rule", doc: "購入のきまり", clause: "r2" });
 });
 
@@ -484,6 +496,7 @@ test("analyze に決まりの文書を渡すと、迷いを課題と digest.md �
     const first = await analyzeRun(run, { ...opts, rules: [rules], rulesLlm });
     const kinds = (a: typeof first) => a.issues!.issues.map((i) => i.kind).sort();
     assert.deepEqual(kinds(first), ["doubt", "gap"]);
+    assert.deepEqual(first.issues!.issues.map((i) => i.weight), [1, 0], "書き出す課題も、並びと同じ順の値を持つ");
     const digest = fs.readFileSync(path.join(run, "digest.md"), "utf8");
     assert.match(digest, /## 課題（1 回あたりに失う分の多い順、2 件）/);
     assert.match(digest, /高橋の返事が来るまで、佐藤の仕事が止まる — 1 回中 1 回（行き違い、\d 時間/);
