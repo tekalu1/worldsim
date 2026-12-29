@@ -177,6 +177,36 @@ ${body}`;
       ]);
       const r = await json(await get("/api/run/fx-mail"));
       assert.deepEqual(r.people, [{ id: "tanaka", name: "田中", role: "営業" }, { id: "sato", name: "佐藤", role: "総務" }]);
+
+      // 流している途中・途中で止まった記録でも、試行は開ける。まだ見ていないだけの連絡を「見ていない」と言わない
+      const open = async () => {
+        const res = await get("/api/run/fx-mail/trial/1");
+        assert.equal(res.status, 200);
+        const v = await json(res);
+        return { facts: v.facts, texts: v.messages.map((m: any) => m.text) };
+      };
+      const at = (name: string) => path.join(dir, name);
+      const [facts, steps, world] = ["facts.jsonl", "actors.jsonl", "resolved_world.json"].map((f) => fs.readFileSync(at(f), "utf8"));
+      const lines = facts.trimEnd().split("\n");
+      const unfinished = lines.slice(0, -1).join("\n") + "\n";
+      const cases: [string, Record<string, string | null>, string[]][] = [
+        ["終わっていない記録", { "facts.jsonl": unfinished }, ["件名 m1"]],
+        ["事実の最後が書きかけ", { "facts.jsonl": unfinished + lines.at(-1)!.slice(0, 40) }, ["件名 m1"]],
+        ["手の最後が書きかけ", { "facts.jsonl": unfinished, "actors.jsonl": steps + '{"step":4,"t":' }, ["件名 m1"]],
+        ["最後の行に改行が無いだけの記録", { "facts.jsonl": facts.trimEnd() }, ["件名 m1", "件名 m2"]],
+        ["途中の行が壊れた記録", { "facts.jsonl": lines[0].slice(0, 40) + "\n" + lines.slice(1).join("\n") + "\n" }, []],
+        ["職場がまだ無い記録", { "resolved_world.json": null }, []],
+        ["職場が書きかけの記録", { "resolved_world.json": world.slice(0, 40) }, []],
+      ];
+      for (const [name, files, want] of cases) {
+        for (const [f, text] of Object.entries({ "facts.jsonl": facts, "actors.jsonl": steps, "resolved_world.json": world, ...files })) {
+          if (text === null) fs.rmSync(at(f));
+          else fs.writeFileSync(at(f), text);
+        }
+        const got = await open();
+        assert.deepEqual(got.texts, want, name);
+        assert.equal(got.facts, files["facts.jsonl"] ?? facts, name);
+      }
     } finally {
       fs.rmSync(run, { recursive: true, force: true });
     }
