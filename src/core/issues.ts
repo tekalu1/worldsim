@@ -371,7 +371,10 @@ function guessesUnder(issue: Weighed["issue"], paper: PaperReport, records: Tria
 
 // ---- 組み立て ----
 
-export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: DoubtReport<RuleText>, paper?: PaperReport): IssueView {
+/** 同じ Scenario を流した回から、課題を拾う。 */
+function eventsOf(records: TrialRecord[], run: RunJudgement): Weighed[] {
+  const mine = (trial: number) => records.some((r) => r.trial === trial);
+  const j = { ...run, clusters: run.clusters.filter((c) => c.members.some((m) => mine(m.trial))), burdens: run.burdens?.filter((b) => mine(b.trial)) };
   const byTrial = new Map(records.map((r) => [r.trial, r]));
   const refsOf = (c: Cluster) => c.members.flatMap((m) => {
     const f = j.trials.find((t) => t.trial === m.trial)?.findings[m.index];
@@ -394,6 +397,11 @@ export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: Do
     if (at < 0) all.push(w);
     else if (!all[at].issue.note) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note!, text: `${title}。${note!.text}` } } };
   }
+  return all;
+}
+
+export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: DoubtReport<RuleText>, paper?: PaperReport): IssueView {
+  const all = [...new Set(records.map((r) => r.scenario))].flatMap((name) => eventsOf(records.filter((r) => r.scenario === name), j));
   const unsure = doubts ? fromDoubts(doubts, records) : [];
   return {
     issues: order(paper ? withPaper(all, paper, records, unsure) : [...all, ...unsure]).map(({ issue }, i) => ({ id: `i${i + 1}`, ...issue })),

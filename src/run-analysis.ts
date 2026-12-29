@@ -56,7 +56,7 @@ export async function analyzeRun(runDir: string, o: AnalyzeRunOptions = {}): Pro
     judge: () => {
       judged = true;
       const prior = budget && readJson<RunJudgement>(fsStore(runDir), "judge.json");
-      if (budget && prior && incomplete(prior)) budget.spentUsd += prior.llm.cost_usd;
+      if (budget && prior && incomplete(prior, trialStores(fsStore(runDir)).length)) budget.spentUsd += prior.llm.cost_usd;
       // 上限に達したら投げる（欠けた判定を judge.json に残さない）
       return { llm: withBudget(o.judgeLlm ?? judgeProvider(model), budget, { throws: true }), model };
     },

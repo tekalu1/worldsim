@@ -51,13 +51,18 @@ const draft = (claims: Map<string, string>, over: object = {}) => {
     ],
     place: { name: "事務室", ...guess() }, start: { at: "09:00", ...guess() }, stop: { at: "10:00", ...guess() }, files: [],
     events: [{ kind: "mail", time: { at: "09:05", ...guess() }, sender: "eigyo", sender_name: "青木", to: ["kanri"], subject: "会議室の予約", body: "大会議室をお願いします。", ...c("message") }],
-    tasks: [{ name: "申し込みに返事をする", done: { sender: "kanri", to: "eigyo", words: [] }, ...guess() }],
+    jobs: [], tasks: [{ job: "j1", name: "申し込みに返事をする", done: { sender: "kanri", to: "eigyo", words: [] }, ...guess() }],
     cannot: [{ what: "部屋の机を戻す", why: "体を使う作業" }], conflicts: [], ...over,
   };
 };
 
-/** 送った文を全部残す代役。said は「引用から言えるか」の答え、build は組み立ての返事の差し替え。 */
-function fake(o: { said?: (text: string) => boolean; build?: object; read?: (title: string) => object | undefined } = {}): LlmProvider & { seen: LlmRequest[] } {
+/** 組み立てに渡した「今日の仕事」の id。 */
+const todayOf = (prompt: string) => [.../今日の仕事\n([\s\S]*?)\n終わり/.exec(prompt)![1].matchAll(/^(j\d+) /gm)].map((m) => m[1]);
+/** 仕事に分ける・付けるときに渡した文の id。 */
+const askedIn = (prompt: string) => [...prompt.matchAll(/^([sp]\d+(?:\.\d+)?) /gm)].map((m) => m[1]);
+
+/** 送った文を全部残す代役。said は「引用から言えるか」の答え、build は組み立ての返事の差し替え、jobs は仕事の分け方（省くと、全部で 1 つの仕事）。 */
+function fake(o: { said?: (text: string) => boolean; build?: object | ((prompt: string) => object); read?: (title: string) => object | undefined; jobs?: (prompt: string) => object } = {}): LlmProvider & { seen: LlmRequest[] } {
   const seen: LlmRequest[] = [];
   const answer = (req: LlmRequest): object => {
     const p = req.prompt;
@@ -66,7 +71,9 @@ function fake(o: { said?: (text: string) => boolean; build?: object; read?: (tit
       return o.read?.(title) ?? READ[title];
     }
     if (req.actorId === "intake-said") return { answers: [...p.matchAll(/^資料 [0-9a-f]+: 組 (\d+)$/gm)].map((m) => ({ i: Number(m[1]), ok: o.said?.(p.slice(m.index)) ?? true })) };
-    if (req.actorId === "intake-build") return draft(new Map([...p.matchAll(/^([sp]\d+(?:\.\d+)?) \[(\w+)\]/gm)].map((m) => [m[2], m[1]])), o.build);
+    if (req.actorId === "intake-build") return draft(new Map([...p.matchAll(/^([sp]\d+(?:\.\d+)?) \[(\w+)\]/gm)].map((m) => [m[2], m[1]])), typeof o.build === "function" ? o.build(p) : o.build);
+    if (req.actorId === "intake-jobs") return o.jobs?.(p) ?? { jobs: /^j1 /m.test(p) ? [] : [{ id: "n1", name: "申し込みを受けて返事をする", who: ["管理係"] }], of: askedIn(p).map((claim) => ({ claim, job: /^j1 /m.test(p) ? "j1" : "n1" })) };
+    if (req.actorId === "intake-sort") return { of: askedIn(p).map((claim) => ({ claim, jobs: ["j1"] })) };
     if (req.actorId === "intake-match") return { matches: [...p.matchAll(/^([sx]\d+(?:\.\d+)?): /gm)].map((m) => ({ trouble: m[1], issue: null })) };
     if (req.actorId.startsWith("judge")) return req.actorId === "judge-cluster" ? { clusters: [] } : { findings: [] };
     if (req.actorId.startsWith("burden")) return { burdens: [] };
@@ -188,6 +195,13 @@ test("元の名前: 姓だけと姓名なら長い方。役割だけから作っ
   assert.deepEqual(originalNames(names, people), { a: "三浦 花", b: "岡", e: "名字" });
   assert.deepEqual(originalNames(names, [{ id: "x", name: "石田 太郎" }, { id: "y", name: "石田 次郎" }]), {});
   assert.deepEqual(originalNames({}, people), {});
+});
+
+test("名前: 渡していない実在の名前を、組み立てる AI が書いても、職場には架空の名前で入る", async (t) => {
+  const r = await make(t, fake({ build: { name: "三浦の会議室", stop: { at: "10:00", ...guess("早川が帰る時刻") } } }));
+  const names = JSON.parse(fs.readFileSync(path.join(r.dir, "names.json"), "utf8"));
+  assert.equal(r.world.name, `${names["三浦"]}の会議室`);
+  assert.equal(r.basis.stop.why, `${names["早川"]}が帰る時刻`);
 });
 
 test("失った時間: 困りごとの文と引用の両方にある長さだけを読み、時刻と期限は読まない", () => {

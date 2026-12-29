@@ -57,7 +57,7 @@ npm run worldsim -- doubts <決まりの文書> --out runs/doubts
 npm run worldsim -- intake examples/meeting-room
 ```
 
-資料から模擬の職場を作り、AI の社員に働かせて、課題を並べる。課題には「動かして」「資料に」「両方」「よそで」の印が付き、`runs/intake-meeting-room/digest.md` で元の文と起きた場面を読める。資料に無くて推測で置いた物は、何を推測したかと、現場で聞くことを出す。人や会社の名前は、職場を作るときに架空の物に替える。作った職場は `.worldsim/intake/meeting-room/` の YAML で、手で直して `worldsim run` で流し直せる。
+資料から模擬の職場を作り、AI の社員に働かせて、課題を並べる。課題には「動かして」「資料に」「両方」「よそで」の印が付き、`runs/intake-meeting-room/digest.md` で元の文と起きた場面を読める。資料に無くて推測で置いた物は、何を推測したかと、現場で聞くことを出す。人や会社の名前は、職場を作るときに架空の物に替える。仕事の種類が多い資料は、始めに 3 日分だけを動かし、残りを「まだ動かしていない仕事」として並べる。`--add j7,j12` で選んで足すと、同じ一覧に合わさる。作った職場は `.worldsim/intake/meeting-room/` の YAML で、手で直して `worldsim run` で流し直せる。
 
 ## 核（VP）
 

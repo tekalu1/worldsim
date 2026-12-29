@@ -46,6 +46,7 @@ function draft(prompt: string) {
     const c = known.find((k) => k.text.includes(word));
     return c ? { from: [c.id], guess: "" } : { from: [], guess: GUESS };
   };
+  const job = /^(j\d+) /m.exec(prompt.split("今日の仕事\n")[1])![1];
   const g = { from: [], guess: GUESS }, away = by("席を外す"), rules = [by("前日 17:00"), by("2 日前")].flatMap((r) => r.from);
   return {
     name: "会議室の予約", people: [
@@ -60,9 +61,9 @@ function draft(prompt: string) {
       ...[["absence", "10:00"], ["return", "11:00"]].map(([kind, at]) => ({ kind, time: { at, ...away }, sender: "", sender_name: "", to: ["eguchi"], subject: "", body: "", ...away })),
       { kind: "mail", time: { at: "10:40", ...g }, sender: "ueno", sender_name: "上野", to: ["ishida"], subject: "明日の部屋", body: "明日の 14:00 から 1 時間、大会議室は空いていますか。", ...by("空きの問い合わせ") },
     ],
-    tasks: [
-      { name: "予約の返事をする", done: { sender: "ishida", to: "aoki", words: [] }, ...by("予約表に書き込んで") },
-      { name: "空きの問い合わせに答える", done: { sender: "ishida", to: "ueno", words: [] }, ...by("空きの問い合わせ") },
+    jobs: [], tasks: [
+      { job, name: "予約の返事をする", done: { sender: "ishida", to: "aoki", words: [] }, ...by("予約表に書き込んで") },
+      { job, name: "空きの問い合わせに答える", done: { sender: "ishida", to: "ueno", words: [] }, ...by("空きの問い合わせ") },
     ],
     cannot: [{ what: "使い終わった机を元に戻す", why: "体を使う作業" }], conflicts: rules.length === 2 ? [{ text: "会議室の申し込みの締め切りが、資料によって違う", from: rules }] : [],
   };
@@ -74,10 +75,14 @@ function match(prompt: string) {
   return { matches: troubles.map(([, trouble, text]) => ({ trouble, issue: (text.includes("返事を待つ") && issues.find((i) => i[2].includes("開いていない"))?.[1]) || null })) };
 }
 
-type Step = "read" | "said" | "build" | "judge" | "other";
+/** 全部の文が、1 つの仕事のこと。 */
+const jobs = (prompt: string) => ({ jobs: [{ id: "n1", name: "申し込みを受けて返事をする", who: ["管理係"] }], of: [...prompt.matchAll(/^([sp]\d+(?:\.\d+)?) /gm)].map((m) => ({ claim: m[1], job: "n1" })) });
+
+type Step = "read" | "said" | "jobs" | "build" | "judge" | "other";
 function answer(prompt: string, system: string): [Step, object] {
   if (system.includes("ある職場の資料を 1 つ読み")) return ["read", READ[/^資料 [0-9a-f]+: (?:.*\/)?(.*)$/m.exec(prompt)![1]] ?? OTHER];
   if (system.includes("引用と、それをもとに書いた文")) return ["said", { answers: [...prompt.matchAll(/^資料 [0-9a-f]+: 組 (\d+)$/gm)].map((m) => ({ i: Number(m[1]), ok: true })) }];
+  if (system.includes("仕事ごとに分けます")) return ["jobs", jobs(prompt)];
   if (system.includes("職場のある日を模擬する")) return ["build", draft(prompt)];
   if (system.includes("困りごとと、その職場を模擬して見つけた課題")) return ["judge", match(prompt)];
   if (/評価者です|点検する|負担を見つけます/.test(system)) return ["judge", { findings: [], burdens: [] }];

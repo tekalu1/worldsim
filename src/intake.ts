@@ -1,18 +1,20 @@
 // 職場の資料のフォルダーから、模擬の職場（World・Scenario）を作る。決めごとは core/intake.ts、AI への聞き方は core/intake-ask.ts、置き場は intake-store.ts。
-// 資料ごとに読む → 引用を確かめる → 名前を架空にする → 組み立てる → 根拠と漏れを確かめる。読み終えた資料は控えを残すので、止めても続きから始められる。
+// 資料ごとに読む → 引用を確かめる → 名前を架空にする → 仕事の一覧を作る → 1 日ごとに、組み立てて根拠と漏れを確かめる。
+// 1 回に AI へ渡す量は、どの段でも資料の長さに比例させない。読み終えた資料と仕事の一覧は控えを残すので、止めても続きから始められる。
 import fs from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
 import { CostBudget, withBudget } from "./core/budget.ts";
-import { checkBasis, checkQuotes, fakeNames, IntakeError, itemsOf, leaks, locate, masker, openGuesses, settle, unknowns, type Basis, type Claim, type PaperReport, type Progress, type RawClaim, type Source } from "./core/intake.ts";
-import { buildOffice, isSaid, matchTroubles, readSource, type Draft } from "./core/intake-ask.ts";
+import { checkBasis, checkQuotes, dayKey, fakeNames, IntakeError, itemsOf, leaks, locate, masker, openGuesses, settle, unknowns, type Basis, type Claim, type PaperReport, type PaperTrouble, type Progress, type RawClaim, type Source } from "./core/intake.ts";
+import { buildOffice, findJobs, isSaid, matchTroubles, OTHER, readSource, sameJobs, sortClaims, splitJobs, type Draft } from "./core/intake-ask.ts";
+import { DAY_CHARS, nextDay, pagesOf, pick, rankJobs, type Job, type Page, type Sorted } from "./core/intake-jobs.ts";
 import { NoAnswerError } from "./core/judge-json.ts";
 import type { LlmProvider, LlmResult } from "./core/llm.ts";
 import { pool } from "./core/pool.ts";
 import { DEFAULT_DATE, parseClock, type Scenario, type World } from "./core/schema.ts";
 import { ValidationError } from "./core/validate.ts";
 import { office } from "./embed/office.ts";
-import { gather, intakeDir, isEdited, lines, put, readIntake, readLines, readObject, saveProgress, type IntakeState, type ReadRecord } from "./intake-store.ts";
+import { dayFile, gather, idle, intakeDir, isEdited, lines, put, readDays, readIntake, readLines, readObject, saveProgress, type IntakeState, type ReadRecord } from "./intake-store.ts";
 import { apiKeyFromEnv } from "./llm/anthropic.ts";
 import { createProvider, resolveLlmKind, type ProviderOptions } from "./llm/index.ts";
 import { parseScenario, parseWorld } from "./load.ts";
@@ -25,6 +27,8 @@ export interface IntakeOptions {
   llm?: ProviderOptions["kind"];
   model?: string;
   concurrency?: number;
+  /** 作る 1 日の数の上限。省くと、短い資料は 1、長い資料は DAYS。入らなかった仕事は、まだ動かしていない仕事として残る。 */
+  days?: number;
   budget?: CostBudget;
   /** AI を差し替える（試験用）。 */
   provider?: LlmProvider;
@@ -38,7 +42,11 @@ export interface IntakeOptions {
 export interface IntakeResult {
   dir: string;
   world: World;
+  /** 1 つ目の 1 日。 */
   scenario: Scenario;
+  /** 全部の 1 日。 */
+  days: Scenario[];
+  jobs: Job[];
   sources: Source[];
   claims: Claim[];
   basis: Record<string, Basis>;
@@ -66,22 +74,77 @@ const batches = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.len
 const OUTSIDE = "guest.example.test";
 const SHARED = "shared";
 
-/** 下書きから World・Scenario と、項目ごとの根拠（確かめる前）を作る。 */
-function assemble(d: Draft, papers: { source: Source; text: string; path: string }[]): { world: World; scenario: Scenario; grounds: Record<string, { from: string[]; guess: string; given?: boolean }> } {
-  const ids = new Set(d.people.map((p) => p.id));
-  const addr = (who: string) => (ids.has(who) ? `${who}@example.test` : `${who.toLowerCase().replace(/[^a-z0-9]+/g, "") || "guest"}@${OUTSIDE}`);
-  const files = [...papers.map((p) => ({ path: p.path, content: p.text })), ...d.files.map(({ path, content }) => ({ path, content }))];
+/** 1 日に入れる仕事の数と、長い資料で作る 1 日の数。1 日の試行は 1 本 15〜25 分・AI 100 回ほどなので、3 日を並べて走らせて 30 分で終わる量。 */
+export const JOBS_A_DAY = 6;
+export const DAYS = 3;
+/** もう居る人に、別の 1 日の仕事を足すときの書き出し。人の goal は、どの日でも変えない。 */
+const DUTY = "受け持ち: ";
+
+type Ground = { from: string[]; guess: string; given?: boolean };
+interface Place { world: World; days: Scenario[]; basis: Record<string, Basis> }
+type Person = Draft["people"][number];
+const personOf = (p: Person) => ({ id: p.id, name: p.name, role: p.role, goal: p.goal.text, behavior: p.waits ? ("reactive" as const) : ("active" as const), knowledge: p.knows.map((k) => k.text) });
+const sharedFiles = (w: World) => (w.infrastructure.services[SHARED] as unknown as { files: { path: string; content?: string }[] } | undefined)?.files ?? [];
+
+function noTwice(files: { path: string }[]) {
   const twice = files.find((f, i) => files.findIndex((x) => x.path === f.path) !== i);
   if (twice) throw new Error(`files の ${twice.path} は、もう共有フォルダーにある`);
-  const world = parseWorld(
-    office({
-      name: d.name,
-      introduce: true,
-      rooms: { office: d.place.name },
-      services: { mail: { kind: "mailpit" }, [SHARED]: { kind: "shared_folder", files } },
-      people: d.people.map((p) => ({ id: p.id, name: p.name, role: p.role, goal: p.goal.text, behavior: p.waits ? "reactive" : "active", knowledge: p.knows.map((k) => k.text) })),
-    }),
-  );
+}
+
+/** 下書きから、新しい World と、項目ごとの根拠（確かめる前）を作る。 */
+function newWorld(d: Draft, pages: Page[]): { world: World; grounds: Record<string, Ground> } {
+  const papers = pages.map((p) => ({ path: p.path, content: p.text }));
+  const files = [...papers, ...d.files.map(({ path, content }) => ({ path, content }))];
+  noTwice(files);
+  const world = parseWorld(office({ name: d.name, introduce: true, rooms: { office: d.place.name }, services: { mail: { kind: "mailpit" }, [SHARED]: { kind: "shared_folder", files } }, people: d.people.map(personOf) }));
+  const grounds: Record<string, Ground> = { "topology.locations[0]": d.place };
+  d.people.forEach((p, i) => ground(grounds, i, p, world.actors[i].initial_knowledge.length));
+  pages.forEach((p, i) => (grounds[`services.${SHARED}.files[${i}]`] = { from: [p.source.id], guess: "", given: true }));
+  d.files.forEach((f, i) => (grounds[`services.${SHARED}.files[${papers.length + i}]`] = f));
+  return { world, grounds };
+}
+
+/** 新しい人 1 人の根拠。知っていることの始めの分は、部屋とアドレスから自動で付いたもの。 */
+function ground(grounds: Record<string, Ground>, i: number, p: Person, known: number) {
+  grounds[`actors[${i}]`] = p;
+  grounds[`actors[${i}].goal`] = p.goal;
+  const auto = known - p.knows.length;
+  for (let k = 0; k < auto; k++) grounds[`actors[${i}].initial_knowledge[${k}]`] = { from: [], guess: "全員が 1 つの部屋に居て、メールと共有フォルダーを使えるとした" };
+  p.knows.forEach((x, k) => (grounds[`actors[${i}].initial_knowledge[${auto + k}]`] = x));
+}
+
+/** もうある World に、別の 1 日に要る人・知っていること・書類を足す。前からある物は変えず、並びの後ろに足す。 */
+function moreWorld(was: World, d: Draft): { world: World; grounds: Record<string, Ground> } {
+  const clash = d.people.find((p) => was.actors.some((a) => (a.id === p.id) !== (a.name === p.name)));
+  if (clash) throw new Error(`${clash.name}（${clash.id}）は、もう居る人と id か名前が食い違う。もう居る人は、同じ id と名前で書く`);
+  const world = structuredClone(was), grounds: Record<string, Ground> = {}, shared = sharedFiles(world), n = shared.length;
+  shared.push(...d.files.map(({ path, content }) => ({ path, content })));
+  noTwice(shared);
+  d.files.forEach((f, i) => (grounds[`services.${SHARED}.files[${n + i}]`] = f));
+  const rooms = Object.fromEntries(was.topology.locations.map((l) => [l.id, l.name]));
+  const old = was.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, goal: a.goal, room: was.infrastructure.workstations[a.workstation].location }));
+  const fresh = d.people.filter((p) => !was.actors.some((a) => a.id === p.id));
+  const [before, after] = [old, [...old, ...fresh.map(personOf)]].map((people) => office({ name: was.name, introduce: true, rooms, people }));
+  world.actors.forEach((a, i) => {
+    // 部屋とアドレスの知識は、人が増えた分だけ書き直す
+    a.initial_knowledge = a.initial_knowledge.map((k) => after.actors[i].initial_knowledge![before.actors[i].initial_knowledge!.indexOf(k)] ?? k);
+    const p = d.people.find((x) => x.id === a.id);
+    for (const k of p ? [{ ...p.goal, text: DUTY + p.goal.text }, ...p.knows] : []) {
+      if (a.initial_knowledge.includes(k.text)) continue;
+      grounds[`actors[${i}].initial_knowledge[${a.initial_knowledge.length}]`] = k;
+      a.initial_knowledge.push(k.text);
+    }
+  });
+  const add = after.actors.slice(old.length);
+  fresh.forEach((p, i) => ground(grounds, old.length + i, p, add[i].initial_knowledge!.length));
+  return { grounds, world: parseWorld({ ...world, actors: [...world.actors, ...add], infrastructure: { ...world.infrastructure, workstations: { ...after.infrastructure.workstations, ...world.infrastructure.workstations } } }) };
+}
+
+/** 下書きから World と 1 日分の Scenario と、項目ごとの根拠（確かめる前）を作る。もうある職場には、次の 1 日を足す。 */
+function assemble(d: Draft, pages: Page[], was?: Place): { world: World; day: Scenario; grounds: Record<string, Ground> } {
+  const { world, grounds } = was ? moreWorld(was.world, d) : newWorld(d, pages);
+  const ids = new Set(world.actors.map((p) => p.id)), n = was?.days.length ?? 0, key = dayKey(n);
+  const addr = (who: string) => (ids.has(who) ? `${who}@example.test` : `${who.toLowerCase().replace(/[^a-z0-9]+/g, "") || "guest"}@${OUTSIDE}`);
   const start = parseClock(d.start.at), stop = parseClock(d.stop.at);
   if (stop <= start) throw new Error("stop は start より後にする");
   const events = [...d.events].sort((a, b) => parseClock(a.time.at) - parseClock(b.time.at));
@@ -90,42 +153,37 @@ function assemble(d: Draft, papers: { source: Source; text: string; path: string
     const stranger = e.to.find((t) => !ids.has(t));
     if (stranger !== undefined || !e.to.length) throw new Error(`events の to は people の id で書く: ${stranger ?? "空"}`);
   }
-  if (!events.some((e) => e.kind === "mail") && d.people.every((p) => p.waits)) throw new Error("仕事を始める連絡も、自分から動く人も無い");
-  const tasks = d.tasks.map((t) => ({ t, when: { ...(t.done.sender ? { from: addr(t.done.sender) } : {}), ...(t.done.to ? { to: addr(t.done.to) } : {}), ...(t.done.words.filter(Boolean).length ? { body_contains: t.done.words.filter(Boolean) } : {}) } }));
-  const scenario = parseScenario(
+  if (!events.some((e) => e.kind === "mail") && world.actors.every((a) => a.behavior === "reactive")) throw new Error("仕事を始める連絡も、自分から動く人も無い");
+  const tasks = d.tasks.map((t) => ({ t, when: { ...(t.done.sender ? { from: addr(t.done.sender) } : {}), ...(t.done.to ? { to: addr(t.done.to) } : {}), ...(t.done.words.filter(Boolean).length ? { body_contains: t.done.words.filter(Boolean) } : {}) } })).filter((x) => Object.keys(x.when).length);
+  const day = parseScenario(
     {
-      name: d.name,
+      name: n ? `${world.name}（${n + 1} つ目の 1 日）` : world.name,
       date: DEFAULT_DATE,
       start: d.start.at,
       stop: { at: d.stop.at },
-      goals: tasks.filter((x) => Object.keys(x.when).length).map(({ t, when }) => ({ name: t.name, when: { message_exists: when } })),
+      goals: tasks.map(({ t, when }) => ({ name: t.name, when: { message_exists: when } })),
       events: events.map((e, i) => ({
-        id: `e${i + 1}`,
+        id: `${n ? `d${n + 1}` : ""}e${i + 1}`,
         type: e.kind === "mail" ? "external" : "state_change",
         at: e.time.at,
-        action: e.kind === "mail" ? { kind: "mail", from: addr(e.sender), from_name: d.people.find((p) => p.id === e.sender)?.name ?? (e.sender_name || e.sender), to: e.to.map(addr), subject: e.subject, body: e.body } : { kind: e.kind, actor: e.to[0] },
+        action: e.kind === "mail" ? { kind: "mail", from: addr(e.sender), from_name: world.actors.find((p) => p.id === e.sender)?.name ?? (e.sender_name || e.sender), to: e.to.map(addr), subject: e.subject, body: e.body } : { kind: e.kind, actor: e.to[0] },
       })),
       limits: { max_llm_calls: 120, max_cost_usd: 2, max_steps_per_actor: 40 },
     },
     world,
   );
-  const grounds: Record<string, { from: string[]; guess: string; given?: boolean }> = { "topology.locations[0]": d.place, start: d.start, stop: d.stop };
-  d.people.forEach((p, i) => {
-    grounds[`actors[${i}]`] = p;
-    grounds[`actors[${i}].goal`] = p.goal;
-    const auto = world.actors[i].initial_knowledge.length - p.knows.length;
-    for (let k = 0; k < auto; k++) grounds[`actors[${i}].initial_knowledge[${k}]`] = { from: [], guess: "全員が 1 つの部屋に居て、メールと共有フォルダーを使えるとした" };
-    p.knows.forEach((x, k) => (grounds[`actors[${i}].initial_knowledge[${auto + k}]`] = x));
-  });
-  papers.forEach((p, i) => (grounds[`services.${SHARED}.files[${i}]`] = { from: [p.source.id], guess: "", given: true }));
-  d.files.forEach((f, i) => (grounds[`services.${SHARED}.files[${papers.length + i}]`] = f));
-  tasks.filter((x) => Object.keys(x.when).length).forEach(({ t }, i) => (grounds[`goals[${i}]`] = t));
+  grounds[`${key}start`] = d.start;
+  grounds[`${key}stop`] = d.stop;
+  tasks.forEach(({ t }, i) => (grounds[`${key}goals[${i}]`] = t));
   events.forEach((e, i) => {
-    grounds[`events[${i}]`] = e;
-    grounds[`events[${i}].at`] = e.time;
+    grounds[`${key}events[${i}]`] = e;
+    grounds[`${key}events[${i}].at`] = e.time;
   });
-  return { world, scenario, grounds };
+  return { world, day, grounds };
 }
+
+/** 中の文を全部替える。 */
+const eachText = <T>(v: T, f: (s: string) => string): T => (typeof v === "string" ? f(v) : Array.isArray(v) ? v.map((x) => eachText(x, f)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, eachText(x, f)])) : v) as T;
 
 const DEFAULT_MODEL = "sonnet";
 
@@ -186,11 +244,9 @@ export async function prepareIntake(folder: string, o: PrepareOptions = {}): Pro
   return readIntake((await prepare(folder, o)).dir)!;
 }
 
-export async function intake(folder: string, o: IntakeOptions = {}): Promise<IntakeResult> {
-  const place = intakeDir(folder, o);
-  if (isEdited(place)) throw new IntakeError("edited", `手で直した職場があるので、上書きしない: ${path.relative(process.cwd(), place) || place}。流すなら worldsim run、作り直すなら --name で別の名前にする`);
-  const { dir, sources, texts, progress: ready } = await prepare(folder, o);
-  const progress: Progress = { ...ready, state: "running", stage: "read", reading: [], started: new Date().toISOString(), pid: process.pid, error: undefined };
+/** 進み具合を書きながら動かす。止まり方・失敗のしかたも書き残す。 */
+async function working<T>(dir: string, ready: Progress, stage: Progress["stage"], o: IntakeOptions, run: (llm: LlmProvider, to: string, step: Work["step"], progress: Progress) => Promise<T>): Promise<T> {
+  const progress: Progress = { ...ready, state: "running", stage, reading: [], started: new Date().toISOString(), pid: process.pid, error: undefined, days: undefined };
   const step = (v: Partial<Progress>) => {
     Object.assign(progress, v);
     saveProgress(dir, progress);
@@ -199,11 +255,9 @@ export async function intake(folder: string, o: IntakeOptions = {}): Promise<Int
   step({});
   let raw: LlmProvider | undefined;
   try {
-    if (!texts.size) throw new IntakeError("no_readable", `読める資料が無い: ${folder}${sources.length ? `（${sources.map((s) => `${s.title}: ${s.unread!.message}`).join("、")}）` : ""}`);
     const p = provider(o);
     raw = p.llm;
-    const llm = gate(withBudget(raw, o.budget, { throws: true }), o.concurrency ?? 3, o.signal);
-    const made = await build({ dir, sources, texts, model: o.model ?? DEFAULT_MODEL, llm, to: p.to, say: o.log ?? ((m) => console.error(m)), step, progress });
+    const made = await run(gate(withBudget(raw, o.budget, { throws: true }), o.concurrency ?? 3, o.signal), p.to, step, progress);
     step({ state: "done", pid: null });
     return made;
   } catch (e) {
@@ -218,6 +272,33 @@ export async function intake(folder: string, o: IntakeOptions = {}): Promise<Int
       if (!o.signal?.aborted) throw e; // 止めた直後は、終わりきっていない claude が一時フォルダーを使っていて消せないことがある
     }
   }
+}
+
+export async function intake(folder: string, o: IntakeOptions = {}): Promise<IntakeResult> {
+  const place = intakeDir(folder, o);
+  if (isEdited(place)) throw new IntakeError("edited", `手で直した職場があるので、上書きしない: ${path.relative(process.cwd(), place) || place}。流すなら worldsim run、作り直すなら --name で別の名前にする`);
+  const { dir, sources, texts, progress: ready } = await prepare(folder, o);
+  return working(dir, ready, "read", o, async (llm, to, step, progress) => {
+    if (!texts.size) throw new IntakeError("no_readable", `読める資料が無い: ${folder}${sources.length ? `（${sources.map((s) => `${s.title}: ${s.unread!.message}`).join("、")}）` : ""}`);
+    return build({ dir, sources, texts, model: o.model ?? DEFAULT_MODEL, llm, to, days: o.days, say: o.log ?? ((m) => console.error(m)), step, progress });
+  });
+}
+
+/** まだ動かしていない仕事を選んで、1 日分を足す。前からある 1 日と、人が直した所は変えない。 */
+export async function addDay(dir: string, ids: string[], o: IntakeOptions = {}): Promise<IntakeResult> {
+  const ready = idle(dir), state = readIntake(dir);
+  if (!ready || !state?.place) throw new IntakeError("bad_value", `職場がまだ無い: ${dir}`);
+  const bad = ids.find((id) => state.jobs.find((j) => j.id === id)?.day !== null);
+  if (bad !== undefined) throw new IntakeError("bad_value", `まだ動かしていない仕事に無い: ${bad}`);
+  if (!ids.length || ids.length > JOBS_A_DAY) throw new IntakeError("bad_value", `1 日に入れる仕事は 1〜${JOBS_A_DAY} 件`);
+  const texts = new Map(state.sources.filter((s) => !s.unread).map((s) => [s.id, fs.readFileSync(path.join(dir, "sources", `${s.id}.txt`), "utf8")]));
+  return working(dir, ready, "build", o, async (llm, to, step, progress) => {
+    const t0 = Date.now(), desk = deskOf({ dir, sources: state.sources, texts, model: "", llm, to, say: o.log ?? ((m) => console.error(m)), step, progress }, state.claims);
+    const paper = readObject<PaperReport>(path.join(dir, "paper.json"))!;
+    step({ days: { made: 0, total: 1 } });
+    const made = await makeDay(desk, state.jobs.filter((j) => ids.includes(j.id)), true, state.place!);
+    return finish(desk, made.place, state.jobs, paper, made.draft, t0);
+  });
 }
 
 /** 言えることの一覧。読み終えた資料の分だけを、資料の順に並べる。 */
@@ -241,16 +322,10 @@ function claimsFrom(sources: Source[], texts: Map<string, string>, readOf: (s: S
   return [...added, ...found.map((c) => placed.get(c.id) ?? c)];
 }
 
-interface Job { dir: string; sources: Source[]; texts: Map<string, string>; model: string; llm: LlmProvider; to: string; say: (m: string) => void; step: (v: Partial<Progress>) => void; progress: Progress }
+interface Work { dir: string; sources: Source[]; texts: Map<string, string>; model: string; llm: LlmProvider; to: string; days?: number; say: (m: string) => void; step: (v: Partial<Progress>) => void; progress: Progress }
 
-async function build({ dir, sources, texts, model, llm, to, say, step, progress }: Job): Promise<IntakeResult> {
-  const t0 = Date.now(), at = (f: string) => path.join(dir, f);
-  const reads = new Map(readLines<ReadRecord>(at("reads.jsonl")).filter((r) => r.model === model).map((r) => [r.sha256, r]));
-  const readOf = (s: Source) => (texts.has(s.id) ? reads.get(s.sha256) : undefined);
-  const left = sources.filter((s) => texts.has(s.id) && !readOf(s));
-  say(`資料 ${left.length} 件・${left.reduce((n, s) => n + s.chars, 0).toLocaleString("en")} 字を ${to} へ送ります${texts.size > left.length ? `。読み終えた ${texts.size - left.length} 件は読み直さない` : ""}（送った記録: ${path.relative(process.cwd(), at("sent.jsonl"))}）`);
-  for (const s of sources.filter((x) => x.unread)) say(`読めない: ${s.title}（${s.unread!.message}）`);
-
+/** 送った物の記録と、かかった量。 */
+function ledger({ dir, llm, to }: Pick<Work, "dir" | "llm" | "to">) {
   const usage = { calls: 0, cost_usd: 0, sent_chars: 0, wall_ms: 0 };
   const account = (r: LlmResult) => {
     usage.calls++;
@@ -259,7 +334,7 @@ async function build({ dir, sources, texts, model, llm, to, say, step, progress 
   /** 1 回の呼び出しで送るものを、送る前に書き残す。 */
   const sent = (what: string, ids: string[], chars: number) => {
     usage.sent_chars += chars;
-    fs.appendFileSync(at("sent.jsonl"), lines([{ at: new Date().toISOString(), to, what, sources: ids, chars }]));
+    fs.appendFileSync(path.join(dir, "sent.jsonl"), lines([{ at: new Date().toISOString(), to, what, sources: ids, chars }]));
   };
   /** 引用だけを見て言えるか、をまとめて聞く。 */
   const said = async (pairs: { key: string; quotes: string[]; text: string; ids: string[] }[]) => {
@@ -270,6 +345,17 @@ async function build({ dir, sources, texts, model, llm, to, say, step, progress 
     }));
     return out;
   };
+  return { usage, account, sent, said };
+}
+
+async function build(job: Work): Promise<IntakeResult> {
+  const { dir, sources, texts, model, llm, to, say, step, progress } = job;
+  const t0 = Date.now(), at = (f: string) => path.join(dir, f), { usage, account, sent, said } = ledger(job);
+  const reads = new Map(readLines<ReadRecord>(at("reads.jsonl")).filter((r) => r.model === model).map((r) => [r.sha256, r]));
+  const readOf = (s: Source) => (texts.has(s.id) ? reads.get(s.sha256) : undefined);
+  const left = sources.filter((s) => texts.has(s.id) && !readOf(s));
+  say(`資料 ${left.length} 件・${left.reduce((n, s) => n + s.chars, 0).toLocaleString("en")} 字を ${to} へ送ります${texts.size > left.length ? `。読み終えた ${texts.size - left.length} 件は読み直さない` : ""}（送った記録: ${path.relative(process.cwd(), at("sent.jsonl"))}）`);
+  for (const s of sources.filter((x) => x.unread)) say(`読めない: ${s.title}（${s.unread!.message}）`);
 
   const mine = readLines<Claim>(at("claims.jsonl")).filter((c) => c.by === "person");
   let claims: Claim[] = [];
@@ -318,77 +404,234 @@ async function build({ dir, sources, texts, model, llm, to, say, step, progress 
   const outside = sources.filter((s) => s.use === "outside" && !s.unread).map((s) => s.title);
   say(`読んだ: 言えること ${claims.filter((c) => c.status !== "unknown").length} 件${outside.length ? `。職場について書いた物なので、中には入れず、困りごとだけを一覧に出す: ${outside.join("、")}` : ""}`);
 
-  const inside = new Set(sources.filter((s) => s.use === "inside" && !s.unread).map((s) => s.id));
-  const usable = claims.filter((c) => c.kind !== "trouble" && (c.by === "person" || (c.from.length > 0 && c.from.every((f) => inside.has(f.source)))));
-  const real = fakeNames(names, [...texts.values()], readObject<Record<string, string>>(at("names.json")));
-  const mask = masker(real);
-  put(at("names.json"), JSON.stringify(real, null, 2));
+  put(at("names.json"), JSON.stringify(fakeNames(names, [...texts.values()], readObject<Record<string, string>>(at("names.json"))), null, 2));
   say(`確かめた: 事実 ${claims.filter((c) => c.status === "fact").length}・推測 ${claims.filter((c) => c.status === "guess").length}・不明 ${claims.filter((c) => c.status === "unknown").length}`);
-  if (!usable.some((c) => c.kind === "task")) throw new IntakeError("no_task", `仕事が 1 つも読み取れないので、職場を作れない。仕事の進め方か、やり取りの記録を足す${sources.some((s) => s.use === "outside") ? `（職場について書いた物として外した資料: ${sources.filter((s) => s.use === "outside" && !s.unread).map((s) => s.title).join("、")}。職場で使う物なら ${path.relative(process.cwd(), at("sources.jsonl"))} の use を inside にし、fixed に ["use"] を足して、もう一度）` : ""}`);
+  const desk = deskOf(job, claims, { usage, account, sent, said });
+  if (!desk.usable.some((c) => c.kind === "task")) throw new IntakeError("no_task", `仕事が 1 つも読み取れないので、職場を作れない。仕事の進め方か、やり取りの記録を足す${sources.some((s) => s.use === "outside") ? `（職場について書いた物として外した資料: ${sources.filter((s) => s.use === "outside" && !s.unread).map((s) => s.title).join("、")}。職場で使う物なら ${path.relative(process.cwd(), at("sources.jsonl"))} の use を inside にし、fixed に ["use"] を足して、もう一度）` : ""}`);
+  const jobs = await listJobs(desk);
+  // 短い資料は 1 日で足りる。長い資料は、先に動かす仕事から何日かに分ける
+  const total = Math.min(job.days ?? (desk.short ? 1 : DAYS), Math.ceil(jobs.length / JOBS_A_DAY));
+  for (const f of fs.readdirSync(dir)) if (/^scenario-\d+\.yaml$/.test(f)) fs.unlinkSync(at(f));
+  let made: IntakeResult | undefined;
+  for (let n = 0; n < total; n++) {
+    step({ days: { made: n, total } });
+    const today = nextDay(jobs, JOBS_A_DAY);
+    if (!today.length) break;
+    try {
+      const x = await makeDay(desk, today, total > 1, made && { world: made.world, days: made.days, basis: made.basis });
+      made = finish(desk, x.place, jobs, made?.paper, x.draft, t0);
+    } catch (e) {
+      // 出来た 1 日は残す。入らなかった仕事は、まだ動かしていない仕事のまま
+      if (!made || !(e instanceof NoAnswerError || (e instanceof IntakeError && ["ungrounded", "leak", "name_left"].includes(e.code)))) throw e;
+      say(`${n + 1} つ目の 1 日は作れなかった: ${e.message}`);
+      break;
+    }
+  }
+  step({ days: { made: made!.days.length, total } });
+  return made!;
+}
 
+/** 組み立てるのに使う物。言えることは、職場の中で回っている資料の、困りごと以外だけ。 */
+function deskOf(job: Work, claims: Claim[], book = ledger(job)) {
+  const { dir, sources, texts } = job;
+  const inside = new Set(sources.filter((s) => s.use === "inside" && !s.unread).map((s) => s.id));
+  const mask = masker(readObject<Record<string, string>>(path.join(dir, "names.json")) ?? {});
+  const usable = claims.filter((c) => c.kind !== "trouble" && c.status !== "unknown" && (c.by === "person" || (c.from.length > 0 && c.from.every((f) => inside.has(f.source)))));
+  const pages = sources.filter((s) => inside.has(s.id)).flatMap((s) => pagesOf(s, texts.get(s.id)!));
+  return { ...job, ...book, claims, mask, usable, pages, short: [...pages, ...usable].reduce((n, x) => n + x.text.length, 0) <= DAY_CHARS };
+}
+type Desk = ReturnType<typeof deskOf>;
+
+/** 1 回に分けさせる文の数。 */
+const SORT_AT_ONCE = 120;
+/** 文がこれより多く集まった仕事は、別の仕事が混ざっていないかを見る。1 回に見せる文の数。 */
+const MIXED_FROM = 5;
+const MIXED_AT_ONCE = 60;
+
+/** 仕事の一覧を作り、先に動かす順に並べる。どの文も落とさない: 答えの無かった文は聞き直し、それでも無ければ、その文を 1 つの仕事として残す。 */
+async function listJobs(desk: Desk): Promise<Job[]> {
+  const { dir, llm, account, sent, mask, say } = desk, at = (f: string) => path.join(dir, f);
+  const claims = desk.usable.map((c) => ({ id: c.id, kind: c.kind, text: mask(c.text), source: c.from[0]?.source }));
+  const text = new Map(claims.map((c) => [c.id, c.text]));
+  const jobs = readLines<Job>(at("jobs.jsonl")).map(({ id, name, who, checked }): Pick<Job, "id" | "name" | "who" | "checked"> => ({ id, name, who, checked }));
+  let sorted = readLines<Sorted>(at("sorted.jsonl")).filter((s) => text.get(s.id) === s.text && s.jobs.every((j) => jobs.some((x) => x.id === j)));
+  const save = () => {
+    put(at("sorted.jsonl"), lines(sorted));
+    put(at("jobs.jsonl"), lines(rankJobs(jobs, sorted, claims)));
+  };
+  const todo = (task: boolean) => claims.filter((c) => (c.kind === "task") === task && !sorted.some((s) => s.id === c.id));
+  const send = (what: string, b: typeof claims) => sent(what, [...new Set(b.flatMap((c) => c.source ?? []))], b.reduce((n, c) => n + c.text.length, 0) + jobs.reduce((n, j) => n + j.name.length, 0));
+  let last = Math.max(0, ...jobs.map((j) => Number(j.id.slice(1))));
+  const had = jobs.length;
+  const divide = async (ask: typeof claims, mixed = false) => {
+    send("仕事に分ける", ask);
+    const r = await findJobs(llm, jobs, ask, account, mixed);
+    const id = new Map(jobs.map((j) => [j.id, j.id]));
+    for (const j of r.jobs) if (r.of.some((x) => x.job === j.id)) {
+      id.set(j.id, `j${++last}`);
+      jobs.push({ id: `j${last}`, name: j.name, who: j.who });
+    }
+    for (const x of r.of) if (!sorted.some((s) => s.id === x.claim)) sorted.push({ id: x.claim, text: text.get(x.claim)!, jobs: [id.get(x.job)!] });
+    save();
+  };
+  // 短い資料は、全部の文を 1 度に分ける。組み立てには全部を渡すので、文ごとに要る仕事を探さなくてよい
+  if (desk.short) {
+    const ask = [...todo(true), ...todo(false)];
+    if (ask.length) await divide(ask, true);
+    for (const c of todo(false)) sorted.push({ id: c.id, text: c.text, jobs: [] });
+  }
+  // 長い資料は、前の分で出来た仕事を見せながら、仕事の文だけを順に分ける（同じ仕事を 2 つ作らせない）
+  else for (const b of batches(todo(true), SORT_AT_ONCE)) await divide(b);
+  if (todo(true).length) await divide(todo(true));
+  for (const c of todo(true)) {
+    jobs.push({ id: `j${++last}`, name: c.text, who: [] });
+    sorted.push({ id: c.id, text: c.text, jobs: [`j${last}`] });
+  }
+  if (!desk.short && jobs.length > had) sorted = sorted.filter((s) => claims.some((c) => c.id === s.id && c.kind === "task")); // 増えた仕事にも、前からある文を付け直す
+  const other = new Set<string>();
+  for (const again of [false, true]) await Promise.all(batches(todo(false).filter((c) => !other.has(c.id)), SORT_AT_ONCE).map(async (b) => {
+    send("仕事に付ける", b);
+    for (const x of await sortClaims(llm, jobs, b, account)) {
+      if (x.jobs.includes(OTHER)) other.add(x.claim);
+      else if (!sorted.some((s) => s.id === x.claim)) sorted.push({ id: x.claim, text: text.get(x.claim)!, jobs: x.jobs });
+    }
+    if (again) for (const c of b) if (!other.has(c.id) && !sorted.some((s) => s.id === c.id)) sorted.push({ id: c.id, text: c.text, jobs: [] });
+  }));
+  // 決まりの形でだけ書いてある仕事も、一覧に足す
+  for (const b of batches(todo(false), SORT_AT_ONCE)) await divide(b);
+  for (const c of todo(false)) sorted.push({ id: c.id, text: c.text, jobs: [] });
+  save();
+  // 長い資料では、1 つの仕事に別の仕事が混ざりやすい。文の多い仕事を見直して、混ざった仕事を取り出す
+  const groups: { id: string; name: string; claims: typeof claims }[][] = [];
+  if (!desk.short) for (const j of jobs.filter((x) => !x.checked)) {
+    const mine = claims.filter((c) => sorted.some((s) => s.id === c.id && s.jobs.includes(j.id)));
+    if (mine.length > MIXED_FROM) for (const part of batches(mine, MIXED_AT_ONCE)) {
+      const last = groups.at(-1);
+      if (last && last.reduce((n, x) => n + x.claims.length, part.length) <= MIXED_AT_ONCE) last.push({ id: j.id, name: j.name, claims: part });
+      else groups.push([{ id: j.id, name: j.name, claims: part }]);
+    }
+  }
+  await Promise.all(groups.map(async (g) => {
+    send("混ざった仕事を取り出す", g.flatMap((x) => x.claims));
+    const out = await splitJobs(llm, jobs, g, account), ids = out.map((x) => {
+      jobs.push({ id: `j${++last}`, name: x.name, who: x.who, checked: true });
+      return `j${last}`;
+    });
+    for (const s of sorted) {
+      const to = out.flatMap((x, i) => (x.claims.includes(s.id) ? [{ from: x.from, id: ids[i] }] : []));
+      if (to.length) s.jobs = s.jobs.flatMap((id) => (to.some((x) => x.from === id) ? to.filter((x) => x.from === id).map((x) => x.id) : [id]));
+    }
+    for (const j of jobs) if (g.some((x) => x.id === j.id)) j.checked = true;
+    save();
+  }));
+  // 並べて取り出したので、同じ仕事が 2 度出ることがある
+  if (groups.length) {
+    send("同じ仕事をまとめる", []);
+    for (const [keep, ...drop] of await sameJobs(llm, jobs, account)) {
+      const one = jobs.find((j) => j.id === keep), more = jobs.filter((j) => j.id !== keep && drop.includes(j.id));
+      if (!one) continue;
+      one.who = [...new Set([one, ...more].flatMap((j) => j.who))];
+      for (const s of sorted) s.jobs = [...new Set(s.jobs.map((id) => (drop.includes(id) ? keep : id)))];
+      for (const j of more) jobs.splice(jobs.indexOf(j), 1);
+    }
+    save();
+  }
+  const all = readLines<Job>(at("jobs.jsonl"));
+  say(`資料にある仕事: ${all.length} 種類`);
+  return all;
+}
+
+/** 選んだ仕事で 1 日を組み立て、根拠と漏れを確かめる。was があれば、その職場に足す。 */
+async function makeDay(desk: Desk, today: Job[], many: boolean, was?: Place): Promise<{ place: Place; draft: Draft }> {
+  const { llm, claims, usable, sources, texts, mask, pages, account, sent, said } = desk;
+  const hide = (p: Page): Page => ({ ...p, path: mask(p.path), text: mask(p.text) });
+  const use = pick(today, usable, pages, readLines<Sorted>(path.join(desk.dir, "sorted.jsonl")));
   // 決まり・様式は原文のまま共有フォルダーへ。やり取りの控えは、届く連絡の元にするだけで置かない
-  const shown = sources.filter((s) => inside.has(s.id)).map((s) => ({ source: s, text: mask(texts.get(s.id)!), path: mask(s.title), shared: s.type === "file" }));
-  const input = { sources: shown.map((x) => ({ id: x.source.id, title: x.path, date: x.source.date, type: x.source.type, text: x.text, shared: x.shared })), claims: usable.map((c) => ({ id: c.id, kind: c.kind, text: mask(c.text) })), date: DEFAULT_DATE };
-  sent("組み立てる", [...inside], input.sources.reduce((n, s) => n + s.text.length, 0) + input.claims.reduce((n, c) => n + c.text.length, 0));
-  const papers = shown.filter((x) => x.shared);
+  const papers = pages.filter((p) => p.source.type === "file").map(hide);
+  const input = {
+    sources: use.pages.map(hide).map((p) => ({ title: p.path, date: p.source.date, text: p.text, shared: p.source.type === "file" })),
+    named: use.named.filter((p) => p.source.type === "file").map((p) => mask(p.path)),
+    claims: use.claims.map((c) => ({ id: c.id, kind: c.kind, text: mask(c.text) })),
+    jobs: today, date: DEFAULT_DATE, many,
+    ...(was ? { place: { name: was.world.name, room: was.world.topology.locations[0].name, people: was.world.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, goal: a.goal, knows: a.initial_knowledge.slice(2) })), files: sharedFiles(was.world).map((f) => f.path).filter((f) => !papers.some((p) => p.path === f)) } } : {}),
+  };
+  sent("組み立てる", [...new Set(use.pages.map((p) => p.source.id))], input.sources.reduce((n, s) => n + s.text.length, 0) + input.claims.reduce((n, c) => n + c.text.length, 0));
   let made!: ReturnType<typeof assemble>;
-  const draft = await buildOffice(llm, input, account, (d) => void (made = assemble(d, papers)));
+  // 渡していない実在の名前を、AI が自分の知識で書くことがある。資料の名前と同じように替える
+  const draft = eachText(await buildOffice(llm, input, account, (d) => void (made = assemble(eachText(d, mask), papers, was))), mask);
 
   // 事実と言えるのは、確かめた引用だけから言える項目
   const facts = new Map(usable.filter((c) => c.status === "fact").map((c) => [c.id, c]));
   const quotesOf = (ids: string[]) => ids.flatMap((id) => facts.get(id) ?? []).flatMap((c) => (c.from.length ? c.from.map((f) => mask(f.quote)) : [mask(c.text)]));
-  const ask = Object.entries(itemsOf(made.world, made.scenario)).flatMap(([k, text]) => {
+  const itemsNow = () => itemsOf(made.world, [...(was?.days ?? []), made.day]);
+  const ok = await said(Object.entries(itemsNow()).flatMap(([k, text]) => {
     const g = made.grounds[k];
     return g && !g.given && quotesOf(g.from).length ? [{ key: text, text, quotes: quotesOf(g.from), ids: g.from.flatMap((id) => facts.get(id)?.from.map((f) => f.source) ?? []) }] : [];
-  });
-  const ok = await said(ask);
+  }));
   // 留守は推測で入れない。資料から言えないものは、その人の出入りごと外す
   const away = (e: Scenario["events"][number]) => e.action.kind === "absence" || e.action.kind === "return";
-  const all = itemsOf(made.world, made.scenario);
-  const unsaid = new Set(made.scenario.events.flatMap((e, i) => (away(e) && !(ok.get(all[`events[${i}]`]) && ok.get(all[`events[${i}].at`])) ? [String((e.action as Record<string, unknown>).actor)] : [])));
-  if (unsaid.size) made = assemble({ ...draft, events: draft.events.filter((e) => e.kind === "mail" || !unsaid.has(e.to[0])) }, papers);
-  const { world, scenario, grounds } = made, items = itemsOf(world, scenario);
+  const all = itemsNow(), key = dayKey(was?.days.length ?? 0);
+  const unsaid = new Set(made.day.events.flatMap((e, i) => (away(e) && !(ok.get(all[`${key}events[${i}]`]) && ok.get(all[`${key}events[${i}].at`])) ? [String((e.action as Record<string, unknown>).actor)] : [])));
+  if (unsaid.size) made = assemble({ ...draft, events: draft.events.filter((e) => e.kind === "mail" || !unsaid.has(e.to[0])) }, papers, was);
+  const { world, day, grounds } = made, items = itemsNow();
   const basis: Record<string, Basis> = {};
-  for (const [key, text] of Object.entries(items)) {
-    const g = grounds[key];
-    if (!g) continue;
-    const fact = g.given || ok.get(text) === true;
-    basis[key] = fact ? { text, status: "fact", from: g.given ? g.from : g.from.filter((id) => facts.has(id)), by: "ai" } : { text, status: "guess", from: g.from, why: g.guess || (g.from.length ? "元の文だけからは言えない" : ""), by: "ai" };
+  for (const [k, text] of Object.entries(items)) {
+    const g = grounds[k];
+    if (g) {
+      const fact = g.given || ok.get(text) === true;
+      basis[k] = fact ? { text, status: "fact", from: g.given ? g.from : g.from.filter((id) => facts.has(id)), by: "ai" } : { text, status: "guess", from: g.from, why: g.guess || (g.from.length ? "元の文だけからは言えない" : ""), by: "ai" };
+    } else if (was?.basis[k]) basis[k] = { ...was.basis[k], text };
   }
   const { missing } = checkBasis(items, basis, false);
   if (missing.length) throw new IntakeError("ungrounded", `根拠の無い項目がある: ${missing.join("、")}`);
-  const yaml = { world: stringify(world), scenario: stringify(scenario) };
-  const text = `${JSON.stringify([world, scenario])}`.replace(/\\n/g, "\n");
+  const text = JSON.stringify([world, day]).replace(/\\n/g, "\n");
   const leaked = leaks(claims, sources, texts, text).concat(leaks(claims.map((c) => ({ ...c, from: c.from.map((f) => ({ ...f, quote: mask(f.quote) })) })), sources, new Map([...texts].map(([k, v]) => [k, mask(v)])), text));
   if (leaked.length) throw new IntakeError("leak", `職場について書いた資料の困りごとが、職場の中に入った: ${[...new Set(leaked.map((c) => c.id))].join("、")}`);
   if (mask(text) !== text) throw new IntakeError("name_left", "実在の名前が職場に残った。もう一度取り込む");
+  const n = (was?.days.length ?? 0) + 1;
+  for (const j of today) {
+    if (draft.tasks.some((t) => t.job === j.id)) j.day = n;
+    else j.cannot = draft.jobs.find((x) => x.id === j.id)!.cannot;
+  }
+  return { place: { world, days: [...(was?.days ?? []), day], basis }, draft };
+}
 
+/** 出来た所までの職場と、課題の一覧に渡す物を書く。 */
+function finish(desk: Desk, place: Place, jobs: Job[], old: PaperReport | undefined, draft: Draft, t0: number): IntakeResult {
+  const { dir, sources, claims, mask, usage, say } = desk, { world, days, basis } = place, at = (f: string) => path.join(dir, f);
   const title = new Map(sources.map((s) => [s.id, mask(s.title)]));
+  const quoted = (cs: Claim[]) => cs.flatMap((c) => c.from).map((f) => ({ ...f, quote: mask(f.quote), title: title.get(f.source)! }));
+  const conflicts: PaperTrouble[] = (old?.troubles ?? []).filter((t) => t.conflict);
+  for (const x of draft.conflicts) {
+    const from = quoted(claims.filter((c) => x.from.includes(c.id)));
+    if (from.length > 1 && !conflicts.some((t) => String(t.claims) === String(x.from))) conflicts.push({ id: `x${conflicts.length + 1}`, text: x.text, status: "fact", about: "own", conflict: true, claims: x.from, from });
+  }
+  const guess = (k: string) => basis[k]?.status === "guess";
+  const files = sharedFiles(world);
   const paper: PaperReport = {
     name: path.basename(dir),
-    troubles: [
-      ...claims.filter((c) => c.kind === "trouble" && c.from.length).map((c) => ({ id: c.id, text: mask(c.text), status: c.status, about: sources.find((s) => s.id === c.from[0].source)?.about ?? "own", from: c.from.map((f) => ({ ...f, quote: mask(f.quote), title: title.get(f.source)! })) })),
-      ...draft.conflicts.map((x, i) => ({ id: `x${i + 1}`, text: x.text, status: "fact" as const, about: "own" as const, conflict: true, claims: x.from, from: claims.filter((c) => x.from.includes(c.id)).flatMap((c) => c.from).map((f) => ({ ...f, quote: mask(f.quote), title: title.get(f.source)! })) })).filter((x) => x.from.length > 1),
-    ],
+    troubles: [...claims.filter((c) => c.kind === "trouble" && c.from.length).map((c) => ({ id: c.id, text: mask(c.text), status: c.status, about: sources.find((s) => s.id === c.from[0].source)?.about ?? "own", from: quoted([c]) })), ...conflicts],
     guesses: [
-      ...scenario.events.flatMap((e, i) => {
-        const parts = [basis[`events[${i}]`], basis[`events[${i}].at`]], a = e.action as { subject?: string; from_name?: string };
-        if (parts.every((b) => b.status === "fact")) return [];
-        return [{ path: parts[0].status === "guess" ? `events[${i}]` : `events[${i}].at`, event: e.id, ...(a.subject ? { subject: a.subject } : {}), text: `${e.at} の「${a.subject ?? e.action.kind}」`, ask: parts[0].status === "fact" ? `「${a.subject}」のような連絡は、何時ごろ届きますか。` : `「${a.subject}」のような連絡は、実際に届きますか。だれから、何時ごろ、どんな中身ですか。` }];
-      }),
-      ...draft.files.flatMap((f, i) => (basis[`services.${SHARED}.files[${papers.length + i}]`].status === "fact" ? [] : [{ path: `services.${SHARED}.files[${papers.length + i}]`, file: f.path, text: `書類「${f.path}」`, ask: `「${f.path}」にあたる書類は、実際にありますか。どんな欄がありますか。` }])),
-      ...world.actors.flatMap((a, i) => (basis[`actors[${i}].goal`].status === "fact" ? [] : [{ path: `actors[${i}].goal`, actor: a.id, text: `${a.name}の仕事の中身`, ask: `${a.name}の仕事は「${a.goal}」で合っていますか。` }])),
+      ...days.flatMap((s, n) => s.events.flatMap((e, i) => {
+        const k = `${dayKey(n)}events[${i}]`, a = e.action as { subject?: string; from_name?: string };
+        if (!guess(k) && !guess(`${k}.at`)) return [];
+        return [{ path: guess(k) ? k : `${k}.at`, event: e.id, ...(a.subject ? { subject: a.subject } : {}), text: `${e.at} の「${a.subject ?? e.action.kind}」`, ask: guess(k) ? `「${a.subject}」のような連絡は、実際に届きますか。だれから、何時ごろ、どんな中身ですか。` : `「${a.subject}」のような連絡は、何時ごろ届きますか。` }];
+      })),
+      ...files.flatMap((f, i) => (guess(`services.${SHARED}.files[${i}]`) ? [{ path: `services.${SHARED}.files[${i}]`, file: f.path, text: `書類「${f.path}」`, ask: `「${f.path}」にあたる書類は、実際にありますか。どんな欄がありますか。` }] : [])),
+      ...world.actors.flatMap((a, i) => [{ k: "goal", text: a.goal }, ...a.initial_knowledge.map((text, n) => ({ k: `initial_knowledge[${n}]`, text }))].filter((x) => x.k === "goal" || x.text.startsWith(DUTY)).flatMap(({ k, text }) => (guess(`actors[${i}].${k}`) ? [{ path: `actors[${i}].${k}`, actor: a.id, text: `${a.name}の仕事の中身`, ask: `${a.name}の仕事は「${text.replace(DUTY, "")}」で合っていますか。` }] : []))),
     ],
-    cannot: draft.cannot,
+    cannot: [...(old?.cannot ?? []), ...draft.cannot].filter((x, i, xs) => xs.findIndex((y) => y.what === x.what) === i),
+    jobs: jobs.map(({ id, name, day, cannot }) => ({ id, name, day, ...(cannot ? { cannot } : {}) })),
   };
-  put(at("world.yaml"), yaml.world);
-  put(at("scenario.yaml"), yaml.scenario);
+  put(at("world.yaml"), stringify(world));
+  put(at(dayFile(days.length - 1)), stringify(days.at(-1)));
   put(at("basis.json"), JSON.stringify(basis, null, 2));
   put(at("paper.json"), JSON.stringify(paper, null, 2));
+  put(at("jobs.jsonl"), lines(jobs));
   usage.wall_ms = Date.now() - t0;
   const n = (s: string) => Object.values(basis).filter((b) => b.status === s).length;
-  say(`職場を作った: 人 ${world.actors.length}・連絡 ${scenario.events.length}・書類 ${papers.length + draft.files.length}。項目の根拠: 事実 ${n("fact")}・推測 ${n("guess")}（${path.relative(process.cwd(), dir)}）`);
-  return { dir, world, scenario, sources, claims, basis, paper, llm: usage };
+  say(`職場を作った${days.length > 1 ? `（${days.length} つ目の 1 日まで）` : ""}: 人 ${world.actors.length}・連絡 ${days.reduce((x, s) => x + s.events.length, 0)}・書類 ${files.length}・仕事 ${jobs.filter((j) => j.day !== null).length}（まだ動かしていない仕事 ${jobs.filter((j) => j.day === null).length}）。項目の根拠: 事実 ${n("fact")}・推測 ${n("guess")}（${path.relative(process.cwd(), dir)}）`);
+  return { dir, world, scenario: days[0], days, jobs, sources, claims, basis, paper, llm: usage };
 }
 
 /** World の隣に根拠があれば、読み込むときに確かめる。人が直した項目は根拠を「人」に書き換え、根拠の無い項目があれば止める。 */
@@ -396,7 +639,10 @@ export function checkIntakeWorld(worldFile: string, world: World, scenario: Scen
   const dir = path.dirname(path.resolve(worldFile)), file = path.join(dir, "basis.json");
   const old = readObject<Record<string, Basis>>(file), paper = readObject<PaperReport>(path.join(dir, "paper.json"));
   if (!old || !paper) return null;
-  const { basis, missing } = checkBasis(itemsOf(world, scenario), old, true);
+  // 流す Scenario がどの 1 日かは、名前で分かる。ほかの 1 日の根拠は、そのまま残す
+  const days = readDays(dir, world), i = Math.max(0, days.findIndex((s) => s.name === scenario.name));
+  days[i] = scenario;
+  const { basis, missing } = checkBasis(itemsOf(world, days), old, true);
   if (missing.length) throw new ValidationError(`根拠の無い項目がある（${file}）: ${missing.join("、")}`);
   if (JSON.stringify(basis) !== JSON.stringify(old)) put(file, JSON.stringify(basis, null, 2));
   return openGuesses(paper, basis);

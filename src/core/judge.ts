@@ -154,8 +154,9 @@ export function failedTrials(j: RunJudgement) {
   return j.trials.filter(t => t.status === "failed" || t.llm?.error);
 }
 
-export function incomplete(j: RunJudgement) {
-  return !!j.llm?.error || failedTrials(j).length > 0;
+/** 判定が足りないか。trials は、いま Run にある試行の数（後から足した試行も、足りない分に入る）。 */
+export function incomplete(j: RunJudgement, trials = 0) {
+  return !!j.llm?.error || failedTrials(j).length > 0 || j.trials.length < trials;
 }
 
 export function requireJudged(j: RunJudgement) {
@@ -1239,7 +1240,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   const trials = trialStores(store);
   // 成功した判定の明示的なやり直しと、途中失敗からの再開を区別する。
   const prior = readJson<RunJudgement>(opts.outStore ?? store, "judge.json");
-  const resume = prior?.trials && prior.run_dir === store.label && prior.model === model && prior.provider === llm.name && incomplete(prior) ? prior : undefined;
+  const resume = prior?.trials && prior.run_dir === store.label && prior.model === model && prior.provider === llm.name && incomplete(prior, trials.length) ? prior : undefined;
   const results: TrialJudgement[] = new Array(trials.length);
   let next = 0;
   const worker = async () => {
@@ -1270,32 +1271,48 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
     usage.wall_ms += t.llm.wall_ms;
   }
   const valid = results.filter(t => !t.llm.error);
-  const clusters = await clusterFindings(valid, valid.length, valid.length === results.length ? llm : null, usage);
-  // 同じまとまりの中で cause が割れていたら、多数の cause にそろえる（試行ごとの judge.json にも反映する）
-  const aligned = valid.length === results.length && !usage.error && alignClusterCauses(results, clusters);
-  if (aligned) {
-    for (const t of results) {
-      const own = trials[results.indexOf(t)];
-      attachCauseKeys(t, readJsonl<FactBase>(own, "facts.jsonl"), opts.parts.causeHints(worldOf(own)));
-      writeTrialJudgement(t, own, opts.outStore);
-    }
-    attachClusterKeys(results, clusters);
-  }
-  if (valid.length === trials.length && trials.length > 1 && !usage.error) {
-    await recheckClusters(trials, results, clusters, llm, opts.parts, usage);
-    if (usage.error) clusters.length = 0;
-  }
+  const whole = valid.length === trials.length;
+  const clusters: Cluster[] = [];
   let burdens: RunJudgement["burdens"];
-  if (valid.length === trials.length && !usage.error && trials.length && trials.every(hasPace)) {
-    const account = (r: LlmResult) => {
-      usage.calls++;
-      usage.cost_usd += r.costUsd;
-      usage.wall_ms += r.wallMs;
-    };
-    try {
-      burdens = (await findBurdens(trials.map((t) => readWork(t)), llm, account)).map(({ work, ...b }) => ({ ...b, trial: results[work].trial! }));
-    } catch (e) {
-      usage.error = `手間と疲れを調べられなかった（${(e as Error).message}）`;
+  // まとめるのは、同じ Scenario を流した回どうしだけ。違う 1 日に無い仕事の課題を「起きなかった」と数えない
+  const ran = trials.map((t) => readJson<{ name?: string }>(t, "scenario.json")?.name);
+  for (const name of new Set(ran)) {
+    const [stores, own] = [trials.filter((_, i) => ran[i] === name), results.filter((_, i) => ran[i] === name)];
+    // 足した試行の無い 1 日は、前のまとまりをそのまま使う
+    if (resume && !incomplete(resume) && own.every((t) => resume.trials.includes(t))) {
+      clusters.push(...resume.clusters.filter((c) => own.some((t) => t.trial === c.trials[0])));
+      const kept = resume.burdens?.filter((b) => own.some((t) => t.trial === b.trial));
+      if (kept) burdens = [...(burdens ?? []), ...kept];
+      continue;
+    }
+    const judged = own.filter((t) => valid.includes(t));
+    const found = await clusterFindings(judged, judged.length, whole ? llm : null, usage);
+    const last = Math.max(0, ...clusters.map((c) => Number(c.id.slice(1))));
+    if (last) found.forEach((c, i) => (c.id = `c${last + i + 1}`));
+    clusters.push(...found);
+    // 同じまとまりの中で cause が割れていたら、多数の cause にそろえる（試行ごとの judge.json にも反映する）
+    if (whole && !usage.error && alignClusterCauses(own, found)) {
+      own.forEach((t, i) => {
+        attachCauseKeys(t, readJsonl<FactBase>(stores[i], "facts.jsonl"), opts.parts.causeHints(worldOf(stores[i])));
+        writeTrialJudgement(t, stores[i], opts.outStore);
+      });
+      attachClusterKeys(own, found);
+    }
+    if (whole && stores.length > 1 && !usage.error) {
+      await recheckClusters(stores, own, found, llm, opts.parts, usage);
+      if (usage.error) clusters.length = 0;
+    }
+    if (whole && !usage.error && stores.every(hasPace)) {
+      const account = (r: LlmResult) => {
+        usage.calls++;
+        usage.cost_usd += r.costUsd;
+        usage.wall_ms += r.wallMs;
+      };
+      try {
+        burdens = [...(burdens ?? []), ...(await findBurdens(stores.map((t) => readWork(t)), llm, account)).map(({ work, ...b }) => ({ ...b, trial: own[work].trial! }))];
+      } catch (e) {
+        usage.error = `手間と疲れを調べられなかった（${(e as Error).message}）`;
+      }
     }
   }
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;

@@ -44,6 +44,8 @@ export interface Found extends Pick<Issue, "kind" | "work" | "size" | "counted" 
 
 export interface TrialRecord {
   trial: number;
+  /** 流した Scenario の名前。課題の「n 回中」は、同じ Scenario の回だけで数える。 */
+  scenario?: string;
   store: RecordStore;
   steps: ActorStepRecord[];
   facts: FactBase[];
@@ -68,7 +70,8 @@ export function readTrial(store: RecordStore, index: number): TrialRecord {
     if (title?.trim() && url) pages.set(url.split(/[?#]/)[0].replace(/\/$/, ""), title.trim());
   }
   const subject = new Map(trace.productions.flatMap((p) => (p.place.kind === "mail" ? [[p.place.object, topicOf(p.subject ?? "")]] : p.place.kind === "voice" ? [[p.place.object, p.text]] : [])));
-  const people = withOutsiders(trace.people.map(({ id, name, mail }) => ({ id, name, ...(mail ? { mail } : {}) })), readJson(store, "scenario.json"));
+  const scenario = readJson<{ name?: string }>(store, "scenario.json");
+  const people = withOutsiders(trace.people.map(({ id, name, mail }) => ({ id, name, ...(mail ? { mail } : {}) })), scenario);
   /** 名前を引けない人は、その人が送った連絡か、その人に宛てた連絡で指す。 */
   const unnamed = (id: string) => {
     if (!isCode(id)) return id;
@@ -78,7 +81,7 @@ export function readTrial(store: RecordStore, index: number): TrialRecord {
     return mail ? `「${short(topicOf(mail.subject!) || mail.subject!)}」${sent ? "を送った人" : "の宛先"}` : "担当の人";
   };
   return {
-    trial: trace.trial ?? index + 1, store, steps: input.steps, facts: input.facts, trace, flow: buildWorkFlow(trace),
+    trial: trace.trial ?? index + 1, scenario: scenario?.name, store, steps: input.steps, facts: input.facts, trace, flow: buildWorkFlow(trace),
     ...(hasPace(store) ? { work: readWork(store, input, trace) } : {}),
     people,
     name: (id) => personOf(people, id)?.name ?? unnamed(id),

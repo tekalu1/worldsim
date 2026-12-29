@@ -1,4 +1,5 @@
 // Run × N: 同じ World・Scenario の試行を N 回（試行ごとに初期状態から）。試行は別々の Compose project で並べて走らせる。
+// 同じ World の違う 1 日（Scenario）を、1 つの Run に並べることもできる。
 // 書くもの: runs/<id>/trial-01..N/（各試行の記録）と runs/<id>/summary.json。
 import { unsupportedEvents } from "./core/run.ts";
 import { DOCKER_EVENT_KINDS } from "./infra/docker-env.ts";
@@ -10,11 +11,17 @@ import { docker } from "./infra/docker.ts";
 import { projectName } from "./infra/compose.ts";
 import { loadCheckpoint } from "./checkpoint.ts";
 import { needsContainers, resolveWorld, type ResolvedWorld } from "./load.ts";
+import type { Scenario } from "./core/schema.ts";
 import { runSimulation, type RunOptions, type TrialSummary } from "./run.ts";
 
 export interface TrialsOptions extends Omit<RunOptions, "outDir" | "runId" | "trial" | "imagesReady"> {
   outDir: string;
+  /** Scenario ごとの回数。 */
   runs: number;
+  /** scenario のほかに流す、同じ World の違う 1 日。 */
+  more?: Scenario[];
+  /** outDir にもう試行があれば、その後ろに足す。 */
+  append?: boolean;
   /** 同時に走らせる試行の数（省略は空きメモリから決める）。 */
   concurrency?: number;
 }
@@ -65,10 +72,14 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   // 分岐（--from）は Checkpoint の中の World の解決結果をそのまま使う（runSimulation と同じ）
   const rw = o.from ? (JSON.parse(loadCheckpoint(o.from).resolvedWorldJson) as ResolvedWorld) : (o.resolved ?? resolveWorld(o.world, o.baseDir, gitResolveRef));
   const containers = needsContainers(rw.world);
-  const conc = o.concurrency ? { n: Math.max(1, Math.min(o.runs, o.concurrency)), reason: "指定" } : autoConcurrency(o.runs, freeStart, containers ? TRIAL_MEMORY_MB : MEMORY_TRIAL_MB);
-  say(`[runs ${id}] ${o.runs} 試行を ${conc.n} 本ずつ（${conc.reason}）`);
+  const scenarios = [o.scenario, ...(o.more ?? [])], count = scenarios.length * o.runs;
+  const file = path.join(outDir, "summary.json");
+  const before: RunsSummary | undefined = o.append && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
+  const first = Math.max(0, ...(before?.trials.map((t) => t.trial ?? 0) ?? []));
+  const conc = o.concurrency ? { n: Math.max(1, Math.min(count, o.concurrency)), reason: "指定" } : autoConcurrency(count, freeStart, containers ? TRIAL_MEMORY_MB : MEMORY_TRIAL_MB);
+  say(`[runs ${id}] ${count} 試行を ${conc.n} 本ずつ（${conc.reason}）`);
   // 起こせない出来事のある Scenario は、イメージを作る前に止める
-  const bad = unsupportedEvents(o.scenario, { eventKinds: containers ? DOCKER_EVENT_KINDS : new Set() });
+  const bad = scenarios.flatMap((s) => unsupportedEvents(s, { eventKinds: containers ? DOCKER_EVENT_KINDS : new Set() }));
   if (bad.length) throw new Error(`${containers ? "コンテナ" : "コンテナなし"}の実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
   // イメージは 1 回だけ用意する（並べた試行でビルドを重ねない）
   const aborted = () => Boolean(o.signal?.aborted);
@@ -105,13 +116,13 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
     }
   })();
 
-  const results: RunsSummary["trials"] = [];
-  let next = 0;
+  const results: RunsSummary["trials"] = [...(before?.trials ?? [])];
+  let next = first;
   const worker = async () => {
     for (;;) {
       const k = ++next;
       // 中止された後は次を始めない。1 本目だけは、始める前に中止されても記録を残す（Run として開けるように）
-      if (k > o.runs || (k > 1 && aborted())) return;
+      if (k > first + count || (k > 1 && aborted())) return;
       const name = `trial-${String(k).padStart(2, "0")}`;
       const tdir = path.join(outDir, name);
       const runId = `${id}-t${String(k).padStart(2, "0")}`;
@@ -122,7 +133,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
       }
       say(`[runs ${id}] ${name} 開始`);
       try {
-        const s = await runSimulation({ ...o, outDir: tdir, runId, trial: k, imagesReady: true, log: (m) => say(`[${name}] ${m}`) });
+        const s = await runSimulation({ ...o, scenario: scenarios[Math.floor((k - first - 1) / o.runs)], outDir: tdir, runId, trial: k, imagesReady: true, log: (m) => say(`[${name}] ${m}`) });
         const m = JSON.parse(fs.readFileSync(path.join(tdir, "metrics.json"), "utf8"));
         const failed = s.script_failures?.length ? { status: "error" as const, error: `台本の手が失敗: ${s.script_failures.join(" / ").slice(0, 800)}` } : { status: "ok" as const };
         results.push({ ...s, ...failed, completed: m.outcome.completed, completion_min: m.outcome.completion_min });
@@ -167,19 +178,19 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const summary: RunsSummary = {
     run_id: id,
     world: rw.world.name,
-    scenario: o.scenario.name,
-    runs: o.runs,
+    scenario: before?.scenario ?? o.scenario.name,
+    runs: first + count,
     concurrency: conc.n,
     concurrency_reason: conc.reason,
-    wall_ms: Date.now() - t0,
-    ...(aborted() && (results.length < o.runs || results.some((t) => t.stop_reason === "aborted")) ? { stopped: true as const } : {}),
+    wall_ms: Date.now() - t0 + (before?.wall_ms ?? 0),
+    ...(aborted() && (results.length < first + count || results.some((t) => t.stop_reason === "aborted")) ? { stopped: true as const } : {}),
     serial_wall_ms_estimate: results.reduce((x, t) => x + t.wall_ms, 0),
     ...(o.budget ? { budget: { limit_usd: o.budget.limitUsd, spent_usd: Math.round(o.budget.spentUsd * 1e5) / 1e5 } } : {}),
     memory: { host_total_mb: Math.round(os.totalmem() / 2 ** 20), host_free_start_mb: Math.round(freeStart), host_free_min_mb: Math.round(mem.min), containers_peak_mb: mem.peak === null ? null : Math.round(mem.peak), samples: mem.samples },
     trials: results,
     totals,
   };
-  fs.writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+  fs.writeFileSync(file, JSON.stringify(summary, null, 2));
   fs.rmSync(path.join(outDir, ".prep"), { recursive: true, force: true });
   return summary;
 }

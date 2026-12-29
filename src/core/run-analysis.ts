@@ -102,8 +102,8 @@ export function aggregate(runId: string, ms: Metrics[], j: RunJudgement | null, 
     retries_per_trial: ms.map((m) => m.rates.retries),
     actor_blocked_rate: steps ? round(blocked / steps) : null,
     goals: [...new Set(ms.flatMap((m) => m.goals.map((g) => g.name)))].map((name) => {
-      const reached = ms.filter((m) => m.goals.some((g) => g.name === name && g.reached)).length;
-      return { name, reached, n: ms.length, rate: round(reached / ms.length) };
+      const had = ms.flatMap((m) => m.goals.find((g) => g.name === name) ?? []), reached = had.filter((g) => g.reached).length;
+      return { name, reached, n: had.length, rate: round(reached / had.length) };
     }),
     notes_total: ms.reduce((a, m) => a + m.memory.notes, 0),
     reread_ratio: reads ? round(rr / reads) : null,
@@ -153,7 +153,7 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
   if (!trials.length) throw new Error(`試行の記録が無い: ${store.label}`);
   const ms = trials.map((t) => analyzeStore(t));
   const written = o.rejudge ? undefined : readJson<RunJudgement>(store, "judge.json");
-  const j = written && !incomplete(written) ? written : await judgeRun(store, { ...o, ...o.judge() });
+  const j = written && !incomplete(written, trials.length) ? written : await judgeRun(store, { ...o, ...o.judge() });
   const sp = o.specs ? await o.specs(j) : null;
   const runId = store.label.split(/[\\/]/).filter(Boolean).pop() ?? store.label;
   const doubts = o.doubts ? await o.doubts() : readJson<DoubtReport<RuleText>>(store, "doubts.json");
@@ -256,6 +256,11 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   if (folded.length) {
     L.push("", `## 資料にあったほかの困りごと（${folded.length} 件）`, "");
     for (const i of folded) L.push(`- ${i.id}. ${i.title}${(i.paper ?? []).map((p) => `（${p.doc} ${p.at}「${clip(oneLine(p.quote))}」）`).join("")}`);
+  }
+  const waiting = paper?.jobs?.filter((x) => x.day === null) ?? [];
+  if (waiting.length) {
+    L.push("", `## まだ動かしていない仕事（資料にある ${paper!.jobs!.length} 種類のうち ${waiting.length}）`, "");
+    for (const x of waiting) L.push(`- ${x.id}. ${x.name}${x.cannot ? `（動かせなかった: ${oneLine(x.cannot)}）` : ""}`);
   }
   if (paper?.cannot.length) {
     L.push("", "## この模擬では動かせない範囲", "");

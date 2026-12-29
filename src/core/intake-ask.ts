@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { CLAIM_KINDS, type NameUse, type PaperTrouble, type RawClaim, type Source } from "./intake.ts";
 import { askChecked } from "./judge-json.ts";
+import type { Job } from "./intake-jobs.ts";
 import type { LlmProvider, LlmResult } from "./llm.ts";
 
 export type Account = (r: LlmResult) => void;
@@ -74,6 +75,76 @@ export async function isSaid(llm: LlmProvider, pairs: { quotes: string[]; text: 
   return pairs.map((_, i) => ok.get(i)!);
 }
 
+// ---- 仕事に分ける ----
+
+const JobsSchema = z.strictObject({
+  jobs: z.array(z.strictObject({ id: z.string().regex(/^n\d+$/), name: z.string().min(1), who: z.array(z.string().min(1)) })),
+  of: z.array(z.strictObject({ claim: z.string(), job: z.string() })),
+});
+const JOBS = `ある職場の資料から取り出した「仕事とその進め方」の文を、仕事ごとに分けます。
+- 1 つの仕事は、1 つのきっかけ（届いた申請・依頼・連絡、前の仕事の結果、期限、決まった日）で始まり、次に渡せる結果（返事・決定・通知・出来た書類・記録）が 1 つ出た所で終わる。
+- 長い手続きは、結果が出る所ごとに分ける。担当か、きっかけか、結果が違えば、別の仕事にする。1 つの結果を出すための手順・確認・書き方だけの文は、その仕事に入れ、別の仕事にしない。
+- 渡した文の全部を、どれか 1 つの仕事に入れ、of に書く。前からある仕事に合えば、その id を使う。合わなければ jobs に足し、id は n1、n2… とする。前からある仕事は jobs に書かない。
+- name は、何をどうする仕事かが分かる短い文。1 件だけの名前（案件の番号・品名・人や会社の名前・日付）は入れず、その種類の仕事の名前にする。個別の件の文は、その種類の仕事に入れる。who は、文に出てくる、その仕事をする人・頼む人・受け取る人の役割か名前。書いてあるとおりの短い言葉にし、同じ人には同じ言葉を使う。文に無ければ空。`;
+
+/** 仕事の文でない物も混ざっているとき。 */
+const MIXED = `
+渡した文には、決まり・役割・届いた連絡なども混ざっている。だれかがすることを言っている文と、1 つの仕事だけに要る文を、その仕事に入れる。どの仕事にも要る文と、仕事の話ではない文は、of に書かない。`;
+
+/** 仕事の文を、仕事ごとに分ける。前からある仕事には、足りない分だけを足す。答えの無かった文は、返り値に無い。mixed は、仕事の文でない物も渡すとき。 */
+export async function findJobs(llm: LlmProvider, known: Pick<Job, "id" | "name">[], claims: { id: string; text: string }[], account: Account, mixed = false): Promise<z.infer<typeof JobsSchema>> {
+  const prompt = fence([{ title: "前からある仕事", text: known.map((j) => `${j.id} ${j.name}`).join("\n") || "（まだ無い）" }, { title: "仕事とその進め方", text: claims.map((c) => `${c.id} ${c.text}`).join("\n") }]);
+  const r = await ask(llm, "intake-jobs", mixed ? JOBS + MIXED : JOBS, prompt, JobsSchema, account, (v) => {
+    const ids = new Set([...known, ...v.jobs].map((j) => j.id)), bad = v.of.find((x) => !ids.has(x.job));
+    if (bad) throw new Error(`of の仕事 ${bad.job} が、前からある仕事にも jobs にも無い`);
+  });
+  const asked = new Set(claims.map((c) => c.id));
+  return { ...r, of: r.of.filter((x) => asked.has(x.claim)) };
+}
+
+/** 一覧に無い仕事の文に付く印。 */
+export const OTHER = "other";
+const SortSchema = z.strictObject({ of: z.array(z.strictObject({ claim: z.string(), jobs: z.array(z.string()) })) });
+const SORT = `ある職場の資料から取り出した文が、一覧のどの仕事をするときに要るかを答えます。
+渡した文の全部に答える。1 つの文に仕事は 3 つまで、関わりの強い順。どの仕事にも要る文と、仕事の話ではない文は、jobs を空にする。
+文が、だれかがすること（確かめる・審査する・知らせる・公表する・届け出るなど）を言っていて、一覧のどの仕事をしても、それをすることにならないときは、jobs に "${OTHER}" だけを書く。近い仕事があるというだけで、そこに入れない。`;
+
+/** 決まり・役割・期限などの文を、それが要る仕事に付ける。一覧に無い仕事の文は OTHER だけになる。 */
+export async function sortClaims(llm: LlmProvider, jobs: Pick<Job, "id" | "name">[], claims: { id: string; text: string }[], account: Account): Promise<{ claim: string; jobs: string[] }[]> {
+  const prompt = fence([{ title: "仕事の一覧", text: jobs.map((j) => `${j.id} ${j.name}`).join("\n") }, { title: "文", text: claims.map((c) => `${c.id} ${c.text}`).join("\n") }]);
+  const r = await ask(llm, "intake-sort", SORT, prompt, SortSchema, account);
+  const ids = new Set(jobs.map((j) => j.id)), asked = new Set(claims.map((c) => c.id));
+  return r.of.filter((x) => asked.has(x.claim)).map((x) => ({ claim: x.claim, jobs: x.jobs.includes(OTHER) ? [OTHER] : x.jobs.filter((j) => ids.has(j)) }));
+}
+
+const SplitSchema = z.strictObject({ jobs: z.array(z.strictObject({ from: z.string(), name: z.string().min(1), who: z.array(z.string().min(1)), claims: z.array(z.string()).min(1) })) });
+const SPLIT = `ある職場の資料から作った仕事の一覧と、そのうちのいくつかの仕事に付いた文を見ます。1 つの仕事の中に、別の仕事が混ざっていれば取り出します。文の付いた仕事を 1 つずつ、全部の文を見て調べます。
+- 1 つの仕事は、1 つのきっかけで始まり、次に渡せる結果（返事・決定・通知・出来た書類・記録）が 1 つ出た所で終わる。
+- 取り出すのは、だれかがすることで、もとの仕事とは担当・きっかけ・期限・出す物・確かめて決めることのどれかが違うもの。同じ種類の仕事（どれも公表、どれも審査など）でも、対象ごとに期限や出す物や見る条件が違えば、対象ごとに分ける。いつもの流れから外れたとき（変える・止める・また始める・断る・取り消す・違反が分かった）にすることも、いつもの流れとは別の仕事になる。
+- 1 つの文に、別々にすることがいくつも並んでいて、相手か結果がそれぞれ違えば、1 つずつ別の仕事にする（同じ文の番号を、いくつもの仕事に書いてよい）。
+- もとの仕事の結果を出すための手順・条件・確認・書き方・期限は、取り出さない。一覧にもうある仕事も取り出さない。混ざっていなければ、jobs は空にする。
+- from はもとの仕事の id。name は、何をどうする仕事かが分かる短い文で、1 件だけの名前（番号・品名・人や会社の名前・日付）は入れない。who は、文に出てくる、その仕事をする人・頼む人・受け取る人の役割か名前。claims は、その仕事のことを言っている文の番号。`;
+
+/** 1 つにまとまりすぎた仕事から、別の仕事を取り出す。 */
+export async function splitJobs(llm: LlmProvider, known: Pick<Job, "id" | "name">[], of: { id: string; name: string; claims: { id: string; text: string }[] }[], account: Account): Promise<z.infer<typeof SplitSchema>["jobs"]> {
+  const prompt = fence([{ title: "仕事の一覧", text: known.map((j) => `${j.id} ${j.name}`).join("\n") }, ...of.map((j) => ({ title: `${j.id} ${j.name}`, text: j.claims.map((c) => `${c.id} ${c.text}`).join("\n") }))]);
+  const r = await ask(llm, "intake-split", SPLIT, prompt, SplitSchema, account);
+  return r.jobs.flatMap((x) => {
+    const mine = of.find((j) => j.id === x.from)?.claims.filter((c) => x.claims.includes(c.id)).map((c) => c.id) ?? [];
+    return mine.length ? [{ ...x, claims: mine }] : [];
+  });
+}
+
+const SameSchema = z.strictObject({ same: z.array(z.array(z.string()).min(2)) });
+const SAME = `ある職場の仕事の一覧を見て、言い方が違うだけで同じ仕事を指しているものを、id の組で書きます。
+同じ人が、同じきっかけで、同じ結果を出すものだけを組にする。一方が他方の一部・前後の段・対象の違う似た仕事なら、組にしない。無ければ空にする。`;
+
+/** 言い方が違うだけの、同じ仕事の組。 */
+export async function sameJobs(llm: LlmProvider, jobs: Pick<Job, "id" | "name" | "who">[], account: Account): Promise<string[][]> {
+  const r = await ask(llm, "intake-same", SAME, fence([{ title: "仕事の一覧", text: jobs.map((j) => `${j.id} ${j.name}${j.who.length ? `（${j.who.join("・")}）` : ""}`).join("\n") }]), SameSchema, account);
+  return r.same.map((g) => g.filter((id) => jobs.some((j) => j.id === id)));
+}
+
 // ---- 組み立てる ----
 
 const id = z.string().regex(/^[a-z][a-z0-9_]*$/);
@@ -89,7 +160,8 @@ export const DraftSchema = z.strictObject({
   stop: Timed,
   files: z.array(z.strictObject({ path: z.string().regex(/^[^\\/:]+$/), content: z.string().min(1), ...ground })),
   events: z.array(z.strictObject({ kind: z.enum(["mail", "absence", "return"]), time: Timed, sender: z.string(), sender_name: z.string(), to: z.array(z.string()), subject: z.string(), body: z.string(), ...ground })).min(1).max(20),
-  tasks: z.array(z.strictObject({ name: z.string().min(1), done: z.strictObject({ sender: z.string(), to: z.string(), words: z.array(z.string()) }), ...ground })).min(1),
+  jobs: z.array(z.strictObject({ id: z.string(), cannot: z.string() })),
+  tasks: z.array(z.strictObject({ job: z.string(), name: z.string().min(1), done: z.strictObject({ sender: z.string(), to: z.string(), words: z.array(z.string()) }), ...ground })).min(1),
   cannot: z.array(z.strictObject({ what: z.string(), why: z.string() })),
   conflicts: z.array(z.strictObject({ text: z.string(), from: z.array(z.string()).min(2) })),
 });
@@ -104,27 +176,58 @@ const BUILD = `あなたは、ある職場の資料と、そこから言える�
 - place: みんなの居る部屋を 1 つ。
 - start と stop: 模擬する時間の始まりと終わり。連絡が届いてから仕事が最後まで進む、2〜3 時間の一続きにする。
 - 資料のうち「共有フォルダーに置く」と付いたものは、原文のまま自動で置かれる。files には、仕事に要るのに資料に無い書類だけを書く（空の様式や一覧など。無ければ空）。拡張子は .md .txt .csv。
-- events: その日に届く連絡（kind は mail）。sender と to は people の id。職場の外の人なら sender に好きな id を書き、sender_name に名前を書く。本文は、送る人が実際に書くとおりの文にする。ここに置いた連絡は自動で届くので、送る人の goal に、それを送る仕事を書かない。仕事が最後まで進むだけの連絡を、その時間の中に置く。件数や時刻が資料にあれば、それに合わせる。人の留守（absence と return。to に 1 人の id）は、今日の留守が資料に書いてあるときだけ。
-- tasks: 今日の仕事。done は、それが済んだと言える連絡の送り手と受け手（people の id か、外の人の id。決まらなければ空の文字）と、本文に必ず入る短い言葉（無ければ空の並び）。
+- events: その日に届く連絡（kind は mail）。sender と to は people の id。職場の外の人なら sender に好きな id を書き、sender_name に名前を書く。本文は、送る人が実際に書くとおりの文にする。添えた・出した・置いたと書く書類や、仕事をするのに見る記録は、要る中身を本文か files に書く（中身の無い書類のことを書かない）。ここに置いた連絡は自動で届くので、送る人の goal に、それを送る仕事を書かない。仕事が最後まで進むだけの連絡を、その時間の中に置く。件数や時刻が資料にあれば、それに合わせる。人の留守（absence と return。to に 1 人の id）は、今日の留守が資料に書いてあるときだけ。
+- jobs: 「今日の仕事」の一覧の全部を id で書く。どの仕事も、資料にある実際の件か、資料に合う例の 1 件で、今日動かす。日数のかかる仕事は、今日進む分を動かす。押印・画面での登録・訪問のように一部だけができない仕事は、その部分を下の cannot に書き、残りを動かす。動かす仕事は、jobs の cannot を空にする。中身のほとんどがメール・ファイル・声ではできない仕事だけ、動かさずに、jobs の cannot に理由を書く。一覧に無い仕事は、今日には入れない。
+- tasks: 今日の仕事を、済んだと言える区切りごとに。job は、もとの「今日の仕事」の id。done は、それが済んだと言える連絡の送り手と受け手（people の id か、events に出てくる外の人の id。events に出てこない相手や、決まらないときは空の文字）と、本文に必ず入る短い言葉（無ければ空の並び）。
 - cannot: メール・ファイル・声では動かせない仕事（紙の受け渡し・電話・専用の画面・体を使う作業）と、その理由。
 - conflicts: 2 つの資料の食い違い。職場には日付の新しい方を使い、ここに両方の番号と、何が食い違っているかだけを書く。無ければ空。`;
 
-export interface BuildInput { sources: (Pick<Source, "id" | "title" | "date" | "type"> & { text: string; shared: boolean })[]; claims: { id: string; kind: string; text: string }[]; date: string }
+const MORE = `
+この職場の、別の 1 日はもう出来ている。同じ職場の、続きではない別の 1 日を足す。
+- name・place は「もうある職場」と同じにする。people には、今日の仕事に要る人だけを書く。もう居る人は、同じ id と名前と役割で書く。足りない人だけを、新しい id で足す。
+- goal は、その人の今日の分の受け持ちだけを「〜が届いたら、〜する」の形で書く。knows は、もう居る人がまだ知らないことだけ。メールアドレスと部屋のことは自動で付くので、書かない。
+- files には、「もうある職場」に無い書類だけを書く。`;
+/** 1 日がいくつもある職場では、人は連絡で動き出す。ほかの日の仕事を、その日に始めさせない。 */
+const MANY = `
+この職場には、ほかの仕事をする別の 1 日も作る。人と、その goal は、どの日でも同じ物を使う。
+- name は、職場そのものの名前（部署や窓口の名前など）にする。今日の仕事の名前は入れない。
+- waits は全員 true にする。自分から始める仕事にも、始めるきっかけになる連絡（依頼・問い合わせ・催促・予定の知らせ）を events に置く。
+- goal は、今日の分の受け持ちを「〜が届いたら、〜する」の形で書く。`;
+
+export interface BuildInput {
+  sources: { title: string; date: string | null; text: string; shared: boolean }[];
+  /** 長いので中身を渡さない、共有フォルダーの書類。 */
+  named: string[];
+  claims: { id: string; kind: string; text: string }[];
+  jobs: Pick<Job, "id" | "name" | "who" | "claims">[];
+  date: string;
+  /** ほかの 1 日も作る。 */
+  many: boolean;
+  /** もう出来ている職場。 */
+  place?: { name: string; room: string; people: { id: string; name: string; role: string; goal: string; knows: string[] }[]; files: string[] };
+}
 
 /** 設定の下書き。渡すのは、職場の中で回っている資料と、困りごとを除いた言えることだけ。名前は架空にしてある。 */
 export async function buildOffice(llm: LlmProvider, input: BuildInput, account: Account, check: (d: Draft) => void): Promise<Draft> {
+  const { place } = input;
   const known = new Set(input.claims.map((c) => c.id));
   const blocks = [
     ...input.sources.map((s) => ({ title: `${s.title}（${s.date ?? "日付なし"}${s.shared ? "、共有フォルダーに置く" : ""}）`, text: s.text })),
+    ...(input.named.length ? [{ title: "共有フォルダーに置く、ほかの書類の名前", text: input.named.join("\n") }] : []),
     { title: "言えることの一覧", text: input.claims.map((c) => `${c.id} [${c.kind}] ${c.text}`).join("\n") },
+    ...(place ? [{ title: "もうある職場", text: `name: ${place.name}\nplace: ${place.room}\n${place.people.map((p) => `人 ${p.id}: ${p.name}（${p.role}）\n  goal: ${p.goal}${p.knows.map((k) => `\n  knows: ${k}`).join("")}`).join("\n")}\n足した書類: ${place.files.join("、") || "無し"}` }] : []),
+    { title: "今日の仕事", text: input.jobs.map((j) => `${j.id} ${j.name}${j.who.length ? `（${j.who.join("・")}）` : ""}: ${j.claims.filter((c) => known.has(c)).join(" ")}`).join("\n") },
   ];
-  return ask(llm, "intake-build", BUILD, `${fence(blocks)}\n\n模擬する日は ${input.date}。`, DraftSchema, account, (d) => {
+  return ask(llm, "intake-build", `${BUILD}${input.many ? MANY : ""}${place ? MORE : ""}`, `${fence(blocks)}\n\n模擬する日は ${input.date}。`, DraftSchema, account, (d) => {
     const grounds = [...d.people, ...d.people.flatMap((p) => [p.goal, ...p.knows]), d.place, d.start, d.stop, ...d.files, ...d.events, ...d.events.map((e) => e.time), ...d.tasks];
     for (const g of grounds) {
       const bad = g.from.find((c) => !known.has(c));
       if (bad) throw new Error(`from の ${bad} は一覧に無い`);
       if (!g.from.length && !g.guess.trim()) throw new Error(`from も guess も空の項目がある: ${JSON.stringify(g).slice(0, 120)}`);
     }
+    for (const { id } of input.jobs) if (!d.tasks.some((t) => t.job === id) && !d.jobs.find((j) => j.id === id)?.cannot.trim()) throw new Error(`今日の仕事 ${id} が、tasks にも、jobs の cannot にも無い`);
+    const other = d.tasks.find((t) => !input.jobs.some((j) => j.id === t.job));
+    if (other) throw new Error(`tasks の job ${other.job} は、今日の仕事に無い`);
     check(d);
   });
 }

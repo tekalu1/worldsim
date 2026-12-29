@@ -6,6 +6,7 @@ import path from "node:path";
 import { parseDocument } from "yaml";
 import { checkBasis, fixesOf, IntakeError, itemsOf, openGuesses, originalNames, type Basis, type Claim, type Fix, type PaperReport, type Progress, type Source, type SourceField } from "./core/intake.ts";
 import type { ReadResult } from "./core/intake-ask.ts";
+import type { Job } from "./core/intake-jobs.ts";
 import { parseClock, type Scenario, type World } from "./core/schema.ts";
 import { loadScenario, loadWorld, parseScenario, parseWorld } from "./load.ts";
 import { fileText, UnreadError } from "./read-text.ts";
@@ -19,8 +20,10 @@ export interface IntakeState {
   progress: Progress;
   sources: Source[];
   claims: Claim[];
-  /** 出来た職場。まだ無いか、手で直している途中で読めなければ null。edited: 人が直したので、作り直しでは上書きしない。 */
-  place: null | { world: World; scenario: Scenario; basis: Record<string, Basis>; paper: PaperReport; fixes: Fix[]; edited: boolean };
+  /** 資料にある仕事の全部。先に動かす順。day が null の物は、まだ動かしていない。 */
+  jobs: Job[];
+  /** 出来た職場。まだ無いか、手で直している途中で読めなければ null。scenario は 1 つ目の 1 日。edited: 人が直したので、作り直しでは上書きしない。 */
+  place: null | { world: World; scenario: Scenario; days: Scenario[]; basis: Record<string, Basis>; paper: PaperReport; fixes: Fix[]; edited: boolean };
 }
 
 export const DEFAULT_BASE = path.join(".worldsim", "intake");
@@ -60,7 +63,7 @@ const running = (p: Progress | undefined): boolean => {
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
 };
-function idle(dir: string): Progress | undefined {
+export function idle(dir: string): Progress | undefined {
   const p = readObject<Progress>(path.join(dir, "progress.json"));
   if (running(p)) throw new IntakeError("busy", `取り込みの途中: ${dir}`);
   return p;
@@ -113,14 +116,25 @@ export async function gather(folder: string, dir: string, to: string | null, mod
 
 // ---- 読む ----
 
+/** 1 日のファイル（i は 0 から）。 */
+export const dayFile = (i: number) => (i ? `scenario-${i + 1}.yaml` : "scenario.yaml");
+
+/** 置き場にある 1 日の全部。 */
+export function readDays(dir: string, world: World): Scenario[] {
+  const out: Scenario[] = [];
+  while (fs.existsSync(path.join(dir, dayFile(out.length)))) out.push(loadScenario(path.join(dir, dayFile(out.length)), world));
+  return out;
+}
+
 function loadPlace(dir: string): NonNullable<IntakeState["place"]> | null {
   const at = (f: string) => path.join(dir, f);
   const old = readObject<Record<string, Basis>>(at("basis.json")), paper = readObject<PaperReport>(at("paper.json"));
   if (!old || !paper) return null;
-  const { world } = loadWorld(at("world.yaml")), scenario = loadScenario(at("scenario.yaml"), world);
-  const { basis, missing } = checkBasis(itemsOf(world, scenario), old, true);
+  const { world } = loadWorld(at("world.yaml")), days = readDays(dir, world);
+  if (!days.length) return null;
+  const { basis, missing } = checkBasis(itemsOf(world, days), old, true);
   if (missing.length) return null;
-  return { world, scenario, basis, paper: openGuesses(paper, basis), fixes: fixesOf(world, scenario, basis), edited: Object.keys(basis).length !== Object.keys(old).length || Object.values(basis).some((b) => b.by === "person") };
+  return { world, scenario: days[0], days, basis, paper: openGuesses(paper, basis), fixes: fixesOf(world, days, basis), edited: Object.keys(basis).length !== Object.keys(old).length || Object.values(basis).some((b) => b.by === "person") };
 }
 
 /** 人が直した職場か。直しの途中で読めないものも、直したうちに入れる。 */
@@ -143,7 +157,7 @@ export function readIntake(dir: string): IntakeState | null {
   } catch {
     /* 手で直している途中 */
   }
-  return { name: path.basename(dir), dir, progress: p.state === "running" && !running(p) ? { ...p, state: "stopped", reading: [], pid: null } : p, sources: readLines(at("sources.jsonl")), claims: readLines(at("claims.jsonl")), place };
+  return { name: path.basename(dir), dir, progress: p.state === "running" && !running(p) ? { ...p, state: "stopped", reading: [], pid: null } : p, sources: readLines(at("sources.jsonl")), claims: readLines(at("claims.jsonl")), jobs: readLines(at("jobs.jsonl")), place };
 }
 
 /** 職場の人の id → 資料に書いてあった名前。手元の画面に並べて見せるためだけの物で、World・Scenario・Run の記録・AI へ送る文には入れない。 */
@@ -200,13 +214,13 @@ export function setValue(dir: string, key: string, value: string): IntakeState {
   idle(dir);
   const at = (f: string) => path.join(dir, f), now = loadPlace(dir);
   if (!now) throw new IntakeError("bad_value", "職場がまだ無い");
-  const m = /^(?:(start|stop)|events\[(\d+)\]\.at|actors\[(\d+)\]\.goal)$/.exec(key), v = value.trim();
+  const m = /^(?:(?:day(\d+)\.)?(?:(start|stop)|events\[(\d+)\]\.at)|actors\[(\d+)\]\.goal)$/.exec(key), v = value.trim();
   if (!m || !now.basis[key]) throw new IntakeError("bad_value", `ここでは直せない項目: ${key}`);
-  const goal = m[3] !== undefined, name = goal ? "world.yaml" : "scenario.yaml";
+  const [, dayNo, edge, event, actor] = m, goal = actor !== undefined, day = Number(dayNo ?? 1) - 1, name = goal ? "world.yaml" : dayFile(day);
   if (goal ? !v : !CLOCK.test(v)) throw new IntakeError("bad_value", goal ? "文が空" : `時刻は 09:30 の形: ${value}`);
   const doc = parseDocument(fs.readFileSync(at(name), "utf8"));
-  doc.setIn(m[1] ? (m[1] === "stop" ? ["stop", "at"] : ["start"]) : goal ? ["actors", Number(m[3]), "goal"] : ["events", Number(m[2]), "at"], v);
-  let { world, scenario } = now;
+  doc.setIn(edge ? (edge === "stop" ? ["stop", "at"] : ["start"]) : goal ? ["actors", Number(actor), "goal"] : ["events", Number(event), "at"], v);
+  let { world } = now, scenario = now.days[day];
   try {
     if (goal) world = parseWorld(doc.toJS());
     else scenario = parseScenario(doc.toJS(), world);
@@ -217,7 +231,7 @@ export function setValue(dir: string, key: string, value: string): IntakeState {
   if (stop <= start) throw new IntakeError("bad_value", "終わりは、始まりより後にする");
   const out = scenario.events.find((e) => e.at && (parseClock(e.at) < start || parseClock(e.at) >= stop));
   if (out) throw new IntakeError("bad_value", `${out.at} に起きることが、${scenario.start}〜${scenario.stop.at} の外になる`);
-  const { basis } = checkBasis(itemsOf(world, scenario), now.basis, true);
+  const { basis } = checkBasis(itemsOf(world, now.days.with(day, scenario)), now.basis, true);
   basis[key] = { ...basis[key], status: "fact", by: "person" };
   put(at(name), String(doc));
   put(at("basis.json"), JSON.stringify(basis, null, 2));

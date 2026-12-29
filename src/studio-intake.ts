@@ -68,8 +68,8 @@ export function intakeApi(base: string) {
       error: p.error ? { code: p.error.code, message: hide(p.error.message) } : null,
       sources: s.sources.map(({ at: _at, sha256: _sha, ...x }) => x),
       claims: s.claims,
-      // 1 日は並びで渡す。今の取り込みが作るのは 1 つ。names は人の id → 資料の中の名前で、world には混ぜない
-      place: s.place && { world: s.place.world, names: readOriginals(s), days: [s.place.scenario], basis: s.place.basis, paper: s.place.paper, fixes: s.place.fixes, edited: s.place.edited },
+      // names は人の id → 資料の中の名前で、world には混ぜない
+      place: s.place && { world: s.place.world, names: readOriginals(s), days: s.place.days, basis: s.place.basis, paper: s.place.paper, fixes: s.place.fixes, edited: s.place.edited },
     };
   }
 
@@ -77,7 +77,7 @@ export function intakeApi(base: string) {
   const list = () =>
     listIntakes(base).map((s) => ({
       name: s.name, title: s.place?.world.name ?? null, state: s.progress.state, read: s.progress.read.length, total: s.progress.total, files: s.sources.length,
-      own: own(s.dir, s), updated: Date.parse(s.progress.updated), days: s.place ? [{ name: s.place.scenario.name }] : [],
+      own: own(s.dir, s), updated: Date.parse(s.progress.updated), days: s.place?.days.map((d) => ({ name: d.name })) ?? [],
     }));
 
   function create(): { name: string } {

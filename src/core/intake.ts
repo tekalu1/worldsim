@@ -1,4 +1,5 @@
 // 職場の資料から言えることを並べ、事実か推測かを決める所。AI の返事はここを通ってから使う（AI への聞き方は intake-ask.ts、置き場は src/intake.ts）。
+import type { Job } from "./intake-jobs.ts";
 import { parseClock, type Scenario, type World } from "./schema.ts";
 import { wordsAt } from "./shows.ts";
 
@@ -26,7 +27,7 @@ export interface Source {
   unread?: { code: UnreadCode; message: string };
 }
 export type SourceField = "type" | "about" | "use" | "date";
-/** kind: まだ読めない種類 / old: 古い形 / recording: 録音・動画のまま / encoding: UTF-8 の文章ではない / empty / too_long。 */
+/** kind: まだ読めない種類 / old: 古い形 / recording: 録音・動画のまま / encoding: UTF-8 の文章ではない / empty / too_long: 前に作った置き場にだけある。 */
 export type UnreadCode = "kind" | "old" | "recording" | "encoding" | "empty" | "too_long";
 
 export const CLAIM_KINDS = ["person", "role", "task", "message", "document", "rule", "time", "place", "trouble"] as const;
@@ -125,8 +126,15 @@ export function masker(names: Record<string, string>): (text: string) => string 
 /** 職場の項目 1 つの根拠。text は、組み立てたときの項目の中身（後で人が直したかを見る）。 */
 export interface Basis { text: string; status: Status; /** 言えること・資料の id。 */ from: string[]; why?: string; by: "ai" | "person" }
 
-/** World・Scenario の、根拠の要る項目。 */
-export function itemsOf(world: World, scenario: Scenario): Record<string, string> {
+/** 1 日ごとの項目のパスの頭。1 つ目には付けない（i は 0 から）。 */
+export const dayKey = (i: number) => (i ? `day${i + 1}.` : "");
+
+/** World と、1 日ごとの Scenario の、根拠の要る項目。 */
+export function itemsOf(world: World, days: Scenario[]): Record<string, string> {
+  return Object.assign(worldItems(world), ...days.map((s, i) => Object.fromEntries(Object.entries(dayItems(world, s)).map(([k, v]) => [dayKey(i) + k, v]))));
+}
+
+function worldItems(world: World): Record<string, string> {
   const out: Record<string, string> = {};
   world.actors.forEach((a, i) => {
     out[`actors[${i}]`] = `${a.name}（${a.role}）がいる`;
@@ -137,6 +145,11 @@ export function itemsOf(world: World, scenario: Scenario): Record<string, string
   world.topology.locations.forEach((l, i) => (out[`topology.locations[${i}]`] = `場所: ${l.name}${l.description ? `（${l.description}）` : ""}`));
   for (const [id, s] of Object.entries(world.infrastructure.services)) (((s as { files?: { path: string; content?: string }[] }).files) ?? []).forEach((f, i) => (out[`services.${id}.files[${i}]`] = `書類「${f.path}」\n${f.content ?? ""}`));
   (world.work_time ?? []).forEach((w, i) => (out[`work_time[${i}]`] = `「${w.name}」に ${w.minutes} 分かかる`));
+  return out;
+}
+
+function dayItems(world: World, scenario: Scenario): Record<string, string> {
+  const out: Record<string, string> = {};
   out.start = `仕事は ${scenario.start} に始まる`;
   out.stop = `仕事は ${scenario.stop.at} に終わる`;
   (scenario.goals ?? []).forEach((g, i) => (out[`goals[${i}]`] = `仕事: ${g.name}`));
@@ -192,6 +205,8 @@ export interface PaperReport {
   guesses: { text: string; ask: string; /** basis のパス。 */ path: string; event?: string; /** 連絡の件名。 */ subject?: string; file?: string; actor?: string }[];
   /** 今の模擬では動かせない仕事。 */
   cannot: { what: string; why: string }[];
+  /** 資料にある仕事の全部。先に動かす順。day が null の物は、まだ動かしていない。 */
+  jobs?: Pick<Job, "id" | "name" | "day" | "cannot">[];
   /** 困りごと → 動かして見つけた課題の題。評価が終わった後に付ける。 */
   matches?: { trouble: string; issue: string | null }[];
 }
@@ -236,6 +251,8 @@ export interface Progress {
   to: string | null;
   /** 読める資料の字数の合計。 */
   chars: number;
+  /** 組み立てた 1 日の数と、作る数。 */
+  days?: { made: number; total: number };
   started: string | null;
   updated: string;
   /** 動かしている処理。 */
@@ -246,16 +263,20 @@ export interface Progress {
 /** 人が直せる推測。 */
 export interface Fix { /** basis のパス。 */ path: string; label: string; input: "clock"; value: string; why: string; /** 一緒に変わる項目のパス。 */ touches: string[]; by: "ai" | "person" }
 
-/** 推測で置いた時刻。届く連絡（早い順）・終わり・始まりの順。人が決めた物も、同じ所に残す。 */
-export function fixesOf(world: World, scenario: Scenario, basis: Record<string, Basis>): Fix[] {
+/** 推測で置いた時刻。1 日ごとに、届く連絡（早い順）・終わり・始まりの順。人が決めた物も、同じ所に残す。 */
+export function fixesOf(world: World, days: Scenario[], basis: Record<string, Basis>): Fix[] {
+  return days.flatMap((s, i) => dayFixes(world, s, dayKey(i), basis));
+}
+
+function dayFixes(world: World, scenario: Scenario, day: string, basis: Record<string, Basis>): Fix[] {
   const mails = scenario.events.flatMap((e, i) => (e.at && e.action.kind === "mail" ? [{ e, i, at: e.at }] : [])).sort((a, b) => parseClock(a.at) - parseClock(b.at));
   const all: Omit<Fix, "why" | "by" | "input">[] = [
     ...mails.map(({ e, i, at }) => {
       const { subject, to } = e.action as { subject?: string; to?: string[] };
-      return { path: `events[${i}].at`, label: subject ?? e.id, value: at, touches: [`events[${i}]`, ...world.actors.flatMap((a, n) => (to?.some((x) => x.split("@")[0] === a.id) ? [`actors[${n}]`] : []))] };
+      return { path: `${day}events[${i}].at`, label: subject ?? e.id, value: at, touches: [`${day}events[${i}]`, ...world.actors.flatMap((a, n) => (to?.some((x) => x.split("@")[0] === a.id) ? [`actors[${n}]`] : []))] };
     }),
-    { path: "stop", label: "終わり", value: scenario.stop.at!, touches: [] },
-    { path: "start", label: "始まり", value: scenario.start, touches: [] },
+    { path: `${day}stop`, label: "終わり", value: scenario.stop.at!, touches: [] },
+    { path: `${day}start`, label: "始まり", value: scenario.start, touches: [] },
   ];
   return all.flatMap((f) => {
     const b = basis[f.path];
