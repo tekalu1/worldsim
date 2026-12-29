@@ -13,6 +13,7 @@ import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
 import { causeKeysOfFindings, extractCauseKey, type CauseHints, type CauseKey } from "./cause-key.ts";
 import { RECORD_VERSION } from "./analyze.ts";
+import { withoutIds, withOutsiders, type Named } from "./names.ts";
 import { formatLongDate } from "./schema.ts";
 import type { WorldParts } from "./parts.ts";
 import { readJson, readJsonl, subStore, writeJson, type RecordStore } from "./store.ts";
@@ -860,7 +861,8 @@ export async function judgeTrial(store: RecordStore, llm: LlmProvider, modelName
   const meta: any = readJson(store, "run_meta.json") ?? {};
   if (meta.run_id !== undefined && meta.record_version !== RECORD_VERSION) throw new Error(`${store.label}: この記録は古い形（版 ${meta.record_version ?? 1}）で、この版の WorldSim（版 ${RECORD_VERSION}）では読めない。もう一度 Run してください`);
   const world = worldOf(store);
-  const people = (world?.actors ?? []).map((a: any) => `- ${a.id}: ${a.name}（${a.role}）目的: ${a.goal}`).join("\n");
+  const known = peopleOf(store, world);
+  const people = [...(world?.actors ?? []).map((a: any) => `- ${a.id}: ${a.name}（${a.role}）目的: ${a.goal}`), ...known.flatMap((p) => (p.outside ? [`- ${p.name} <${p.id}>: 連絡だけが届く人`] : []))].join("\n");
   const { rows, screens } = timelineWithScreens(store, world, opts.parts, facts, steps);
   const { text: timeline, compressed } = renderTimeline(rows);
   const input = { rows_total: rows.length, compressed, chars: timeline.length };
@@ -1038,6 +1040,10 @@ ${text}
     out.visual = visual;
   }
   attachCauseKeys(out, facts, opts.parts.causeHints(world));
+  for (const f of out.findings) {
+    for (const k of SHOWN) if (f[k]) f[k] = withoutIds(known, f[k]);
+    for (const a of f.asks ?? []) a.text = withoutIds(known, a.text);
+  }
   out.fixes = { severity_changed: severityChanged, cause_changed: visual.changed + causeChanged, ...(visual.changed ? { visual_changed: visual.changed } : {}), ...regrouped };
   out.llm.cost_usd = Math.round(out.llm.cost_usd * 1e5) / 1e5;
   out.status = out.llm.error ? "failed" : "ok";
@@ -1045,11 +1051,17 @@ ${text}
   return out;
 }
 
+/** 画面にそのまま出す文。人は、id ではなく名前で書く。 */
+const SHOWN = ["title", "observed", "actor_view", "impact", "root_cause", "fix"] as const;
+
+/** 記録に出てくる人（模擬で動かした人と、連絡だけが届く人）。 */
+const peopleOf = (store: RecordStore, world: any): Named[] =>
+  withOutsiders((world?.actors ?? []).map((a: any) => ({ id: String(a.id), name: String(a.name), mail: world?.infrastructure?.workstations?.[a.workstation]?.mail as string | undefined })), readJson(store, "scenario.json"));
+
 /** 人をまたいだ用件の流れ。人が 1 人だけ・やり取りが無いときは undefined（仕事の流れを別に見ない）。 */
 function workFlowOf(store: RecordStore, world: any, facts: FactBase[], steps: ActorStepRecord[]): WorkFlow | undefined {
-  const actors: any[] = world?.actors ?? [];
-  if (actors.length < 2) return undefined;
-  const people = actors.map((a) => ({ id: String(a.id), name: String(a.name), mail: world?.infrastructure?.workstations?.[a.workstation]?.mail as string | undefined }));
+  const people = peopleOf(store, world).filter((p) => !p.outside);
+  if (people.length < 2) return undefined;
   const scenario: any = readJson(store, "scenario.json");
   const flow = buildWorkFlow(buildWorkTrace({ store, people, facts, steps, events: scenario?.events }));
   return hasExchange(flow) ? flow : undefined;
@@ -1063,6 +1075,7 @@ const CLUSTER_SYSTEM = `あなたは業務ソフトの使いやすさを調べ�
 別々の回で見つかった「同じ摩擦」（原因が同じで、1 つの直しで両方が消えるもの）を 1 つのまとまりにしてください。
 - 1 つの摩擦は、ちょうど 1 つのまとまりに入れる。似ているだけで原因が違うもの（直し方が違うもの）は、同じ画面・同じ時間でも分ける。起き方が違っても、原因と直しが同じならまとめる。
 - 同じ回の中の 2 件は、別の摩擦として確かめてあるので、同じまとまりに入れない。
+- title は、入れた全部の回でそのまま本当になることだけを言う。一部の回にしか無かったこと・記録で確かめられない推測は入れない。
 答えは JSON だけ: {"clusters":[{"title":"まとまりの短い名前","members":["t1-0","t2-3"]}]}`;
 
 /** 試行をまたいで同じ摩擦をまとめる。LLM が使えないとき・答えが壊れているときは signature の一致でまとめる。 */
@@ -1219,7 +1232,7 @@ export async function recheckMissing(stores: RecordStore[], results: TrialJudgem
     if (!missing.length) continue;
     const questions = missing.map(cluster => {
       const findings = cluster.members.flatMap(m => results.find(t => t.trial === m.trial)?.findings[m.index] ?? []);
-      return { key: cluster.id, title: cluster.title, description: describeIssue([{ cluster, findings }]) };
+      return { key: cluster.id, title: cluster.title, description: `${describeIssue([{ cluster, findings }])}\n（題が言うことが、この記録でもそのまま本当で、仕事にも同じ困りごとが起きたときだけ occurred を true にする。題の人や物が違うとき・困りごとが起きずに済んだときは false）` };
     });
     const check = await recheckTrial(store, questions, llm, parts, questions.length);
     usage.calls += check.llm.calls;
