@@ -18,7 +18,7 @@ const shows = array(object({ fact: str, quote: str, key: str, lacks: str,
 const checks = object({
   rules: array(object({ rule: str, requires: str, actual: str, ok: bool })),
   handoffs: array(object({ what: str, times: str, missed: str })),
-  knowledge: array(object({ what: str, holder: str, written: str })),
+  knowledge: array(object({ what: str, holder: str, written: str, held_up: str })),
   repeated: array(object({ what: str, who: str, added: str })),
 });
 

@@ -4,6 +4,7 @@ import { defaultParts } from "../src/parts/index.ts";
 import { fsStore } from "../src/store-fs.ts";
 import { collectScreens, screenDifference, screenFinding } from "../src/core/screen-review.ts";
 import { SCREEN_CHANGE_LIMIT } from "../src/core/judge.ts";
+import { recheckTrial } from "../src/core/recheck.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -483,11 +484,12 @@ test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別�
   fs.writeFileSync(path.join(d, "facts.jsonl"), facts.map((f) => JSON.stringify(f)).join("\n") + "\n");
   fs.writeFileSync(path.join(d, "actors.jsonl"), steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
   const world = {
-    actors: ["tanaka", "sato"].map((id) => ({ id, name: id, role: "r", goal: "g", workstation: `pc-${id}` })),
+    actors: ["tanaka", "sato"].map((id) => ({ id, name: id, role: "r", goal: "g", workstation: `pc-${id}`, ...(id === "sato" ? { constraints: ["10 時までに返す"], initial_knowledge: ["会議室の鍵の番号は 7"] } : {}) })),
     infrastructure: { services: {}, workstations: { "pc-tanaka": { mail: "tanaka@x.test" }, "pc-sato": { mail: "sato@x.test" } } },
   };
   fs.writeFileSync(path.join(d, "resolved_world.json"), JSON.stringify({ world }));
   const llm = new ScriptedProvider({
+    recheck: [{ checks: [] }],
     "judge-work": [{ findings: [judged({ cause: undefined, work_process_kind: "waiting_for_confirmation", evidence: { facts: ["f0001", "f0002"] }, steps: [], root_cause: "確認が要る", fix: "要らなくする" })] }],
     "judge-verify": [{ reviews: [{ i: 0, verdict: "keep" }] }],
   });
@@ -511,6 +513,13 @@ test("judgeTrial: 人のやり取りがある記録は、仕事の流れを別�
   assert.equal(j.findings[0].root_cause, "確認が要る");
   assert.deepEqual(j.findings[0].steps, [1, 41], "手を書き落とした候補は、根拠の事実が起きた手で補う");
   assert.equal(j.findings[0].cause_key?.basis, "fallback", "仕事の課題は言葉の規則で束ねない");
+  // 仕事の前から本人が知っていることは時系列に出ないので、どの段にも、誰のものか分かる形で渡す
+  await recheckTrial(fsStore(d), [{ key: "k", title: "課題", description: "" }], llm, defaultParts());
+  assert.deepEqual([...new Set(llm.calls.map((c) => c.actorId))], ["judge-work", "judge-verify", "recheck"]);
+  for (const c of llm.calls) {
+    assert.match(c.prompt, /- sato: sato（r）目的: g\n  気をつけていること: 10 時までに返す\n  知っていること: 会議室の鍵の番号は 7/, c.actorId);
+    assert.match(c.prompt, /## 終わり方\n途中で打ち切られた/, c.actorId);
+  }
 });
 
 test("describeEnd: 内部の語ではなく、残った用をこの後に済ませる人がいるかが分かる文を渡す", () => {

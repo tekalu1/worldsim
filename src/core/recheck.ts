@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { retryNote, schemas } from "./judge-json.ts";
 import { extractJson } from "./actions.ts";
-import { type Cluster, type Finding, timelineWithScreens, renderTimeline, describeEnd, describeTarget } from "./judge.ts";
+import { type Cluster, type Finding, timelineWithScreens, renderTimeline, describeEnd, describePeople, describeTarget } from "./judge.ts";
 import type { LlmProvider } from "./llm.ts";
 import type { WorldParts } from "./parts.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
@@ -95,13 +95,11 @@ export async function recheckTrial(store: RecordStore, issues: RecheckIssue[], l
   const steps = readJsonl<ActorStepRecord>(store, "actors.jsonl");
   const meta: any = readJson(store, "run_meta.json") ?? {};
   const world: any = readJson(store, "resolved_world.json")?.world ?? null;
-  const people = (world?.actors ?? []).map((a: any) => `- ${a.id}: ${a.name}（${a.role}）目的: ${a.goal}`).join("\n");
   const factIds = new Set(facts.map((f) => f.id));
   const head = `## 対象のソフトと道具
 ${describeTarget(world, parts)}
 
-## 職場の人
-${people}
+${describePeople(world)}
 
 ## 終わり方
 ${describeEnd(meta.stop_reason)}

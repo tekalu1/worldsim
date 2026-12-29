@@ -351,9 +351,12 @@ ${FINDING_RULES}`;
 const APP_ONLY_NOTE = `## 分担
 人と仕事の流れの課題（work_process）は、別の係が同じ記録から調べます。ここでは app_ux・system_error・simulation_artifact だけを挙げてください。`;
 
+/** 知識を持つ人を待って仕事が止まったかの決め方（課題にしないものと、確かめる段の属人化で同じ）。人の手が空いたかではなく、用件が進んだかで見る。 */
+const HELD_UP = `止まったかは用件で見る。答えを持つ人がいない・戻らない間、答えが出ずに用件が先へ進まなければ、頼んだ人の手が済んでいても、後の期限に間に合っても、仕事は止まっている`;
+
 /** 仕事の流れの課題にしないもの（拾う段と確かめる段で同じ）。 */
 const NOT_WORK_PROBLEMS = `- （確認待ちの候補で）理由のある確認・承認・手続きで、すぐに返り、仕事が止まらなかったもの
-- 照会を出すことと答えることが、頼まれた仕事として初めから割り振られていて、期限のうちに答えたもの。答えがその人の持つ表にしかなくても、過ぎた期限・待って止まった仕事・出し直しが無ければ課題にしない。ただし、答えに要る知識や判断が 1 人にしかなく、ほかの人が読める所に書かれていないために、期限を過ぎた・その人が来るまで仕事が止まった・出し直した・自分の仕事を進めるのに割り振りに無い問い合わせをするほか無かったなら、属人化の課題（本人だけが持つ表や控えは、書かれていることにならない。すぐ返事があっても課題）
+- 照会を出すことと答えることが、頼まれた仕事として初めから割り振られていて、期限のうちに答えたもの。答えがその人の持つ表にしかなくても、過ぎた期限・待って止まった仕事・出し直しが無ければ課題にしない。ただし、答えに要る知識や判断が 1 人にしかなく、ほかの人が読める所に書かれていないために、期限を過ぎた・その人が来るまで仕事が止まった・出し直した・自分の仕事を進めるのに割り振りに無い問い合わせをするほか無かったなら、属人化の課題（本人だけが持つ表や控えは、書かれていることにならない。すぐ返事があっても課題。${HELD_UP}）
 - 決めた分担どおりの仕事（同じファイルでも、それぞれが自分の担当の所を書いた）。ただし、分担・頼み方・決まりの組み合わせそのものが、同じ仕事を 2 人にさせた・間に合わなくした・守れなくしたときは、全員が言われたとおりに動いていても課題
 - 返事の要らないお知らせに返事が無いこと
 - 一度の確かめの質問にすぐ答えがあり、作り直しにならなかったもの
@@ -363,7 +366,7 @@ const NOT_WORK_PROBLEMS = `- （確認待ちの候補で）理由のある確認
 - 模擬の都合で起きたもの（無い id の指定、声の届かない相手への声かけ、同じ内容を数秒おきに何度も送る機械的な繰り返しなど）`;
 
 /** 仕事の流れを見る段が、課題の前に埋める控え。1 件見つけた所で見終わらないようにする。結果には残さない。 */
-const WORK_CHECKS = '{"checks":{"rules":[{"rule":"書いてある文","requires":"名指ししている場所・相手・時刻","actual":"それを満たす事実の id と時刻（無ければ記録なし）","ok":false}],"handoffs":[{"what":"...","times":"出した・見た・答えた時刻","missed":"過ぎた期限（無ければ空）"}],"knowledge":[{"what":"...","holder":"...","written":"書いてある所（無ければ空）"}],"repeated":[{"what":"...","who":"...","added":"2 度目で変わった答え（同じなら空）"}]}';
+const WORK_CHECKS = '{"checks":{"rules":[{"rule":"書いてある文","requires":"名指ししている場所・相手・時刻","actual":"それを満たす事実の id と時刻（無ければ記録なし）","ok":false}],"handoffs":[{"what":"...","times":"出した・見た・答えた時刻","missed":"過ぎた期限（無ければ空）"}],"knowledge":[{"what":"...","holder":"...","written":"ほかの人が読める所で、書いてある所（無ければ空）","held_up":"その人がいない・戻らない間、答えが出ずに用件が進まなかった時刻（無ければ空）"}],"repeated":[{"what":"...","who":"...","added":"2 度目で変わった答え（同じなら空）"}]}';
 
 const WORK_SYSTEM = `あなたは職場の仕事の流れを調べる評価者です。ある職場の人たちが仕事をした記録から「人と仕事の流れの課題」を挙げます。
 ソフトの画面や操作の使いにくさは別の係が調べるので、ここでは挙げません。
@@ -384,7 +387,7 @@ const WORK_SYSTEM = `あなたは職場の仕事の流れを調べる評価者�
 調べ方: 用件ごとに、誰が始め、何を待ち、誰に聞き、どう終わったかを追う。findings の前に、checks の 4 つを全部の用件について埋める。1 件見つけても残りを省かない。該当が無ければ空の配列にする。
 - rules: 資料・画面・連絡に書いてある決まり・期限・条件を 1 つずつ抜き出し、実際にしたことと時刻に比べる。決まりが名指しする場所・相手・時刻（期限や順序）を requires に書き、その全部を満たす事実が記録にあるときだけ ok を true にする。別の場所・別の相手・別の時刻にした似たことは、代わりにならない。この仕事に当てはまらない決まりは、外れたとは数えない。期限が記録の終わりより後のときは、それまでに済ませる人がまだいるかを「終わり方」から決める。1 つを守ると、ほかの決まりや期限を守れなくなる組み合わせが無いかも、時刻と条件を並べて比べる。
 - handoffs: 頼んだこと・答えの要ることごとに（宛先の無い記入も含む）、出した時刻・相手が見た時刻・答えた時刻と、その間に過ぎた期限。
-- knowledge: 答えや判断に使った知識ごとに、誰が持っていて、ほかの人が読める所のどこに書いてあるか。
+- knowledge: 答えや判断に使った知識ごとに、誰が持っていて、ほかの人が読める所のどこに書いてあるか。その人がいない・戻らない間に用件が進まなかったなら、いつからいつまでか。
 - repeated: 2 人以上がした、または後でやり直した、同じ計算・記入・判断。前の人が出した答えが見えているのに、もとの数から出し直したものを含む（使い道や欄の名前が違っても、出した答えが同じなら挙げる）。
 findings は、checks のうち、決まりを外れた・期限に間に合わない・ほかの人には答えられない・同じことを 2 度したものから挙げる。手数が少なくても、頼み方や分担が同じ仕事を 2 度させていれば挙げる。1 つの用件でも、種類や直し方が違えば別の件にする（たとえば知識の置き場と分担の決め方）。
 
@@ -407,8 +410,9 @@ screen_only は例外で、人物への損がなくても2つの引用が同じ�
 - 全称や不在の断定は反例を一つでも探し、見えている人・範囲・時間に限定する。記録の省略は不在の証拠にならない。本人の記憶や理解と仕組みの不足を区別できなければ「記録からは決められない」と書く。
 - work_process は、人の落ち度ではなく仕事の組み方を問う。「頼まれたとおりにした」「本人は困っていない」「探した記録が無い」は、落とす理由にならない。種類ごとに、記録にある出来事で決める。
   - 行き違い: 受け取った人が違う動きをした・違う値を出した・聞き直した・答えられなかった・やり直したが記録にあれば keep。読み違えうる書き方や書き足りない記録というだけで、ほかの人の動きがまだ変わっていないなら drop。同じ 1 つの依頼や記入の書き足りなさから続けて起きたこと（探し回った・聞き返した・取り違えて伝えた）は、行動ごとに分けず 1 件に merge。
-  - 属人化: 答えに要る知識が、ほかの人が読める所に書かれていたら、誰でも答えられて待たずに済んだか。期限を過ぎた・仕事が止まった・出し直した・割り振りに無い問い合わせをするほか無かったが記録にあれば keep。依頼が遅れて届いたことも重なっていても、書かれていれば期限の前に済んだなら、届け方の候補と分けて keep。答えた人が自分の表や経験から答え、ほかの人が見た画面や文書に答えが無かったら、読める所に無かったと扱う（表の置き場が記録に無いことは、落とす理由にしない）。実際に読める所に書いてあったか、割り振られた照会に、止まった仕事も期限切れも無く答えたなら、答えがその人の表にしかなくても drop。
+  - 属人化: 答えに要る知識が、ほかの人が読める所に書かれていたら、誰でも答えられて待たずに済んだか。期限を過ぎた・仕事が止まった・出し直した・割り振りに無い問い合わせをするほか無かったが記録にあれば keep。${HELD_UP}。依頼が遅れて届いたことも重なっていても、書かれていれば期限の前に済んだなら、届け方の候補と分けて keep。答えた人が自分の表や経験から答え、ほかの人が見た画面や文書に答えが無かったら、読める所に無かったと扱う（表の置き場が記録に無いことは、落とす理由にしない）。実際に読める所に書いてあったか、割り振られた照会に、用件を止めず期限切れも無く答えたなら、答えがその人の表にしかなくても drop。
   - 二重作業: 前の人の答えが見えているのに、もとの数や文から同じ答えをもう一度出した・書いたなら、手数が少なくても keep。欄や使い道の名前が違っても、値と出し方が同じなら同じ答え。同じ場で別の値が直されていても、直しの派生として drop や merge をせず、重なった分だけに observed を絞る。2 度目が前の答えを確かめただけで、同じ中身を書いていないなら drop。
+  - 自己流: 資料・画面・連絡に書いてある決まりが求める場所・相手・時刻を満たさないまま、仕事を進めた・終えたが記録にあれば keep。その決まりを守るよう頼んだ人や、守られずに困った人が記録にいないことは、落とす理由にならない。期限が記録の終わりより後でも、終わり方から、それまでに済ませる人がいなければ、済まないまま終わったと扱う。
   - 確認待ち: 期限より後でないと答えられない人や時刻が決まりにあれば、依頼の届け方を直しても残るので、届け方の候補と分けて keep。
 候補ごとに verdict を 1 つ決めます。
 - keep: 出来事があった。原因や影響を確定できない場合も残す。
@@ -436,6 +440,15 @@ work_process の種類（work_process_kind）が違うときは、work_process_k
 function clockNotice(meta: any): string {
   const names = meta?.unsynced_clocks;
   return names?.length ? `\n${names.join("、")} の時計は職場に合わせられず、関連する画面やデータには実際の日時が混じる。これによる時刻の食い違いは模擬環境の都合であり、アプリの課題に挙げないこと。` : "";
+}
+
+/** 職場の人を評価役に伝える文（拾う・確かめる・見直すの、どの段でも同じ）。仕事の前から本人が知っていることは時系列に出ないので、ここで渡す。 */
+export function describePeople(world: any, outside: { id: string; name: string }[] = []): string {
+  const own = (label: string, xs?: string[]) => (xs ?? []).map((x) => `  ${label}: ${x}`);
+  const actors = (world?.actors ?? []).flatMap((a: any) => [`- ${a.id}: ${a.name}（${a.role}）目的: ${a.goal}`, ...own("気をつけていること", a.constraints), ...own("知っていること", a.initial_knowledge)]);
+  return `## 職場の人
+「気をつけていること」と「知っていること」は、仕事を始める前から本人の頭にあること。ほかの人には見えない。同じ中身をほかの人が知りえたかは、その人の欄と記録で確かめる。
+${[...actors, ...outside.map((p) => `- ${p.name} <${p.id}>: 連絡だけが届く人`)].join("\n")}`;
 }
 
 /** 対象のソフトと、World の道具を、Judge に伝える文。サービスの種類ごとの言い方は、登録された部品が持つ。 */
@@ -581,7 +594,7 @@ export function mergeByHandoff(findings: Finding[], handoffs: Handoff[]): { find
  */
 export async function verifyFindings(
   findings: Finding[],
-  context: { target: string; rows: TimelineRow[]; ledger?: string; factIds: Set<string | undefined> },
+  context: { target: string; scene?: string; rows: TimelineRow[]; ledger?: string; factIds: Set<string | undefined> },
   llm: LlmProvider,
   usage: TrialJudgement["llm"],
 ): Promise<Verification> {
@@ -598,7 +611,7 @@ export async function verifyFindings(
   const list = findings.map(({ cause, work_process_kind, actor, steps, evidence, ...body }, i) =>
     JSON.stringify({ i, cause, work_process_kind, actor, steps, facts: evidence.facts, quotes: evidence.quotes, ...RevisionFields.parse(body) })
   ).join("\n");
-  const prompt = `## 対象のソフトと道具\n${context.target}\n${context.ledger ?? ""}\n## 時系列（引用外は一部要約）\n${timeline}\n## 課題の候補\n${list}\nきまりどおりの JSON で答えてください。`;
+  const prompt = `## 対象のソフトと道具\n${context.target}\n${context.scene ?? ""}\n${context.ledger ?? ""}\n## 時系列（引用外は一部要約）\n${timeline}\n## 課題の候補\n${list}\nきまりどおりの JSON で答えてください。`;
   const r = await askJson(llm, { actorId: "judge-verify", system: VERIFY_SYSTEM, prompt }, result => addUsage(usage, result));
   if (r.error) usage.error = r.error;
   let reviews: any[] = [];
@@ -915,21 +928,20 @@ export async function judgeTrial(store: RecordStore, llm: LlmProvider, modelName
   if (meta.run_id !== undefined && meta.record_version !== RECORD_VERSION) throw new Error(`${store.label}: この記録は古い形（版 ${meta.record_version ?? 1}）で、この版の WorldSim（版 ${RECORD_VERSION}）では読めない。もう一度 Run してください`);
   const world = worldOf(store);
   const known = peopleOf(store, world);
-  const people = [...(world?.actors ?? []).map((a: any) => `- ${a.id}: ${a.name}（${a.role}）目的: ${a.goal}`), ...known.flatMap((p) => (p.outside ? [`- ${p.name} <${p.id}>: 連絡だけが届く人`] : []))].join("\n");
   const { rows, screens } = timelineWithScreens(store, world, opts.parts, facts, steps);
   const { text: timeline, compressed } = renderTimeline(rows);
   const input = { rows_total: rows.length, compressed, chars: timeline.length };
   const target = describeTarget(world, opts.parts) + clockNotice(meta);
   const flow = workFlowOf(store, world, facts, steps);
   const ledger = flow ? renderWorkFlow(flow) : undefined;
-  const header = `## 対象のソフトと道具
-${target}
-
-## 職場の人
-${people}
+  const scene = `${describePeople(world, known.filter((p) => p.outside))}
 
 ${meta.date ? `## 世界の日付\n${formatLongDate(meta.date)}。記録の時刻は、この日の時刻です。\n\n` : ""}## 終わり方
 ${describeEnd(meta.stop_reason)}（${(facts.find((f) => f.type === "run_finished") as any)?.tc ?? ""}）`;
+  const header = `## 対象のソフトと道具
+${target}
+
+${scene}`;
   const appPrompt = (timeline: string) => `${header}
 
 ## 記録（時刻順）
@@ -1041,7 +1053,7 @@ ${text}
   let checked = candidates;
   let regrouped: { merged?: number; split?: number } = {};
   if (opts.verify !== false && candidates.length) {
-    const v = await verifyFindings(candidates, { target: world?.description ? target + "\n世界の説明: " + world.description : target, rows, ledger, factIds }, llm, out.llm);
+    const v = await verifyFindings(candidates, { target: world?.description ? target + "\n世界の説明: " + world.description : target, scene, rows, ledger, factIds }, llm, out.llm);
     const joined = mergeByHandoff(v.findings, flow?.handoffs ?? []);
     checked = joined.findings;
     const merged = v.merged + joined.merged;
