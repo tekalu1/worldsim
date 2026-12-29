@@ -1,5 +1,7 @@
 // 流している Run を途中で止める。記録は残り、起こした処理と AI の呼び出しは残らない。
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,6 +15,7 @@ import { MemoryStore } from "../src/core/store.ts";
 import { office } from "../src/embed/office.ts";
 import { exec } from "../src/infra/docker.ts";
 import { AnthropicProvider } from "../src/llm/anthropic.ts";
+import { ClaudeCliProvider } from "../src/llm/claude.ts";
 import { parseScenario, parseWorld } from "../src/load.ts";
 import { serveStudio } from "../src/studio.ts";
 import { runTrials } from "../src/trials.ts";
@@ -88,6 +91,16 @@ test("api: 中止は、返事を待っている呼び出しを切り、送り直
   const again = new AbortController();
   const sleeping = llm({ baseUrl: "http://127.0.0.1:1", sleep: () => (again.abort(), new Promise<void>(() => {})) }).complete({ actorId: "a", system: "", prompt: "x", signal: again.signal });
   assert.match((await sleeping).error!, /中止/);
+});
+
+test("claude: 止めた処理がまだ使っている一時フォルダーも、待って消す", async (t) => {
+  const llm = new ClaudeCliProvider();
+  const { cwd } = llm as unknown as { cwd: string };
+  const holder = spawn(process.execPath, ["-e", "console.log(1); setTimeout(() => {}, 1000)"], { cwd, stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => holder.kill());
+  await once(holder.stdout, "data");
+  llm.dispose();
+  assert.equal(fs.existsSync(cwd), false);
 });
 
 test("立ち上げの途中で中止されたら、誤りにせず、片付けて記録を残す", async () => {
