@@ -490,6 +490,11 @@ const restHtml = (day, from, to) => day.acts.filter((a) => a.act === 'rest' && a
   const l = inSpan(Math.max(from, a.from), from, to), r = inSpan(Math.min(to, a.to), from, to);
   return '<span class="rest" style="left:' + l.toFixed(2) + '%;width:' + (r - l).toFixed(2) + '%" title="' + fmtM(a.from) + '–' + fmtM(a.to) + ' 休み">' + si(ACT.rest[1], '', '休み') + '</span>';
 }).join('');
+/** 手の無い、席を離れていた間（Studio の行）。手の間が空いて見える所の理由になる */
+const awayHtml = (day, pxOf) => day.acts.filter((a) => a.act === 'away' && !a.steps.length).map((a) => {
+  const w = Math.max(2, pxOf(a.to) - pxOf(a.from) - 2), name = a.title || ACT.away[0];
+  return '<span class="clip idle' + sizeClass(w) + '" style="left:' + pxOf(a.from).toFixed(1) + 'px;width:' + w.toFixed(1) + 'px" title="' + esc(fmtM(a.from) + '–' + fmtM(a.to) + ' ' + ACT.away[0] + (a.title ? ' · ' + a.title : '')) + '">' + (w < 20 ? '' : si(ACT.away[1], 'k')) + '<span class="lbl">' + esc(name) + '</span></span>';
+}).join('');
 const sizeClass = (w) => (w < 20 ? ' tiny' : w < 34 ? ' xs' : w < 66 ? ' sm' : '');
 /** 目盛りの間隔。1 時間より細かくするのは、短い 1 日で、間が十分に空くときだけ */
 const tickOf = (from, to, w) => { const px = (s) => (w * s) / (to - from); return [10 * MIN, 30 * MIN].find((s) => px(s) >= 72) || [HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR].find((s) => px(s) >= 44) || 12 * HOUR; };
@@ -524,7 +529,7 @@ const FIG = {
     const card = (d, at, i) => '<button type="button" class="card" data-doc="' + at + '" title="' + esc(d.title) + '"><span class="cd-h">' + si(PLACE_ICON[d.place], '') + '<span>' + esc(d.title) + '</span></span>' +
       d.fields.slice(0, many && i < 0 ? 2 : 4).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + esc(f.text) + '</span>').join('') + '</button>';
     const line = '<svg class="ln" viewBox="0 0 48 10" aria-hidden="true"><path d="M1 5h45M41.5 1L46 5l-4.5 4"/></svg>';
-    return figTop(rv, e.actor, minTxt(sum) + (e.times > 1 ? ' × ' + e.times + ' 件' : '')) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
+    return figTop(rv, e.actor, minTxt(sum) + (n && e.times > 1 ? ' × ' + e.times + ' 件' : '')) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
       e.outputs.map((o, i) => '<span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i)).join('') + '</div>';
   },
   messages(rv, is, e, w) {
@@ -583,11 +588,11 @@ function fitPpm(tm) {
 }
 const PPM_MIN = 0.4, PPM_MAX = 600;
 // 開いた直後は試行の全体が 1 画面に入る倍率にする（何が・いつ起きたかを先に見渡す）
-// 狭い画面では、1 日が読める幅（DAY_W）を下回らせず、横に送って見る
-const DAY_W = 760;
+// 狭い画面では、手が見分けられる幅（1 時間に HOUR_W、多くても DAY_W）を下回らせず、横に送って見る
+const DAY_W = 760, HOUR_W = 190;
 function curPpm(tm) {
   if (state.ppm != null) return state.ppm;
-  const day = window.innerWidth <= 719 && tm.end - tm.start >= 4 * HOUR ? DAY_W / ((tm.end - tm.start) / MIN) : 0;
+  const day = window.innerWidth <= 719 ? Math.min(HOUR_W / 60, DAY_W / ((tm.end - tm.start) / MIN)) : 0;
   return clamp(Math.max(fitPpm(tm), day), PPM_MIN, PPM_MAX);
 }
 
@@ -717,7 +722,7 @@ function renderStudio() {
         (grp ? '<span class="lbl">待つ・見回り</span><span class="n">×' + c.members.length + '</span>' : '<span class="lbl">' + esc((act && act.title) || c.label) + '</span>') + '</button>';
     }).join('');
     if (!day) return '<div class="lane">' + grid + html + '</div>';
-    return '<div class="lane dl">' + grid + html + '<div class="over">' + restHtml(day, tm.start, tm.end) + strainSvg(day, tm.start, tm.end) + upsHtml(day, tm.start, tm.end) + '</div></div>';
+    return '<div class="lane dl">' + grid + awayHtml(day, pxOf) + html + '<div class="over">' + restHtml(day, tm.start, tm.end) + strainSvg(day, tm.start, tm.end) + upsHtml(day, tm.start, tm.end) + '</div></div>';
   }).join('');
 
   tl.innerHTML = ruler + (tr ? marksHtml(tm, tr, pxOf) : '') + lanes + flowsHtml(tm, tr, days, pxOf, W) + '<div class="playhead"></div>';
@@ -842,14 +847,14 @@ const outcomeOf = (c, n) => ((c.trials || []).includes(n) ? 'occurred' : ((c.rec
 const rateHtml = (c) => '<span class="rt">' + rateParts(c).map((x, i) => (i ? (x ? '<small>' + x + '</small>' : '') : x)).join('') + '</span>';
 
 
-function analyzeKpis(a) {
+function analyzeKpis(a, ends) {
   const items = [
-    ['完了', a.completed + '/' + a.n, '', '完了率 ' + pct(a.completion_rate) + '%'],
+    !ends && !a.completed ? null : ['完了', a.completed + '/' + a.n, '', '完了率 ' + pct(a.completion_rate) + '%'],
     a.completion_min_median == null ? null : ['完了時間（中央値）', String(Math.round(a.completion_min_median * 10) / 10), '分', '仮想の分'],
     a.app_error_rate == null ? null : ['エラー率', pct(a.app_error_rate), '%', 'HTTP/JS エラー ' + a.app_errors + ' ÷ ブラウザー操作 ' + a.browser_ops],
     a.outside_target_rate == null ? null : ['対象外の逸脱率', pct(a.outside_target_rate), '%', '対象外 URL への移動 ÷ ブラウザー操作'],
   ].filter(Boolean);
-  return '<div class="kpis">' + items.map(([k, v, u, d]) => '<div class="kpi"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '<small>' + esc(u) + '</small></div><div class="d"><span>' + esc(d) + '</span></div></div>').join('') + '</div>';
+  return !items.length ? '' : '<div class="kpis">' + items.map(([k, v, u, d]) => '<div class="kpi"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '<small>' + esc(u) + '</small></div><div class="d"><span>' + esc(d) + '</span></div></div>').join('') + '</div>';
 }
 
 const selIssue = () => { const s = state.sel.analyze; return s && s.kind === 'issue' ? issueById(curRunView(), s.id) : null; };
@@ -902,7 +907,7 @@ function renderAnalyze() {
   const rows = all.map((is, i) => (state.kind === 'all' || is.kind === state.kind ? issueRow(rv, is, i + 1) : '')).join('');
   const body = ask
     ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" title="' + esc(a.is.title) + '">' + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
-    : '<div class="fr-list">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate);
+    : '<div class="fr-list">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
   el.innerHTML = head(tools) + body;
 }
 
@@ -993,7 +998,7 @@ function weighHtml(b) {
   const text = heavy ? heavy + ' のほうが重い' : b.verdict === 'same' ? '重さに差は無い' : '差があるとは言えない';
   const pan = (x, n) => '<g class="pan" style="transform-origin:' + x + 'px 52px"><path' + (heavy === n ? ' class="heavy"' : '') + ' d="M' + x + ' 52l-34 62h68zM' + (x - 40) + ' 114h80a40 22 0 0 1-80 0"/><text x="' + x + '" y="106">' + n + '</text></g>';
   const top = Math.max(0, ...b.rows.map((r) => r.share || 0));
-  const val = (v, r) => (r.unit === 'min' ? minTxt(v) : Math.round(v * 10) / 10 + (r.of === 'due' ? ' つ' : ' 回'));
+  const val = (v, r) => (r.unit === 'min' ? (r.share && v < 10 && Math.round(r.a) === Math.round(r.b) ? Math.round(v * 10) / 10 + ' 分' : minTxt(v)) : Math.round(v * 10) / 10 + (r.of === 'due' ? ' つ' : ' 回'));
   const rows = b.rows.map((r, i) => '<div class="wr' + (top && !r.share ? ' off' : '') + '">' + si(WEIGH[r.of][1], '') + '<span class="nm">' + WEIGH[r.of][0] + '</span><span class="a">' + val(r.a, r) + '</span><span class="ar">' + si('i-jump', '') + '</span><span class="bv">' + val(r.b, r) + '</span><span class="bw">' +
     (r.share ? '<div class="b" role="img" aria-label="影響 ' + Math.round(r.share * 100) + '%" style="width:' + ((r.share / top) * 100).toFixed(1) + '%;--i:' + i + '"></div>' : '') + '</span></div>').join('');
   return '<div class="weigh"><div class="scale" style="--deg:' + deg + 'deg"><svg viewBox="0 0 320 200" role="img" aria-label="' + text + '"><path d="M160 40v140M120 182h80"/><g class="beam"><path d="M66 52L160 44l94 8"/>' + pan(66, 'A') + pan(254, 'B') + '</g><circle cx="160" cy="44" r="5"/></svg><div class="vd">' + text + '</div></div>' +
@@ -1006,7 +1011,8 @@ function twoDays(cm) {
   const list = [...new Set(issueView(A).days.map((d) => d.actor))].map((id) => ({ id, a: first(A, id), b: first(B, id) })).filter((x) => x.b && (x.a.acts.length || x.b.acts.length)).sort((x, y) => Math.max(peak(y.a), peak(y.b)) - Math.max(peak(x.a), peak(x.b)));
   if (!list.length) return '';
   const cur = list.find((x) => x.id === state.cmpWho) || list[0], acts = cur.a.acts.concat(cur.b.acts);
-  const from = Math.floor(Math.min(...acts.map((x) => x.from)) / HOUR) * HOUR, to = Math.max(from + HOUR, Math.ceil(Math.max(...acts.map((x) => x.to)) / HOUR) * HOUR);
+  const first0 = Math.min(...acts.map((x) => x.from)), last = Math.max(...acts.map((x) => x.to)), unit = last - first0 < 4 * HOUR ? HOUR / 2 : HOUR;
+  const from = Math.floor(first0 / unit) * unit, to = Math.max(from + HOUR, Math.ceil(last / unit) * unit);
   const w = Math.max(200, Math.min(1056, $('viewCompare').clientWidth - 64) - 28);
   return '<div class="two"><div class="fr-head"><span class="fr-title">1 日</span><div class="chips">' + list.map((x) => '<button type="button" class="chip" data-who="' + esc(x.id) + '" aria-pressed="' + (x === cur) + '">' + whoHtml(A, x.id) + '</button>').join('') + '</div></div>' +
     [['A', cur.a], ['B', cur.b]].map(([n, d]) => '<div class="tw"><span>' + n + '</span>' + dayLane(d, from, to, w, true) + '</div>').join('') + '<div class="tw"><span></span>' + rulerHtml(from, to, w) + '</div></div>';
@@ -1040,6 +1046,7 @@ function renderCompare() {
   const kp = Object.keys(METRIC).map((name) => {
     const m = (cm.metrics || []).find((x) => x.name === name);
     if (!m || (m.a == null && m.b == null)) return '';
+    if (name === 'completion_rate' && !m.a && !m.b && ![cm.a, cm.b].some((id) => runCache.get(id)?.ends)) return '';
     const def = METRIC[name];
     const d = m.delta == null ? null : def.d(m.delta);
     // 色と矢印は、ばらつきを踏まえても差があると言える数にだけ付ける
@@ -1599,7 +1606,6 @@ async function openRun(id, mode) {
   state.sel.studio = null; state.sel.analyze = null; state.open.studio = false; state.open.analyze = false; state.trace = null;
   state.mode = mode || (state.mode === 'compare' ? (e && e.analyzed ? 'analyze' : 'studio') : state.mode);
   state.clause = null; state.issueTab = 'ev'; state.fresh = true;
- 
   try {
     const rv = await loadRun(id);
     if (state.mode === 'analyze') openFirstIssue();

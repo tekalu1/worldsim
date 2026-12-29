@@ -13,7 +13,8 @@ import { parse as parseYaml } from "yaml";
 import { runIdWithoutTrialSuffix } from "./checkpoint.ts";
 import { decide, displayOrder, type CompareResult } from "./core/compare.ts";
 import { maskSecrets } from "./core/records.ts";
-import { buildWorkTrace } from "./core/trace.ts";
+import type { RecordStore } from "./core/store.ts";
+import { buildWorkTrace, type WorkTrace } from "./core/trace.ts";
 import { recordsOf } from "./core/trace-input.ts";
 import { listRuns } from "./mcp.ts";
 import { fsStore } from "./store-fs.ts";
@@ -215,6 +216,8 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     return {
       id,
       people: trials[0] ? peopleOf(trials[0].dir) : [],
+      // 終わりの条件があるか。無ければ、どの試行も「完了」にはならない
+      ends: Boolean(trials[0] && readJson<{ stop?: { when?: unknown } }>(path.join(trials[0].dir, "scenario.json"))?.stop?.when),
       summary: readJson(path.join(dir, "summary.json")),
       analysis: readJson(path.join(dir, "analysis.json")),
       judge: readJson(path.join(dir, "judge.json")),
@@ -243,13 +246,43 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   /** その試行に出てくる社員。課題の人の名前と役割を引く。 */
   const peopleOf = (dir: string): Person[] => (readJson<{ world?: { actors?: Person[] } }>(path.join(dir, "resolved_world.json"))?.world?.actors ?? []).map(({ id, name, role }) => ({ id, name, role }));
 
-  /** 人から人への連絡と、相手が見た時刻。記録の終わりまで見ていなければ seen は null。見たかどうかが記録から言えないものは出さない。 */
+  /** 流している途中の記録。最後の書きかけの 1 行だけを除いて読む。 */
+  function growingStore(dir: string): RecordStore {
+    const store = fsStore(dir);
+    return {
+      ...store,
+      readText: (name) => {
+        const text = store.readText(name);
+        if (!text || !name.endsWith(".jsonl") || text.endsWith("\n")) return text;
+        const cut = text.lastIndexOf("\n") + 1;
+        try {
+          JSON.parse(text.slice(cut));
+          return text;
+        } catch {
+          return text.slice(0, cut);
+        }
+      },
+    };
+  }
+
+  /**
+   * 人から人への連絡と、相手が見た時刻。記録の終わりまで見ていなければ seen は null。
+   * 見たかどうかが記録から言えないものは出さない（流し終わっていない試行の、まだ見ていない連絡も）。
+   * 連絡は足せるときだけ足すもの。組み立てられない記録でも、試行は開ける。
+   */
   function messagesOf(dir: string) {
-    const trace = buildWorkTrace(recordsOf(fsStore(dir)));
+    let trace: WorkTrace, finished: boolean;
+    try {
+      const records = recordsOf(growingStore(dir));
+      finished = records.facts.some((f) => f.type === "run_finished");
+      trace = buildWorkTrace(records);
+    } catch {
+      return [];
+    }
     return trace.expectations.flatMap((e) => {
       const p = trace.productions.find((x) => x.id === e.production);
       const d = trace.deliveries.find((x) => x.expectation === e.id);
-      if (!p?.actor || p.actor === e.to || !d || d.result === "unknown") return [];
+      if (!p?.actor || p.actor === e.to || !d || d.result === "unknown" || (d.result === "not_seen" && !finished)) return [];
       const seen = d.result === "seen" ? trace.exposures.find((x) => x.id === d.exposure)?.t ?? null : null;
       return [{ from: p.actor, to: e.to, at: p.t, seen, text: p.subject ?? p.text, place: p.place.kind, facts: p.source.facts }];
     });
