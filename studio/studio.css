@@ -496,6 +496,18 @@ body{font-family:var(--font)}
 .k-effort{color:var(--track-3)} .k-strain{color:var(--track-4)} .k-doubt{color:var(--track-6)} .k-gap{color:var(--track-5)} .k-app{color:var(--track-2)}
 .seg svg.si{vertical-align:-2px;margin-right:4px}
 .fr-row.is{grid-template-columns:20px 18px minmax(0,1fr) 84px minmax(72px,.28fr) 116px 28px;min-height:36px;padding-top:2px;padding-bottom:2px}
+/* どこで見つけた課題か（資料から作った職場の Run だけ） */
+.fr-row.is.o{grid-template-columns:20px 18px minmax(0,1fr) 40px 84px minmax(72px,.28fr) 116px 28px}
+.fr-row.is .nm svg.sm3{width:15px;height:15px;margin-left:6px;vertical-align:-2px}
+.or{display:grid;grid-template-columns:16px 16px;gap:6px;align-items:center;color:var(--ink-strong)}
+.or svg{width:16px;height:16px}
+.oline{display:flex;align-items:center;gap:var(--space-3);margin:calc(var(--space-2)*-1) 0 var(--space-2)}
+.oline .chip{flex:none}
+.mrow{display:flex;align-items:center;gap:var(--space-2);height:32px;padding:0 var(--space-3) 0 20px;border-radius:var(--radius-s);font-size:var(--fs-small);color:var(--ink-body)}
+.mrow:hover{background:var(--surface-hover);color:var(--ink-strong)}
+.mrow svg.i{width:16px;height:16px;transition:transform var(--dur-fast) var(--ease-out)}
+.mrow[aria-expanded="true"] svg.i{transform:rotate(180deg)}
+.ask-row svg.sm3{flex:none;margin-top:4px}
 .fr-row.is .no,.ask-row .no{margin:0;font-size:var(--fs-small);color:var(--ink-body);text-align:right}
 .fr-row.is .nm{-webkit-line-clamp:2;line-height:1.45}
 .fr-row.is .ps span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -528,7 +540,7 @@ button.ask-row:hover{background:var(--surface-hover)}
 .next{flex:1;display:flex;flex-direction:column}
 .next .blk + .blk{margin-top:var(--space-4)}
 .next .ask-row{font-size:var(--fs-lead);line-height:1.6}
-.ev .lab,.next .lab{display:flex;align-items:center;gap:6px}
+.ev .lab,.src .lab,.next .lab{display:flex;align-items:center;gap:6px}
 .ev .lab .ib{margin:-6px 0;width:24px;height:24px}
 .ev .lab .ib svg.i{width:14px;height:14px}
 .fig .cap{flex:1;min-height:0}
@@ -703,6 +715,13 @@ button.rl-l:hover{background:var(--surface-hover)}
   .fr-row.is>.cause{grid-column:4;grid-row:2;-webkit-line-clamp:1}
   .fr-row.is>.vl{grid-column:5;grid-row:2}
   .fr-row.is>.ib{grid-column:6;grid-row:1/3}
+  .fr-row.is.o{grid-template-columns:20px 18px max-content max-content minmax(0,1fr) 104px 28px}
+  .fr-row.is.o>.nm{grid-column:3/7}
+  .fr-row.is.o>.or{grid-column:3;grid-row:2}
+  .fr-row.is.o>.ps{grid-column:4}
+  .fr-row.is.o>.cause{grid-column:5}
+  .fr-row.is.o>.vl{grid-column:6}
+  .fr-row.is.o>.ib{grid-column:7}
 }
 @media (min-width: 560px) and (max-width: 959px){
   .cards{gap:2px}
@@ -725,7 +744,7 @@ button.rl-l:hover{background:var(--surface-hover)}
   .pane.ev,.pane.next{flex:none;overflow:visible}
   .fr-row.is{padding-left:var(--space-1);padding-right:0;column-gap:var(--space-2)}
   .only-s{display:block}
-  .dr-body[data-show="ev"] .next,.dr-body[data-show="next"] .ev{display:none}
+  .dr-body[data-show="ev"] :is(.next,.src),.dr-body[data-show="src"] :is(.ev,.next),.dr-body[data-show="next"] :is(.ev,.src){display:none}
   .wr{grid-template-columns:18px 104px 14px minmax(0,1fr);row-gap:0;padding:4px 0}
   .wr.h{display:none}
   .wr>.nm{grid-column:2/5}
@@ -973,6 +992,7 @@ button.rl-l:hover{background:var(--surface-hover)}
   .unk{width:calc(100cqw - 2*var(--space-2));margin:var(--space-3) var(--space-2) 0}
   .lack .c{width:92px}
   .pane.src{flex:none;overflow:visible}
+  .oline{padding:0 var(--space-2);margin:0 0 var(--space-2);overflow-x:auto;scrollbar-width:none}
 }
 @media (prefers-reduced-motion: reduce){
   .pipe .d:first-of-type{opacity:1;left:32px}

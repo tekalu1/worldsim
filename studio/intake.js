@@ -16,7 +16,7 @@ const markOf = (x) => (x.by === 'person' ? 'p' : { fact: 'f', guess: 'g', unknow
 const weakest = (marks) => ['u', 'g', 'p', 'f'].find((m) => marks.includes(m)) || 'g';
 const KIND = { person: ['i-person', '人'], role: ['i-person', '役割'], task: ['i-scenario', '仕事'], message: ['i-mail', '連絡'], document: ['i-doc', '文書'], rule: ['i-flag', '決まり'], time: ['i-wait', '時刻・件数'], place: ['i-home', '場所'], trouble: ['i-warn', '困りごと'] };
 const TYPE = { file: ['i-doc', 'ファイル'], mail: ['i-mail', 'メール'], chat: ['i-say', 'チャット'], event: ['i-event', '予定'], ticket: ['i-flag', '依頼'], url: ['i-jump', 'URL'] };
-const typeOf = (s) => (s.unread && s.unread.code === 'recording' ? ['i-voice', '録音'] : s.type === 'file' && /\.csv$/i.test(s.title) ? ['i-table', '表'] : TYPE[s.type]);
+const typeOf = (s) => (s.unread && s.unread.code === 'recording' ? ['i-voice', '録音'] : s.type === 'file' && /\.csv$/i.test(s.title) ? ['i-table', '表'] : TYPE[s.type] || TYPE.file);
 const FIX_FILE = { recording: '文字起こしを入れる', old: '新しい形を入れる' };
 /** 直すボタンがすぐ隣にあるので、理由からは直し方を省く */
 const whyUnread = (u) => (FIX_FILE[u.code] ? u.message.split('。')[0] : u.message);
@@ -281,16 +281,16 @@ const hit = (paths) => document.querySelectorAll('#wPlace .clip[data-paths]').fo
 
 /* ================= 引き出し ================= */
 /** 引用の前後 1 行ずつと並べる */
-function quote(f) {
-  const s = srcById(f.source), key = state.intake + '|' + f.source, t = typeOf(s), text = texts.get(key);
-  if (text === undefined) { texts.set(key, null); api(at(state.intake, '/text/' + f.source)).then((r) => { texts.set(key, r.text); redraw(); }, () => {}); }
+function quote(name, f) {
+  const key = name + '|' + f.source, t = typeOf(f), text = texts.get(key);
+  if (text === undefined && name) { texts.set(key, null); api(at(name, '/text/' + f.source)).then((r) => { texts.set(key, r.text); redraw(); }, () => {}); }
   const i = text ? text.indexOf(f.quote) : -1, near = (part, last) => { const l = part.split('\n').map((x) => x.trim()).filter(Boolean); return l.length ? '<div class="ln">' + esc(last ? l[l.length - 1] : l[0]) + '</div>' : ''; };
   // 引用が行の途中から始まる・途中で終わるときは、その行の残りも一緒に見せる
   const a = i < 0 ? 0 : text.lastIndexOf('\n', i - 1) + 1, e = i < 0 ? 0 : (text.indexOf('\n', i + f.quote.length) + text.length + 1) % (text.length + 1), end = i + f.quote.length;
-  return '<div class="qt"><div class="hd">' + si(t[0], '', t[1]) + '<b>' + esc(s.title) + '</b><span>' + esc(f.at) + '</span>' + (s.about === 'other' ? si('i-world', '', 'よそ') : '') + '</div>' + (i < 0 ? '<div class="ln on"><mark>' + esc(f.quote) + '</mark></div>' : near(text.slice(0, a), true) + '<div class="ln on">' + esc(text.slice(a, i)) + '<mark>' + esc(f.quote) + '</mark>' + esc(text.slice(end, Math.max(e, end))) + '</div>' + near(text.slice(Math.max(e, end)), false)) + '</div>';
+  return '<div class="qt"><div class="hd">' + si(t[0], '', t[1]) + '<b>' + esc(f.title) + '</b><span>' + esc(f.at) + '</span>' + (f.about === 'other' ? si('i-world', '', 'よそ') : '') + '</div>' + (i < 0 ? '<div class="ln on"><mark>' + esc(f.quote) + '</mark></div>' : near(text.slice(0, a), true) + '<div class="ln on">' + esc(text.slice(a, i)) + '<mark>' + esc(f.quote) + '</mark>' + esc(text.slice(end, Math.max(e, end))) + '</div>' + near(text.slice(Math.max(e, end)), false)) + '</div>';
 }
 const pane = (mark, inner) => '<div class="pane"><div class="lab">' + mk(mark) + MARK[mark][1] + '</div>' + inner + '</div>';
-const quotesPane = (list) => (list.length ? '<div class="pane src"><div class="lab">元の文</div>' + list.map(quote).join('') + '</div>' : '');
+const quotesPane = (list) => (list.length ? '<div class="pane src"><div class="lab">元の文</div>' + list.map((f) => quote(state.intake, { ...srcById(f.source), ...f })).join('') + '</div>' : '');
 const whyLine = (t) => (t ? '<div class="whyl">' + si('k-think', '') + '<span>' + esc(t) + '</span></div>' : '');
 const textForm = (attr, label, value) => '<form class="txt" ' + attr + '><input data-k="dv" type="text" aria-label="' + esc(label) + '" value="' + esc(value) + '"><button type="submit" class="btn" data-k="dsv">' + ic('i-check') + '決める</button></form>';
 const undoBtn = (attr) => '<button type="button" class="btn" data-k="dun" ' + attr + '>' + ic('i-runs') + '元に戻す</button>';
@@ -386,11 +386,12 @@ async function open(name, o) {
   kit.stopPlaying(); clearTimeout(watch);
   Object.assign(state, { main: 'intake', mode: 'studio', intake: name, jobMsg: null });
   state.open.studio = false; state.sel.studio = null;
-  V = fresh(); D = null; V.day = (o && o.day) || 0;
+  V = fresh(); D = null; V.day = o && o.path ? Math.max(0, Number((/^day(\d+)\./.exec(o.path) || [0, 1])[1]) - 1) : (o && o.day) || 0;
   choose();
   try { await load(name); } catch (e) { fail(e); state.intake = null; }
   if (D) V.tab = D.place || isLack() ? 'place' : D.claims.length || D.state !== 'ready' ? 'say' : 'src';
   redraw(); watchOther();
+  if (o && o.path && D && D.place && D.place.basis[o.path]) pick('item:' + o.path);
 }
 /** 何も入っていない所から */
 function blank() {
@@ -563,7 +564,7 @@ async function filesOf(x, dir) {
 }
 
 return {
-  on, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf,
+  on, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf, mk, quote,
   /** 引き出しのタブ。自分の物なら true */
   tab(t) { if (!$('drBody')._own) return false; V.drTab = t; redraw(); return true; },
   canInspect: () => !!D && (D.claims.length > 0 || !!D.place),

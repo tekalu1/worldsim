@@ -38,7 +38,7 @@ const state = {
   sel: { studio: null, analyze: null, compare: null }, open: { studio: false, analyze: false, compare: false },
   tab: 'screen', shotIdx: 0, n: 1, llm: 'scripted',
   cmpA: null, cmpB: null, chip: 'all', exTab: 'digest',
-  kind: 'all', pane: 'list', clause: null, issueTab: 'ev', cmpWho: null, fresh: true,
+  kind: 'all', seen: 'all', more: false, pane: 'list', clause: null, issueTab: 'ev', cmpWho: null, fresh: true,
   job: null, jobMsg: null, err: null,
   starting: false, busy: false, swapAt: -Infinity, shown: null, head: false, // head: 時刻の線を、流している記録の先頭に付いていかせる
 };
@@ -515,6 +515,15 @@ const issueView = (rv) => (rv && rv.analysis && rv.analysis.issues) || NO_ISSUES
 const issueById = (rv, id) => issueView(rv).issues.find((x) => x.id === id) || null;
 const dayOf = (rv, trial, actor) => issueView(rv).days.find((d) => d.trial === trial && d.actor === actor) || null;
 const ISSUE_KIND = { effort: ['手間', 'k-effort'], strain: ['疲れ', 'k-strain'], doubt: ['迷い', 'k-doubt'], gap: ['行き違い', 'k-gap'], app: ['アプリ', 'i-window'] };
+/** どこで見つけた課題か。資料から作った職場の Run だけにある */
+const SEEN = { run: [['i-play'], '動かして'], both: [['i-play', 'i-doc'], '両方'], paper: [['i-doc'], '資料に'], elsewhere: [['i-world'], 'よそで'] };
+const seenIcons = (s) => SEEN[s][0].map((i) => si(i, '')).join('');
+const seenMark = (s) => '<span class="or" role="img" aria-label="' + SEEN[s][1] + '">' + (s === 'paper' ? '<span></span>' : '') + seenIcons(s) + '</span>';
+/** 課題が上に立っている推測。前の版では文字だけの並び */
+const guessesOf = (is) => (is.guess || []).map((g) => (typeof g === 'string' ? { text: g } : g));
+const guessMark = (is) => (is.guess && is.guess.length ? intake.mk('g') : '');
+/** 資料に書いてあるだけで、動かした記録には無い課題 */
+const onPaper = (is) => !!(is.paper && is.paper.length) && !is.refs.length;
 const kindIcon = (k) => si(ISSUE_KIND[k][1], 'k-' + k, ISSUE_KIND[k][0]);
 const ACT = { read: ['読む', 'i-eye'], type: ['打つ', 'i-type'], copy: ['書き写す', 'i-copy'], find: ['探す', 'k-find'], think: ['考える', 'k-think'], operate: ['操作する', 'i-click'], speak: ['話す', 'i-say'], wait: ['待つ', 'i-wait'], away: ['席を離れる', 'k-walk'], rest: ['休み', 'k-cup'] };
 const PLACE_ICON = { file: 'i-doc', mail: 'i-mail', app: 'i-window', voice: 'i-say' };
@@ -965,9 +974,9 @@ const noHtml = (no) => '<span class="no tnum">' + no + '</span>';
 /** 並べるのに使った値の棒。1 番がいっぱいの長さ。値の無い、前の版の分析では出さない */
 const weightBar = ({ kind, weight: w }) => (w == null ? '' : '<span class="wt k-' + kind + '" role="img" aria-label="失う分は 1 番の ' + pct(w) + '%" style="width:' + (w * 100).toFixed(1) + '%"></span>');
 function issueRow(rv, is, no) {
-  const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id;
-  return '<div class="fr-row is" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '">' + noHtml(no) + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + '</span>' +
-    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + si(SIZE_ICON[is.size.of], '') + '<span>' + esc(sizeTxt(is)) + '</span>' + weightBar(is) + '</span>' +
+  const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id, sized = !(onPaper(is) && is.size.unit === 'trials');
+  return '<div class="fr-row is' + (is.seen ? ' o' : '') + '" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '">' + noHtml(no) + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + guessMark(is) + '</span>' + (is.seen ? seenMark(is.seen) : '') +
+    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + (sized ? si(SIZE_ICON[is.size.of], '') + '<span>' + esc(sizeTxt(is)) + '</span>' + weightBar(is) : '') + '</span>' +
     (is.refs.length ? '<button type="button" class="ib" data-jump-is="' + esc(is.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button>' : '<span></span>') + '</div>';
 }
 /** 聞くことの全部。no は、課題の一覧の番号 */
@@ -994,17 +1003,23 @@ function renderAnalyze() {
       (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>';
     return;
   }
-  const all = issueView(rv).issues, count = (k) => all.filter((x) => x.kind === k).length;
+  const all = issueView(rv).issues, count = (k) => all.filter((x) => x.kind === k).length, seen = (s) => all.filter((x) => x.seen === s).length;
   if (state.kind !== 'all' && !count(state.kind)) state.kind = 'all';
+  if (state.seen !== 'all' && !seen(state.seen)) state.seen = 'all';
   const asks = allAsks(rv), ask = state.pane === 'ask' && asks.length > 0;
   const chip = (k, icon, name, n) => '<button type="button" class="chip" data-kind="' + k + '" aria-pressed="' + (state.kind === k) + '">' + icon + name + ' ' + n + '</button>';
   const tools = (ask ? '<button type="button" class="btn" data-act="copy-asks"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>'
     : all.length ? '<div class="chips">' + chip('all', '', 'すべて', all.length) + Object.keys(ISSUE_KIND).filter(count).map((k) => chip(k, kindIcon(k), ISSUE_KIND[k][0], count(k))).join('') + '</div>' : '') +
     (asks.length ? '<div class="seg" role="tablist"><button type="button" role="tab" data-pane="list" aria-selected="' + !ask + '">課題 ' + all.length + '</button><button type="button" role="tab" data-pane="ask" aria-selected="' + ask + '">' + si('i-say', '') + '聞くこと ' + asks.length + '</button></div>' : '');
-  const rows = all.map((is, i) => (state.kind === 'all' || is.kind === state.kind ? issueRow(rv, is, i + 1) : '')).join('');
+  // 絞っている間は、畳んでおく物も並べる
+  const wide = state.kind === 'all' && state.seen === 'all', fold = wide ? all.filter((is) => is.folded).length : 0, foldAt = all.findIndex((is) => is.folded);
+  const more = fold ? '<button type="button" class="mrow" data-act="more" aria-expanded="' + state.more + '" aria-label="ほか ' + fold + ' 件"><svg class="i" aria-hidden="true"><use href="#i-chev"/></svg>' + (state.more ? '' : '+' + fold) + '</button>' : '';
+  const rows = all.map((is, i) => (fold && i === foldAt ? more : '') + ((state.kind === 'all' || is.kind === state.kind) && (state.seen === 'all' || is.seen === state.seen) && (!fold || !is.folded || state.more) ? issueRow(rv, is, i + 1) : '')).join('');
+  const from = (s, icon, name, n) => '<button type="button" class="chip" data-seen="' + s + '" aria-pressed="' + (state.seen === s) + '">' + icon + name + ' ' + n + '</button>';
+  const origins = all.some((is) => is.seen) ? '<div class="oline">' + from('all', '', 'すべて', all.length) + Object.keys(SEEN).filter(seen).map((s) => from(s, seenIcons(s), SEEN[s][1], seen(s))).join('') + '</div>' : '';
   const body = ask
     ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" title="' + esc(a.is.title) + '">' + noHtml(a.no) + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
-    : '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
+    : origins + '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
   el.innerHTML = head(tools) + body;
   if (!ask) state.fresh = false;
 }
@@ -1258,22 +1273,34 @@ function handsHtml(rv, is, ev) {
   const hands = [...new Set(ev.finding.steps)].map((s) => ev.tm.stepMap.get(s)).filter(Boolean).sort((a, b) => a.t - b.t);
   return (is.actor ? figTop(rv, is.actor, '') : '') + '<div class="hands">' + hands.map((c) => '<div class="hand"><span class="tnum">' + fmtM(c.t) + '</span>' + si(c.icon, 'k-' + is.kind) + '<span>' + esc(c.label) + '</span></div>').join('') + '</div>';
 }
+/** 課題の引き出しのタブ。資料に書いてあるだけの課題には、記録から出す物（根拠の絵・Detail・JSONL）が無い */
+function issueTabs({ rv, is }) {
+  const shots = is.cluster && is.evidence && is.evidence.type !== 'screen' && (evCache.get(rv.id + '|' + is.cluster) || {}).shots, bare = onPaper(is) && !ruleOf(rv, is.evidence), paper = !!(is.paper && is.paper.length);
+  return [...(bare ? [] : [['ev', '根拠']]), ...(paper ? [['src', '元の文', !bare]] : []), ...(is.asks.length || (is.guess && is.guess.length) ? [['next', '聞くこと', true]] : []), ...(bare ? [] : TABS.slice(shots && shots.length ? 0 : 1))];
+}
+const issueTab = (own) => { const tabs = issueTabs(own); return (tabs.find((t) => t[0] === state.issueTab) || tabs[0])[0]; };
+/** 元の文。課題の文は架空の名前なので、実名の残る資料の前後の行は並べず、引用だけを出す */
+const paperHtml = (is) => '<div class="pane src"><div class="lab">' + si('i-doc', '') + '元の文</div>' + is.paper.map((q) => intake.quote(null, { ...q, title: q.doc, about: is.seen === 'elsewhere' ? 'other' : 'own' })).join('') + '</div>';
+/** その Run の職場。もう無ければ null */
+const intakeOf = (id) => { const e = runEntry(id); return e && e.intake && state.index.intakes.some((x) => x.name === e.intake) ? e.intake : null; };
+/** 上に立っている推測。押すと、その推測を置いた所が職場で開く */
+const guessRows = (rv, is) => guessesOf(is).map((g) => (g.path && intakeOf(rv.id) ? '<button type="button" class="ask-row" data-guess="' + esc(g.path) + '">' : '<div class="ask-row">') + intake.mk('g') + '<span>' + esc(g.text) + '</span>' + (g.path && intakeOf(rv.id) ? '</button>' : '</div>')).join('');
 function renderIssue({ rv, is }, again) {
-  const key = [rv.id, is.id, state.clause, state.issueTab, state.mode, $('drBody').clientWidth].join('|');
+  const tab = issueTab({ rv, is }), key = [rv.id, is.id, state.clause, tab, state.mode, $('drBody').clientWidth].join('|'), body = $('drBody');
   if (key === drawnIssue && !again) return;
-  const body = $('drBody'), tab = state.issueTab;
   body.dataset.show = tab;
-  if (tab === 'ev' || tab === 'next') {
+  if (tab === 'ev' || tab === 'src' || tab === 'next') {
     drawnIssue = key;
     // 描き方を知らない形（ほかの版の分析）は、絵の無い課題と同じに、関わった手を並べる
     const e = is.evidence && FIG[is.evidence.type] ? is.evidence : null, rule = ruleOf(rv, e);
     const seen = e ? null : evCache.get(rv.id + '|' + is.id + '|');
-    if (!e && !seen) { drawnIssue = ''; loadIssueEvidence(rv, is); }
+    const bare = !issueTabs({ rv, is }).some((t) => t[0] === 'ev'), paper = is.paper && is.paper.length ? paperHtml(is) : '', guess = guessRows(rv, is);
+    if (!e && !seen && !bare) { drawnIssue = ''; loadIssueEvidence(rv, is); }
     const clause = state.clause && rule ? rule.clauses.find((c) => c.id === state.clause) : null, asks = (clause && clause.asks) || is.asks;
-    body.innerHTML = '<div class="pane ev"><div class="lab">根拠<button type="button" class="ib" data-act="again" title="もう一度"><svg class="i"><use href="#i-runs"/></svg></button></div><div class="fig go" id="fig"></div></div>' +
-      (asks.length ? '<div class="pane next"><div class="lab">次に聞くこと</div>' + askGroups(asks).map(([to, list]) => '<div class="blk">' + whoHead(rv, to) + list.map((a) => '<div class="ask-row">' + si('i-say', 'c-keep') + '<span>' + esc(a.text) + '</span></div>').join('') + '</div>').join('') + '</div>' : '');
+    body.innerHTML = (bare ? '' : '<div class="pane ev"><div class="lab">' + (is.seen ? si('i-play', '') : '') + '根拠<button type="button" class="ib" data-act="again" title="もう一度"><svg class="i"><use href="#i-runs"/></svg></button></div><div class="fig go" id="fig"></div></div>') + paper +
+      (asks.length ? '<div class="pane next"><div class="lab">次に聞くこと</div>' + askGroups(asks).map(([to, list], i) => '<div class="blk">' + whoHead(rv, to) + (i ? '' : guess) + list.map((a) => '<div class="ask-row">' + si('i-say', 'c-keep') + '<span>' + esc(a.text) + '</span></div>').join('') + '</div>').join('') + '</div>' : guess ? '<div class="pane next"><div class="lab">' + intake.mk('g') + '推測</div>' + guess + '</div>' : '');
     const fig = $('fig');
-    fig.innerHTML = e ? FIG[e.type](rv, is, e, fig.clientWidth) : seen && !seen.missing ? handsHtml(rv, is, seen) : '';
+    if (fig) fig.innerHTML = e ? FIG[e.type](rv, is, e, fig.clientWidth) : seen && !seen.missing ? handsHtml(rv, is, seen) : '';
     return;
   }
   const ev = is.cluster ? evCache.get(rv.id + '|' + is.cluster) : evCache.get(rv.id + '|' + is.id + '|');
@@ -1549,17 +1576,16 @@ function renderDrawer() {
   $('drawer').classList.toggle('is', !!own);
   if (!was && own) $('drawer').classList.add('in');
   const d = own ? null : currentDrawer(), isDef = !!(d && d.def);
-  const shots = own && own.is.cluster && own.is.evidence && own.is.evidence.type !== 'screen' && (evCache.get(own.rv.id + '|' + own.is.cluster) || {}).shots;
-  const tabs = isDef ? [['log', 'YAML']] : own ? [['ev', '根拠'], ...(own.is.asks.length ? [['next', '聞くこと']] : []), ...TABS.slice(shots && shots.length ? 0 : 1)] : TABS;
-  const cur = isDef ? 'log' : own ? state.issueTab : state.tab, sig = tabs.flat().join('|');
+  const tabs = isDef ? [['log', 'YAML']] : own ? issueTabs(own) : TABS;
+  const cur = isDef ? 'log' : own ? issueTab(own) : state.tab, sig = tabs.flat().join('|');
   if ($('drTabs').dataset.sig !== sig) {
     $('drTabs').dataset.sig = sig;
-    $('drTabs').innerHTML = tabs.map(([t, name]) => '<button type="button" role="tab" data-tab="' + t + '"' + (t === 'next' ? ' class="only-s"' : '') + '>' + name + '</button>').join('');
+    $('drTabs').innerHTML = tabs.map(([t, name, small]) => '<button type="button" role="tab" data-tab="' + t + '"' + (small ? ' class="only-s"' : '') + '>' + name + '</button>').join('');
   }
   document.querySelectorAll('#drTabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === cur)));
   $('btnJump').hidden = isDef || !(own ? own.is.refs.length : m === 'compare');
   const title = own ? own.is.title : d ? d.title : '';
-  $('drTitle').innerHTML = (own ? kindIcon(own.is.kind) : '') + '<span class="tt">' + esc(title) + '</span>';
+  $('drTitle').innerHTML = (own ? kindIcon(own.is.kind) : '') + '<span class="tt">' + esc(title) + '</span>' + (own ? guessMark(own.is) : '');
   $('drTitle').title = title;
   if (own) { renderIssue(own); return; }
   drawnIssue = '';
@@ -1731,7 +1757,7 @@ async function openRun(id, mode) {
   pickDefsOf(id);
   state.sel.studio = null; state.sel.analyze = null; state.open.studio = false; state.open.analyze = false; state.trace = null;
   state.mode = mode || (state.mode === 'compare' ? (e && e.analyzed ? 'analyze' : 'studio') : state.mode);
-  state.clause = null; state.issueTab = 'ev'; state.fresh = true;
+  state.clause = null; state.issueTab = 'ev'; state.fresh = true; state.seen = 'all'; state.more = false;
   try {
     const rv = await loadRun(id);
     if (state.mode === 'analyze') openFirstIssue();
@@ -2034,6 +2060,9 @@ $('anBody').addEventListener('click', (e) => {
   if (cp) { copyText(asksText(curRunView()), cp.querySelector('use'), cp.querySelector('span')); return; }
   const kd = e.target.closest('[data-kind]');
   if (kd) { state.kind = kd.dataset.kind; renderAnalyze(); $('anBody').querySelector('[data-kind="' + state.kind + '"]').focus(); return; }
+  const sn = e.target.closest('[data-seen]');
+  if (sn) { state.seen = sn.dataset.seen; renderAnalyze(); $('anBody').querySelector('[data-seen="' + state.seen + '"]').focus(); return; }
+  if (e.target.closest('[data-act="more"]')) { state.more = !state.more; renderAnalyze(); $('anBody').querySelector('[data-act="more"]').focus(); return; }
   const pn = e.target.closest('[data-pane]');
   if (pn) { state.pane = pn.dataset.pane; renderAnalyze(); $('anBody').querySelector('[data-pane="' + state.pane + '"]').focus(); return; }
   const jb = e.target.closest('[data-jump-is]');
@@ -2085,6 +2114,8 @@ $('drBody').addEventListener('click', (e) => {
   if (cl) { state.clause = cl.dataset.clause; renderDrawer(); const b = $('drBody').querySelector('[data-clause="' + CSS.escape(state.clause) + '"]'); if (b) b.focus(); return; }
   const dc = e.target.closest('[data-doc]');
   if (dc && own) { openDoc(docsOf(own.is.evidence)[Number(dc.dataset.doc)]); return; }
+  const gs = e.target.closest('[data-guess]');
+  if (gs && own) { void intake.open(intakeOf(own.rv.id), { path: gs.dataset.guess }); return; }
   if (e.target.closest('[data-act="zoom"]')) { openLightbox(); return; }
   const o = e.target.closest('[data-open-run]');
   if (o) { openClip(o.dataset.openRun, o.dataset.openTrial ? Number(o.dataset.openTrial) : 1, o.dataset.openKey); return; }
