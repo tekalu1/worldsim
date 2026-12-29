@@ -749,6 +749,11 @@ async function passIntake(theme) {
     await page.click('#anBody [data-act="analyze"]');
     await page.waitForSelector("#anBody .fr-row.is", { timeout: 60000 });
     check("動かした後の Run から、課題の一覧まで行ける", (await count("#anBody .fr-row.is")) > 0);
+    const kinds = await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label")));
+    check("課題に、資料に書いてあった物と、動かして分かった物の印が付く", kinds.length === (await count("#anBody .fr-row.is")) && kinds.some((k) => k === "資料に" || k === "両方"), JSON.stringify(kinds));
+    await page.locator('#anBody .fr-row.is:has([aria-label="資料に"], [aria-label="両方"])').first().click();
+    const told = await page.locator("#drBody .pane.src mark").allTextContents();
+    check("課題を開くと、資料の元の文が出る", told.length > 0 && told.every((q) => raw.includes(q)), JSON.stringify(told));
     await shot("issues");
     await page.click('#modeSeg [data-mode="studio"]');
     await page.click("#listWorlds .item");
@@ -793,6 +798,81 @@ async function passIntake(theme) {
     else process.env[k] = was[k];
   }
   fs.rmSync(root5, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}
+
+async function passOrigins(theme) {
+  console.log(`\n[課題の出どころ: ${theme}]`);
+  // 課題の見本に、資料から作った職場の Run だけにある欄を足す。guess は、前の版の文字だけの形も混ぜる
+  const said = (n, quote) => ({ doc: `資料 ${n}.md`, at: `${n} 行目`, quote }), [a, b, c] = VIEW.issues, told = { refs: [], trials: [], evidence: { type: "source", ...said(3, "表を 2 度書いている。") }, size: { of: "blocked", value: 0, unit: "trials" }, cluster: undefined, actor: null, work: null };
+  const issues = [
+    { ...a, seen: "both", paper: [said(1, "同じ内容を書き写す。"), said(2, "書いたら送る。")], guess: [{ text: "9:20 の連絡", path: "events[0]" }] },
+    { ...b, seen: "run", guess: ["10:40 の連絡"] },
+    { ...c, seen: "run" },
+    { ...a, ...told, id: "p1", title: "表を 2 度書いている", seen: "paper", paper: [said(3, "表を 2 度書いている。")], asks: [], guess: [{ text: "元の文だけからは言えない読み取り" }] },
+    { ...a, ...told, id: "p2", title: "よそでは、紙で回している", seen: "elsewhere", paper: [said(4, "紙で回している。")], guess: undefined, asks: [{ to: a.asks[0].to, text: "ここでも起きますか。" }] },
+    ...[5, 6].map((n) => ({ ...a, ...told, id: `p${n}`, title: `畳んでおく物 ${n}`, seen: "paper", folded: true, paper: [said(n, "後で見る。")], guess: undefined, asks: [] })),
+  ];
+  const before = (page) => page.route("**/api/run/fx-issues", async (route) => {
+    const res = await route.fetch(), json = await res.json();
+    json.analysis.issues.issues = issues;
+    await route.fulfill({ response: res, json });
+  });
+  const { ctx, page, errs } = await newPage(browser, srv3.url, { theme, run: "fx-issues", width: 1280, height: 800, before });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `origins-${theme}-${n}.png`), animations: "disabled" }); };
+  const ids = () => page.locator("#anBody .fr-row.is").evaluateAll((l) => l.map((e) => e.dataset.is)), count = (sel) => page.locator(sel).count();
+  const tabs = () => page.locator("#drTabs button:visible").allTextContents(), quotes = () => page.locator("#drBody .pane.src mark").allTextContents();
+  const row = (id) => page.locator(`#anBody .fr-row[data-is="${id}"]`);
+  try {
+    await page.waitForSelector("#anBody .fr-row.is");
+    const open = issues.filter((x) => !x.folded).map((x) => x.id), all = issues.map((x) => x.id);
+    eq("記録の順のまま並び、畳む物は 1 行にまとまる", [await ids(), await page.locator('[data-act="more"]').innerText()], [open, "+2"]);
+    eq("行に、どこで見つけたかの印が付く", await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label"))), ["両方", "動かして", "動かして", "資料に", "よそで"]);
+    eq("推測の上に立っている課題だけ、題の後ろに印が付く", await page.locator('#anBody .fr-row.is:has(.nm [aria-label="推測"])').evaluateAll((l) => l.map((e) => e.dataset.is)), issues.filter((x) => x.guess).map((x) => x.id));
+    eq("動かしていない課題には、起きた回数を出さない", await row("p1").locator(".vl").innerText(), "");
+    await shot("list");
+    await page.locator('[data-act="more"]').focus();
+    await page.keyboard.press("Enter");
+    eq("キーボードで、畳んだ物を開いて閉じられる", [await ids(), await page.evaluate(() => document.activeElement.dataset.act)], [all, "more"]);
+    await page.keyboard.press("Enter");
+    eq("閉じると、元に戻る", await ids(), open);
+    for (const s of ["run", "both", "paper", "elsewhere"]) {
+      await page.click(`#anBody [data-seen="${s}"]`);
+      eq(`出どころで絞る（${s}）。畳んだ物も並ぶ`, await ids(), issues.filter((x) => x.seen === s).map((x) => x.id));
+    }
+    await page.click('#anBody [data-seen="all"]');
+    await row(a.id).click();
+    eq("両方の課題は、根拠の絵と元の文が並ぶ", [(await count("#fig > *")) > 0, await quotes(), (await tabs())[0]], [true, issues[0].paper.map((q) => q.quote), "根拠"]);
+    eq("上に立っている推測が、聞くことと並ぶ", await page.locator('#drBody .next .ask-row:has([aria-label="推測"])').allInnerTexts(), ["9:20 の連絡"]);
+    await shot("both");
+    await row(b.id).click();
+    eq("前の版の、文字だけの推測も出る。元の文の無い課題には、その面を出さない", [await page.locator('#drBody .next .ask-row:has([aria-label="推測"])').allInnerTexts(), await count("#drBody .pane.src")], [["10:40 の連絡"], 0]);
+    await row("p1").click();
+    eq("資料だけの課題は、元の文だけを出す", [await quotes(), await tabs(), await count("#fig"), await page.locator("#btnJump").isVisible()], [["表を 2 度書いている。"], ["元の文"], 0, false]);
+    await row("p2").click();
+    eq("よそで見つけた課題の元の文に、よその印が付く", await count('#drBody .qt [aria-label="よそ"]'), 1);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => { window.__studio.state.browserOpen = false; window.__studio.renderAll(); });
+    await row(a.id).click();
+    const shown = () => page.locator("#drBody > .pane:visible").evaluateAll((l) => l.map((e) => e.className.replace("pane ", ""))), seen = [];
+    for (const t of await tabs()) if (["根拠", "元の文", "聞くこと"].includes(t)) {
+      await page.locator("#drTabs button", { hasText: t }).click();
+      seen.push([t, ...(await shown())]);
+    }
+    eq("360 幅では、根拠・元の文・聞くことを 1 つずつ出す", seen, [["根拠", "ev"], ["元の文", "src"], ["聞くこと", "next"]]);
+    eq("360 幅で、横にはみ出さない", await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await shot("narrow");
+    // 前の分析
+    await page.unroute("**/api/run/fx-issues");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload();
+    await page.waitForSelector("#anBody .fr-row.is");
+    eq("出どころの欄が無い、前の分析は、足した物が 1 つも出ない", [await count("#anBody .fr-row.is"), await count("#anBody .oline, #anBody .or, #anBody .mrow, #anBody .fr-row.o, #drBody .pane.src, #anBody .nm svg, #drBody .ev .lab svg.si")], [VIEW.issues.length, 0]);
+  } catch (e) {
+    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `origins-${theme}-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
 }
 
 async function passIssues(theme) {
@@ -1050,6 +1130,8 @@ try {
   await passIntake("light");
   for (const k of Object.keys(aiEnv)) delete process.env[k];
   await passBare();
+  await passOrigins("dark");
+  await passOrigins("light");
   await passIssues("dark");
   await passIssues("light");
   await pass("dark");
