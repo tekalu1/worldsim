@@ -529,7 +529,7 @@ const FIG = {
     const card = (d, at, i) => '<button type="button" class="card" data-doc="' + at + '" title="' + esc(d.title) + '"><span class="cd-h">' + si(PLACE_ICON[d.place], '') + '<span>' + esc(d.title) + '</span></span>' +
       d.fields.slice(0, many && i < 0 ? 2 : 4).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + esc(f.text) + '</span>').join('') + '</button>';
     const line = '<svg class="ln" viewBox="0 0 48 10" aria-hidden="true"><path d="M1 5h45M41.5 1L46 5l-4.5 4"/></svg>';
-    return figTop(rv, e.actor, minTxt(sum) + (n && e.times > 1 ? ' × ' + e.times + ' 件' : '')) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
+    return figTop(rv, e.actor, (n && e.times > 1 ? minTxt(sum) + ' × ' + e.times + ' 件' : /^min/.test(is.size.unit) ? minTxt(is.size.value) : minTxt(sum))) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
       e.outputs.map((o, i) => '<span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i)).join('') + '</div>';
   },
   messages(rv, is, e, w) {
@@ -1148,6 +1148,17 @@ function drawerIssue() {
   return is ? { rv, is } : null;
 }
 let drawnIssue = '';
+function loadIssueEvidence(rv, is, cluster) {
+  const pk = 'is|' + rv.id + '|' + is.id + '|' + (cluster || '');
+  if (pending.has(pk)) return;
+  pending.add(pk);
+  (cluster ? evidenceOf(rv.id, cluster) : issueEvidence(rv.id, is.id)).then(() => { pending.delete(pk); renderDrawer(); }, () => { pending.delete(pk); });
+}
+/** 絵の形が決まらない課題（evidence が無い）。関わった手を、時刻の順に並べる */
+function handsHtml(rv, is, ev) {
+  const hands = [...new Set(ev.finding.steps)].map((s) => ev.tm.stepMap.get(s)).filter(Boolean).sort((a, b) => a.t - b.t);
+  return (is.actor ? figTop(rv, is.actor, '') : '') + '<div class="hands">' + hands.map((c) => '<div class="hand"><span class="tnum">' + fmtM(c.t) + '</span>' + si(c.icon, 'k-' + is.kind) + '<span>' + esc(c.label) + '</span></div>').join('') + '</div>';
+}
 function renderIssue({ rv, is }, again) {
   const key = [rv.id, is.id, state.clause, state.issueTab, state.mode, $('drBody').clientWidth].join('|');
   if (key === drawnIssue && !again) return;
@@ -1156,18 +1167,19 @@ function renderIssue({ rv, is }, again) {
   if (tab === 'ev' || tab === 'next') {
     drawnIssue = key;
     const e = is.evidence, rule = e && e.type === 'rule' ? issueView(rv).rules.find((r) => r.doc === e.doc) : null;
+    const seen = e ? null : evCache.get(rv.id + '|' + is.id + '|');
+    if (!e && !seen) { drawnIssue = ''; loadIssueEvidence(rv, is); }
     const clause = state.clause && rule ? rule.clauses.find((c) => c.id === state.clause) : null, asks = (clause && clause.asks) || is.asks;
     body.innerHTML = '<div class="pane ev"><div class="lab">根拠<button type="button" class="ib" data-act="again" title="もう一度"><svg class="i"><use href="#i-runs"/></svg></button></div><div class="fig go" id="fig"></div></div>' +
       (asks.length ? '<div class="pane next"><div class="lab">次に聞くこと</div>' + askGroups(asks).map(([to, list]) => '<div class="blk">' + whoHead(rv, to) + list.map((a) => '<div class="ask-row">' + si('i-say', 'c-keep') + '<span>' + esc(a.text) + '</span></div>').join('') + '</div>').join('') + '</div>' : '');
     const fig = $('fig');
-    fig.innerHTML = e ? FIG[e.type](rv, is, e, fig.clientWidth) : '';
+    fig.innerHTML = e ? FIG[e.type](rv, is, e, fig.clientWidth) : seen && !seen.missing ? handsHtml(rv, is, seen) : '';
     return;
   }
   const ev = is.cluster ? evCache.get(rv.id + '|' + is.cluster) : evCache.get(rv.id + '|' + is.id + '|');
   if (!ev) {
     body.innerHTML = '<div class="pane"><div class="tl-note">読み込み中…</div></div>';
-    const pk = 'is|' + rv.id + '|' + is.id;
-    if (!pending.has(pk)) { pending.add(pk); (is.cluster ? evidenceOf(rv.id, is.cluster) : issueEvidence(rv.id, is.id)).then(() => { pending.delete(pk); renderDrawer(); }, () => { pending.delete(pk); }); }
+    loadIssueEvidence(rv, is, is.cluster);
     return;
   }
   drawnIssue = key;
