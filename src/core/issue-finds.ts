@@ -4,6 +4,7 @@ import type { Action } from "./actions.ts";
 import { dayAsRecorded, readWork, hasPace, type BurdenOf, type Work } from "./burden.ts";
 import { awayAt, hhmm, type Claim, type Thing } from "./issue-check.ts";
 import type { DayView, Doc, Issue, Message, Size } from "./issues.ts";
+import type { Finding } from "./judge.ts";
 import { isCode, personOf, withoutMail, withOutsiders, type Named } from "./names.ts";
 import { noPace, paceMs, type Pace } from "./pace.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
@@ -35,7 +36,7 @@ export interface Found extends Pick<Issue, "kind" | "work" | "size" | "evidence"
   claim: Claim;
   steps: number[];
   facts: string[];
-  /** 失った分（分）。並べるためだけに使う。 */
+  /** 失った分: その課題が無ければ要らなかった時間（分）。並べるのに使う。 */
   loss: number;
 }
 
@@ -199,6 +200,9 @@ function workOf(r: TrialRecord, ws: Written[]): string | null {
 }
 const sum = (xs: number[]) => xs.reduce((n, x) => n + x, 0);
 const round = (n: number) => Math.round(n);
+type Timed = Extract<Size, { unit: "min" | "min_per_day" }>["of"];
+/** 失った分と、それを画面に出す大きさ。どちらも同じ測りから出す。 */
+export const took = (of: Timed, loss: number) => ({ size: { of, value: round(loss), unit: of === "copy" ? "min_per_day" : "min" } as Size, loss });
 
 /** 挙げられた手と、挙げられた事実を残した手。 */
 export const citedSteps = (r: TrialRecord, steps: number[], facts: string[]) =>
@@ -266,9 +270,9 @@ export function docsOf(r: TrialRecord, steps: number[], facts: string[], said: s
 /** 同じ物に 2 度書いたら、後の方だけ。 */
 const latest = (ws: Written[]) => ws.filter((w, i) => !ws.slice(i + 1).some((x) => x.place.object === w.place.object));
 
-/** 同じ中身を、何か所にも書いた。 */
-function copies(r: TrialRecord, all: Written[]): Found[] {
-  const out: Found[] = [];
+/** 同じ中身を書いた物の組。outputs は写した物。 */
+function copyGroups(r: TrialRecord, all: Written[]) {
+  const out: { id: string; first: Written; same: Written[]; shared: Set<string>; source?: Exposure; outputs: { w: Written; min: number }[] }[] = [];
   for (const { id } of r.trace.people) {
     const left = all.filter((w) => w.actor === id);
     while (left.length) {
@@ -288,22 +292,30 @@ function copies(r: TrialRecord, all: Written[]): Found[] {
       // 元が渡された物ならどれも写し、自分で書いた物が元なら 2 つ目からが写し
       const source = seen && seen.n * 2 >= shared.size ? seen.e : undefined;
       const outputs = (source ? group : group.slice(1)).map((w) => ({ w, min: w.min * covered(w.text, [source?.text ?? "", ...group.filter((x) => x !== w).map((x) => x.text)].join("\n")) }));
-      // 1 か所には、どうしても書く。減らせるのは残り
-      const mins = outputs.map((x) => x.min);
-      const spare = sum(mins) - (source ? Math.max(...mins) : 0);
-      if (spare < WORTH_MIN) continue;
-      const from = source ? { title: r.title(source.place), place: placeOf(source.place), fields: fieldsOf(r, source.text, { only: shared }) } : { title: r.title(first.place), place: placeOf(first.place), fields: fieldsOf(r, first.text, { only: shared }) };
-      out.push({
-        key: `copy\n${id}\n${caseTitle(r, same[0].case) ?? from.title}`, trial: r.trial, kind: "effort", actor: id, work: workOf(r, outputs.map((x) => x.w)),
-        claim: { says: "copied", about: caseTitle(r, same[0].case), from: thing(r, (source ?? first).place), to: outputs.map(({ w }) => thing(r, w.place)) },
-        size: { of: "copy", value: round(sum(mins)), unit: "min_per_day" }, loss: spare,
-        evidence: { type: "docs", trial: r.trial, actor: id, sources: [from], outputs: outputs.map(({ w, min }) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(r, w.text, { only: shared }) }, min: round(min), act: "copy" })), times: 1 },
-        asks: [{ to: id, text: `「${from.title}」の内容は、1 回の仕事で何か所に書いていますか` }, { to: id, text: "写した内容が食い違ったのは、最近ではいつですか" }],
-        steps: outputs.flatMap((x) => x.w.steps), facts: outputs.flatMap((x) => x.w.facts),
-      });
+      out.push({ id, first, same, shared, source, outputs });
     }
   }
   return out;
+}
+
+/** 同じ中身を、何か所にも書いた。 */
+function copies(r: TrialRecord, all: Written[]): Found[] {
+  return copyGroups(r, all).flatMap(({ id, first, same, shared, source, outputs }) => {
+    // 1 か所には、どうしても書く。減らせるのは残り
+    const mins = outputs.map((x) => x.min);
+    const min = sum(mins) - (source ? Math.max(...mins) : 0);
+    if (min < WORTH_MIN) return [];
+    const { place, text } = source ?? first;
+    const from = { title: r.title(place), place: placeOf(place), fields: fieldsOf(r, text, { only: shared }) };
+    return [{
+      key: `copy\n${id}\n${caseTitle(r, same[0].case) ?? from.title}`, trial: r.trial, kind: "effort" as const, actor: id, work: workOf(r, outputs.map((x) => x.w)),
+      claim: { says: "copied" as const, about: caseTitle(r, same[0].case), from: thing(r, place), to: outputs.map(({ w }) => thing(r, w.place)) },
+      ...took("copy", min),
+      evidence: { type: "docs" as const, trial: r.trial, actor: id, sources: [from], outputs: outputs.map(({ w, min }) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(r, w.text, { only: shared }) }, min: round(min), act: "copy" as const })), times: 1 },
+      asks: [{ to: id, text: `「${from.title}」の内容は、1 回の仕事で何か所に書いていますか` }, { to: id, text: "写した内容が食い違ったのは、最近ではいつですか" }],
+      steps: outputs.flatMap((x) => x.w.steps), facts: outputs.flatMap((x) => x.w.facts),
+    }];
+  });
 }
 
 /** 前の文に無かった行。 */
@@ -311,15 +323,23 @@ function added(before: string, after: string): string {
   const had = new Set(before.split("\n").map(clean));
   return after.split("\n").filter((l) => !had.has(clean(l))).join("\n");
 }
+/** 同じ人が書いた、同じ物の前の版。画面の欄は、書き足しと書き直しを見分けられないので見ない。 */
+const before = (all: Written[], w: Written) => (w.place.kind === "app" ? undefined : all.findLast((x) => x.order < w.order && x.actor === w.actor && x.place.object === w.place.object));
+/** 書き直した時間（分）。前の版の行を捨てて打った分だけで、足しただけの行は入れない。 */
+function redoMin(old: Written, w: Written): number {
+  const [gone, typed] = [clean(added(w.text, old.text)).length, clean(added(old.text, w.text)).length];
+  return typed ? w.min * Math.min(1, gone / typed) : 0;
+}
 
 /** できた物を、その後に見た連絡のために書き直した。連絡を見ていない書き直しは、書き方の癖なので数えない。 */
 function redone(r: TrialRecord, all: Written[]): Found[] {
-  const by = new Map<string, { old: Written; w: Written }[]>();
+  const by = new Map<string, { old: Written; w: Written; min: number }[]>();
   const [mails, caseOf] = [new Map(r.trace.productions.filter((p) => p.place.kind === "mail").map((p) => [p.place.object, p])), new Map(r.trace.cases.flatMap((c) => c.messages.map((id) => [id, c.key] as const)))];
   const asks = new Set(r.flow.messages.filter((m) => m.asks).map((m) => m.id));
   for (const w of all) {
-    const old = all.findLast((x) => x.order < w.order && x.actor === w.actor && x.place.object === w.place.object);
-    if (!old || w.case === null || w.place.kind === "app") continue;
+    const old = before(all, w);
+    const min = old ? redoMin(old, w) : 0;
+    if (!old || !min || w.case === null) continue;
     // 同じ用件の中では、頼む形の連絡だけが書き直しの元になる
     const seen = (from: number, to: number) => r.trace.exposures.filter((e) => e.actor === w.actor && e.order > from && e.order < to).flatMap((e) => mails.get(e.place.object) ?? []);
     const known = new Set(seen(-1, old.order)); // 書く前に読んでいた連絡は、読み直しても書き直しの元ではない
@@ -327,10 +347,10 @@ function redone(r: TrialRecord, all: Written[]): Found[] {
       .findLast((p) => p.actor !== w.actor && caseOf.get(p.id) === w.case && (old.case !== w.case || p.source.facts.some((f) => asks.has(f))));
     if (!cause) continue;
     const key = `${w.actor}\n${cause.id}`;
-    by.set(key, [...(by.get(key) ?? []), { old, w }]);
+    by.set(key, [...(by.get(key) ?? []), { old, w, min }]);
   }
   return [...by].flatMap(([key, xs]) => {
-    const min = sum(xs.map(({ w }) => w.min));
+    const min = sum(xs.map((x) => x.min));
     if (min < WORTH_MIN) return [];
     const { actor } = xs[0].w;
     const things = latest(xs.map(({ w }) => w)).map((w) => thing(r, w.place));
@@ -340,11 +360,11 @@ function redone(r: TrialRecord, all: Written[]): Found[] {
     return [{
       key: `redo\n${actor}\n${about}`, trial: r.trial, kind: "effort" as const, actor, work: about,
       claim: { says: "redone" as const, about, things, after: from.source.facts[0] },
-      size: { of: "type" as const, value: round(min), unit: "min" as const }, loss: min,
+      ...took("type", min),
       evidence: {
         type: "docs" as const, trial: r.trial, actor, times: 1,
         sources: [{ title: r.title(from.place), place: placeOf(from.place), fields: fieldsOf(r, from.text) }],
-        outputs: xs.map(({ old, w }) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(r, added(old.text, w.text)) }, min: round(w.min), act: "type" as const })),
+        outputs: xs.map(({ old, w, min }) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(r, added(old.text, w.text)) }, min: round(min), act: "type" as const })),
       },
       asks: [{ to: actor, text: `「${things[0].title}」を書き直すことは、月に何回ありますか` }, ...(by ? [{ to: r.who(by), text: `「${from.subject ?? about}」で伝えたことは、書き始める前に決まっていましたか` }] : [])],
       steps: xs.flatMap(({ w }) => w.steps), facts: [...from.source.facts, ...xs.flatMap(({ w }) => w.facts)],
@@ -380,7 +400,7 @@ function scratch(r: TrialRecord, all: Written[]): Found[] {
       out.push({
         key: `scratch\n${id}\n${title}`, trial: r.trial, kind: "effort", actor: id, work: workOf(r, group),
         claim: { says: "scratch", things: group.map((w) => thing(r, w.place)) },
-        size: { of: "type", value: round(sum(group.map((w) => w.min))), unit: "min" }, loss: min,
+        ...took("type", min),
         evidence: { type: "docs", trial: r.trial, actor: id, sources: [], outputs: group.map((w) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(r, w.text) }, min: round(w.min), act: "type" })), times: group.length },
         asks: [{ to: id, text: `「${title}」を書くとき、前に書いた物やひな形を開いていますか` }],
         steps: group.flatMap((w) => w.steps), facts: group.flatMap((w) => w.facts),
@@ -403,14 +423,14 @@ function searched(r: TrialRecord, all: Written[]): Found[] {
     for (const e of read) byPlace.set(e.place.object, [...(byPlace.get(e.place.object) ?? []), e]);
     const asked = new Set(r.trace.cases.find((c) => c.key === seg.case)?.messages.map((id) => r.trace.productions.find((p) => p.id === id)!.place.object));
     const vain = [...byPlace].filter(([object, es]) => !asked.has(object) && !es.some((e) => common(partsOf(e.text), wrote).size));
-    const took = (es: Exposure[]) => sum([...new Set(es.map((e) => e.source.step!))].map((s) => steps.get(s)?.pace?.read ?? 0)) / MIN;
-    const min = sum(vain.map(([, es]) => took(es)));
+    const readMin = (es: Exposure[]) => sum([...new Set(es.map((e) => e.source.step!))].map((s) => steps.get(s)?.pace?.read ?? 0)) / MIN;
+    const min = sum(vain.map(([, es]) => readMin(es)));
     if (vain.length < AGAIN || min < WORTH_MIN) return [];
     const about = caseTitle(r, seg.case) ?? r.title(used[0].place);
     return [{
       key: `find\n${seg.actor}\n${about}`, trial: r.trial, kind: "effort" as const, actor: seg.actor, work: caseTitle(r, seg.case),
       claim: { says: "searched" as const, about, places: vain.map(([, [e]]) => thing(r, e.place)) },
-      size: { of: "find" as const, value: round(min), unit: "min" as const }, loss: min,
+      ...took("find", min),
       evidence: { type: "docs" as const, trial: r.trial, actor: seg.actor, sources: vain.slice(0, 4).map(([, [e]]) => ({ title: r.title(e.place), place: placeOf(e.place), fields: fieldsOf(r, e.text).slice(0, 2) })), outputs: used.slice(0, 1).map((w) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(r, w.text) }, min: round(min), act: "find" as const })), times: 1 },
       asks: [{ to: seg.actor, text: `「${about}」の答えは、最初にどこを見ますか` }],
       steps: [...new Set(vain.flatMap(([, es]) => es.map((e) => e.source.step!)))], facts: vain.flatMap(([, es]) => es.flatMap((e) => e.source.facts)),
@@ -557,7 +577,7 @@ function gaps(r: TrialRecord): Found[] {
     out.push({
       key: `wait\n${m.from}\n${to}`, trial: r.trial, kind: "gap", actor: m.from, work: caseOf(p),
       claim: { says: "waited", on: to, ask: m.id, ...(m.reply ? { back: m.reply.id } : {}) },
-      size: { of: "wait", value: round(waited), unit: "min" }, loss: waited,
+      ...took("wait", waited),
       evidence: { type: "messages", trial: r.trial, people: [m.from, to], list: [messageOf(r, p), ...(back ? [messageOf(r, back)] : []), ...own(m.from, end, trace.until)], wait_min: round(waited) },
       asks: [{ to, text: `「${about(m)}」のような連絡には、いつ気づきますか` }, { to: m.from, text: "返事を待つ間、ほかにどの仕事を進めていますか" }],
       steps: [p, ...(back ? [back] : [])].flatMap((x) => x.source.step ?? []), facts: [...p.source.facts, ...(back?.source.facts ?? [])],
@@ -635,24 +655,38 @@ function actText(r: TrialRecord, s: ActorStepRecord): string {
   return (seen && r.title(seen.place)) ?? caseTitle(r, r.trace.segments.find((x) => x.steps.includes(s.step))?.case ?? null) ?? "";
 }
 
-/** 返事などを待っていた間。頼みごとの返事を待っていなければ、休みと区別が付かないので入れない。 */
-function waitsOf(r: TrialRecord, actor: string): { from: number; to: number; step: number }[] {
+/** 返事などを待っていた間。頼みごとの返事を待っていなければ、休みと区別が付かないので、評価役が課題の手に挙げたもの（cited）だけを入れる。 */
+function waitsOf(r: TrialRecord, actor: string, cited: number[] = []): { from: number; to: number; step: number }[] {
   const mine = r.steps.filter((s) => s.actor === actor);
   const asked = [...asksOf(r)].filter((m) => m.from === actor);
   return mine.flatMap((s, i) => {
     if ((s.action as Action | null)?.type !== "wait") return [];
     const to = mine[i + 1] ? mine[i + 1].began ?? mine[i + 1].t : r.trace.until;
     const pending = asked.some((m) => m.t <= s.t && (!m.reply || m.t + m.reply.after_min * MIN > s.t));
-    return pending && to > s.t ? [{ from: s.t, to, step: s.step }] : [];
+    return (pending || (mine[i + 1] && cited.includes(s.step))) && to > s.t ? [{ from: s.t, to, step: s.step }] : [];
   });
 }
 
-/** 挙げられた手と連絡で、待った・打った・読んだ時間（分）。 */
-export function spentOn(r: TrialRecord, steps: number[], facts: string[]): { wait: number; type: number; read: number } {
-  const mine = r.steps.filter((s) => steps.includes(s.step));
-  const asked = [...asksOf(r)].filter((m) => (facts.includes(m.id) || steps.includes(r.trace.productions.find((p) => p.source.facts.includes(m.id))?.source.step ?? -1)));
-  const waits = r.trace.people.flatMap(({ id }) => waitsOf(r, id).filter((w) => steps.includes(w.step) || asked.some((m) => m.from === id && w.from >= m.t && (!m.reply || w.from < m.t + m.reply.after_min * MIN))));
-  return { wait: sum(waits.map((w) => w.to - w.from)) / MIN, type: sum(mine.map((s) => s.pace?.type ?? 0)) / MIN, read: sum(mine.map((s) => s.pace?.read ?? 0)) / MIN };
+/**
+ * 評価役が挙げた課題で失った時間（分）を、何に使ったかごとに測る。数えるのは、その課題が無ければ要らなかった分だけ。
+ * 間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。小さな引っかかり（minor）の課題では、挙げた手そのものが、待った手か、挙げた物の書き直しのときだけ数える。
+ */
+export function lostIn(r: TrialRecord, { effect, work_process_kind, steps, evidence: { facts } }: Pick<Finding, "effect" | "work_process_kind" | "steps" | "evidence">): Record<"wait" | "type" | "copy" | "find", number> {
+  const [detour, cited] = [effect === "detour", (w: Written) => w.steps.some((s) => steps.includes(s))];
+  const asked = effect === "minor" ? [] : [...asksOf(r)].filter((m) => facts.includes(m.id) || steps.includes(r.trace.productions.find((p) => p.source.facts.includes(m.id))?.source.step ?? -1));
+  const waits = r.trace.people.flatMap(({ id }) => waitsOf(r, id, steps).filter((w) => steps.includes(w.step) || asked.some((m) => m.from === id && w.from >= m.t && (!m.reply || w.from < m.t + m.reply.after_min * MIN))));
+  const all = writtenOf(r);
+  const again = all.filter(cited).flatMap((w) => {
+    const old = before(all, w);
+    return old && (detour || cited(old)) ? redoMin(old, w) : [];
+  });
+  // 初めに書いた 1 つは要る。要らなかったのは、同じ中身をもう一度書いた方
+  const twice = detour && work_process_kind === "duplicate_or_rework" ? copyGroups(r, all).flatMap((g) => g.outputs.filter((x) => x.w.place.object !== g.first.place.object && cited(x.w)).map((x) => x.min)) : [];
+  const vain = new Set(detour ? searched(r, all).flatMap((f) => f.steps) : []);
+  return {
+    wait: sum(waits.map((w) => w.to - w.from)) / MIN, type: sum(again), copy: sum(twice),
+    find: sum(r.steps.map((s) => (vain.has(s.step) && steps.includes(s.step) ? s.pace?.read ?? 0 : 0))) / MIN,
+  };
 }
 
 /** 1 人が spans の間に払った、名指しの量と、それで失った分（分）。測れなければ size は無い。 */
@@ -663,9 +697,9 @@ export function measure(r: TrialRecord, id: string, spans: { from: number; to: n
   const pace = (of: (p: Pace) => number) => sum(slots.map((s) => of(s.visit.pace))) / MIN;
   const copied = (p: Pace) => (p.typed_chars ? (p.type * p.copied_chars) / p.typed_chars : 0);
   const extra = (f: keyof (typeof moments)[number]["up"]) => sum(moments.map((m) => m.up[f])) / MIN;
-  const min = <K extends "read" | "type" | "away" | "stretch" | "late">(of: K, value: number, loss = value) => (round(value) ? { size: { of, value: round(value), unit: "min" } as Size, loss } : { loss: 0 });
+  const min = (of: Timed, value: number, loss = value) => (round(value) ? { ...took(of, value), loss } : { loss: 0 });
   const times = (of: "interrupt" | "due", value: number, loss: number) => (value ? { size: { of, value, unit: "times" } as Size, loss } : { loss: 0 });
-  if (count === "copy") return round(pace(copied)) ? { size: { of: "copy", value: round(pace(copied)), unit: "min_per_day" }, loss: pace(copied) } : { loss: 0 };
+  if (count === "copy") return min("copy", pace(copied));
   if (count === "read") return min("read", pace((p) => p.read));
   if (count === "type") return min("type", pace((p) => p.type));
   if (count === "away") return min("away", sum(slots.flatMap((s) => s.visit.work.map((x) => x.min))));

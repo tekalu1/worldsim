@@ -299,7 +299,7 @@ export function renderHandoff(h: Handoff): string {
   L.push("");
   for (const b of h.blocked) {
     const goals = b.goals.map((g) => `${g.name} ${g.reached ? "○" : "×"}`).join("、");
-    L.push(`- 試行 ${b.trial}: ${b.name}（${ws(b.role).slice(0, 80)}）${goals ? ` — 目標: ${goals}` : ""}${b.detour ? ` — 遠回り ${b.detour.steps} 手・${b.detour.minutes} 分` : ""}`);
+    L.push(`- 試行 ${b.trial}: ${b.name}（${ws(b.role).slice(0, 80)}）${goals ? ` — 目標: ${goals}` : ""}${b.detour?.minutes ? ` — 失った時間 ${b.detour.minutes} 分` : ""}`);
   }
   if (h.records.steps.length) {
     L.push("");

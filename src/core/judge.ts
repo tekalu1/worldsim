@@ -13,6 +13,7 @@ import { findBurdens, type FoundBurden } from "./burden-find.ts";
 import { extractJson } from "./actions.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
+import { lostIn, readTrial, type TrialRecord } from "./issue-finds.ts";
 import { causeKeysOfFindings, extractCauseKey, type CauseHints, type CauseKey } from "./cause-key.ts";
 import { RECORD_VERSION } from "./analyze.ts";
 import { withoutIds, withOutsiders, type Named } from "./names.ts";
@@ -29,7 +30,7 @@ export const WORK_PROCESS_KINDS = ["miscommunication", "waiting_for_confirmation
 export const SEVERITIES = ["high", "medium", "low"] as const;
 /** 摩擦が仕事に与えたこと（Judge が選ぶ。重さはこれと手数・時間から、こちらで決める）。 */
 export const EFFECTS = ["goal_not_reached", "needed_help", "detour", "minor", "screen_only"] as const;
-/** 重さの基準（数字）。high = goal_not_reached・needed_help・遠回りの時間が high_minutes 以上 / medium = 遠回りの手数が medium_steps 以上 / low = それ未満。 */
+/** 重さの基準（数字）。high = goal_not_reached・needed_help・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。 */
 export const SEVERITY_RULES = { high_minutes: 10, medium_steps: 3 } as const;
 
 const VisualCheckSchema = z.object({
@@ -82,7 +83,7 @@ const FindingSchema = z.object({
   /** 現場の誰に、何を聞けば確かめられるか。 */
   asks: z.array(z.object({ to: z.string().min(1), text: z.string().min(1) })).optional().catch(undefined),
   // ---- 以下は Judge の答えではなく、判定のあとに記録から計算して足すもの ----
-  /** 記録から数えた遠回り: steps に挙げた手の数と、その手に使った時間（分）。 */
+  /** 記録から数えた遠回り: steps に挙げた手の数と、失った時間（分。この課題が無ければ要らなかった分だけ。測れなければ 0）。 */
   detour: z.object({ steps: z.number(), minutes: z.number() }).optional(),
   /** 重さの決め方（どの基準に当たったか）。 */
   severity_basis: z.string().optional(),
@@ -453,37 +454,20 @@ function addUsage(acc: TrialJudgement["llm"], r: LlmResult) {
 
 const actionTypeOf = (s: ActorStepRecord) => (s.action && typeof s.action === "object" ? ((s.action as any).type as string | undefined) : undefined);
 
-/** 判定が挙げた手から、遠回りの手数と時間（分）を数える。時間は、その手に取りかかってから同じ人の次の手に取りかかるまでの仮想時間の合計。 */
-export function measureDetour(stepNos: number[], steps: ActorStepRecord[]): { steps: number; minutes: number } {
-  const byActor = new Map<string, ActorStepRecord[]>();
-  for (const s of steps) byActor.set(s.actor, [...(byActor.get(s.actor) ?? []), s]);
-  for (const list of byActor.values()) list.sort((a, b) => a.step - b.step);
-  let ms = 0;
-  let n = 0;
-  for (const no of new Set(stepNos)) {
-    const s = steps.find((x) => x.step === no);
-    if (!s) continue;
-    n++;
-    const list = byActor.get(s.actor) ?? [];
-    const next = list.find((x) => x.step > s.step);
-    if (next) ms += Math.max(0, (next.began ?? next.t) - (s.began ?? s.t));
-  }
-  return { steps: n, minutes: Math.round((ms / 60000) * 10) / 10 };
-}
-
 /**
- * 重さを、effect と記録から数えた手数・時間で決める。
- * high = 越えられなかった（その後の手が少ない）・人に頼んだ（頼む手がある）・遠回りが high_minutes 分以上 / medium = 遠回りが medium_steps 手以上 / low = それ未満。
- * effect の主張が記録で確かめられないときは、遠回りの数字だけで決める。
+ * 重さを、effect と、挙げた手の数・記録で測った失った時間（課題の一覧と同じ lostIn）で決める。
+ * high = 越えられなかった（その後の手が少ない）・人に頼んだ（頼む手がある）・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。
+ * effect の主張が記録で確かめられないときは、数字だけで決める。
  */
-export function decideSeverity(f: Pick<Finding, "effect" | "steps" | "actor">, steps: ActorStepRecord[]): { severity: Finding["severity"]; detour: { steps: number; minutes: number }; basis: string } {
+export function decideSeverity(f: Pick<Finding, "effect" | "work_process_kind" | "steps" | "actor" | "evidence">, record: TrialRecord): { severity: Finding["severity"]; detour: { steps: number; minutes: number }; basis: string } {
   if (f.effect === "screen_only") return { severity: "low", detour: { steps: 0, minutes: 0 }, basis: "画面の矛盾のみ。遠回りなし" };
-  const detour = measureDetour(f.steps, steps);
+  const { steps } = record;
   const listed = steps.filter((s) => f.steps.includes(s.step));
+  const detour = { steps: listed.length, minutes: Math.round(Math.max(...Object.values(lostIn(record, f))) * 10) / 10 };
   const actor = f.actor && steps.some((s) => s.actor === f.actor) ? f.actor : listed[listed.length - 1]?.actor;
   const mine = steps.filter((s) => s.actor === actor).sort((a, b) => a.step - b.step);
   const lastListed = Math.max(0, ...listed.filter((s) => s.actor === actor).map((s) => s.step));
-  const unverified = (why: string) => `${f.effect}と書かれたが、${why}ので遠回りの数字で決めた`;
+  const unverified = (why: string) => `${f.effect}と書かれたが、${why}ので数字で決めた`;
   let effectNote = "";
   if (f.effect === "goal_not_reached" || f.effect === "needed_help") {
     if (!listed.length) {
@@ -503,7 +487,7 @@ export function decideSeverity(f: Pick<Finding, "effect" | "steps" | "actor">, s
     }
   }
   const { high_minutes, medium_steps } = SEVERITY_RULES;
-  const nums = `遠回り ${detour.steps} 手・${detour.minutes} 分`;
+  const nums = `挙げた手 ${detour.steps}・失った時間 ${detour.minutes} 分`;
   if (detour.minutes >= high_minutes) return { severity: "high", detour, basis: `${nums}（${high_minutes} 分以上）${effectNote ? `。${effectNote}` : ""}` };
   if (detour.steps >= medium_steps) return { severity: "medium", detour, basis: `${nums}（${medium_steps} 手以上）${effectNote ? `。${effectNote}` : ""}` };
   return { severity: "low", detour, basis: `${nums}（${medium_steps} 手未満）${effectNote ? `。${effectNote}` : ""}` };
@@ -1051,6 +1035,7 @@ ${text}
   }
 
   let severityChanged = 0;
+  const record = readTrial(store, 0);
   for (const f of checked) {
     f.evidence.screenshots = f.evidence.screenshots.filter((s) => store.readBytes(s) !== undefined);
     f.steps = f.steps.filter((n) => stepNos.has(n));
@@ -1065,8 +1050,7 @@ ${text}
       }
     }
     if (!f.evidence.time) f.evidence.time = f.steps.length ? stepTime.get(f.steps[0]) : (facts.find((x) => x.id === f.evidence.facts[0]) as any)?.tc;
-    // 重さは、effect と記録から数えた手数・時間で決める
-    const sev = decideSeverity(f, steps);
+    const sev = decideSeverity(f, record);
     f.severity = sev.severity;
     f.detour = sev.detour;
     f.severity_basis = sev.basis;

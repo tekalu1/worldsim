@@ -3,8 +3,8 @@
 import { dayAsRecorded } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { checker, length, titleOf } from "./issue-check.ts";
-import { caseTitle, citedSteps, daysOf, docsOf, findIn, measure, messageOf, repeats, spentOn, type Found, type TrialRecord } from "./issue-finds.ts";
-import { SEVERITY_RULES, type Cluster, type Finding, type RunJudgement } from "./judge.ts";
+import { caseTitle, citedSteps, daysOf, docsOf, findIn, lostIn, measure, messageOf, repeats, took, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
+import type { Cluster, Finding, RunJudgement } from "./judge.ts";
 import { withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
 import { SLOW_REPLY_MIN } from "./work-flow.ts";
@@ -51,7 +51,7 @@ export interface IssueView { issues: Issue[]; rules: RuleView[]; days: DayView[]
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[(xs.length - 1) >> 1];
 
-/** 並べる前の課題。loss は、起きた回に失った分（分）。 */
+/** 並べる前の課題。loss は、起きた回に失った分: その課題が無ければ要らなかった時間（分）。 */
 export interface Weighed {
   issue: Omit<Issue, "id">;
   loss: number;
@@ -103,20 +103,18 @@ function gather(found: Found[], n: number, name: (id: string) => string): Weighe
   });
 }
 
-/** まとまりの大きさ。何に使った時間か・見ていないことを記録で確かめ、確かめられなければ、起きた回の数にする。 */
-function sizeOfCluster(kind: IssueKind, members: { trial: number; f: Finding }[], happened: number, records: Map<number, TrialRecord>): Size {
-  const spent = members.map(({ trial, f }) => spentOn(records.get(trial)!, f.steps, f.evidence.facts));
-  const minutes = (of: "wait" | "type" | "read") => Math.round(median(spent.map((x) => x[of])));
-  if (kind === "gap") {
-    if (minutes("wait")) return { of: "wait", value: minutes("wait"), unit: "min" };
-    // 挙げた回の全部で、開かれないまま終わった連絡があるときだけ
-    if (members.length === happened && members.every(({ trial, f }) => citedMessages(records.get(trial)!, f).some((m) => m.seen === null))) return { of: "unseen", value: 1, unit: null };
-  }
-  if (kind === "effort") {
-    const of = minutes("read") > minutes("type") ? "read" : "type";
-    if (minutes(of)) return { of, value: minutes(of), unit: "min" };
-  }
-  return { of: "blocked", value: happened, unit: "trials" };
+/** 失った時間を記録で測れない課題を並べる値（分）。先へ進めない・人の手を借りるのは、課題と呼ぶ手間の下限と同じ重さとし、間違えただけのものは、測れた時間より上に来ないようにする。 */
+const UNMEASURED: Record<Finding["effect"], number> = { goal_not_reached: WORTH_MIN, needed_help: WORTH_MIN, detour: 1, minor: 1, screen_only: 1 };
+
+/** まとまりの大きさと、並べる値。失った時間を記録で測り、測れなければ時間を言わずに、起きた回の数か、見ていないことを言う。 */
+function weigh(kind: IssueKind, members: { trial: number; f: Finding }[], happened: number, records: Map<number, TrialRecord>): { size: Size; loss: number } {
+  const lost = members.map(({ trial, f }) => lostIn(records.get(trial)!, f));
+  const most = (["wait", "type", "copy", "find"] as const).map((of) => took(of, median(lost.map((x) => x[of])))).reduce((a, b) => (b.loss > a.loss ? b : a));
+  const loss = members.reduce((n, { f }) => n + UNMEASURED[f.effect], 0) / members.length; // 先へ進めなかった回の割合だけ重くする
+  if (most.loss >= loss) return most;
+  // 挙げた回の全部で、開かれないまま終わった連絡があるときだけ
+  const unseen = kind === "gap" && members.length === happened && members.every(({ trial, f }) => citedMessages(records.get(trial)!, f).some((m) => m.seen === null));
+  return { size: unseen ? { of: "unseen", value: 1, unit: null } : { of: "blocked", value: happened, unit: "trials" }, loss };
 }
 
 /** 評価役のまとまりを課題の形にする。根拠は、まとまりが挙げた手と事実から引く。 */
@@ -138,7 +136,7 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
   const again = members.some((m) => m.f.effect === "detour" || repeats(records.get(m.trial)!, m.f.steps, m.f.evidence.facts));
   const work = members.map((m) => m.f.work_process_kind).find(Boolean);
   const kind: IssueKind = c.cause !== "work_process" ? "app" : work === "duplicate_or_rework" && again ? "effort" : "gap";
-  const minutes = Math.round(median(members.map((m) => m.f.detour?.minutes ?? 0)));
+  const { size, loss } = weigh(kind, members, refs.length, records);
   const about = most([
     ...record.trace.segments.flatMap((s) => (s.case === null ? [] : s.steps.filter((x) => citedSteps(record, f.steps, f.evidence.facts).includes(x)).map(() => s.case!))),
     ...record.trace.productions.filter((p) => p.source.facts.some((x) => f.evidence.facts.includes(x))).flatMap((p) => record.trace.cases.find((x) => x.messages.includes(p.id))?.key ?? []),
@@ -148,10 +146,10 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
   return {
     issue: {
       kind, title: text(c.title), actor, work: about ? caseTitle(record, about) : null,
-      size: sizeOfCluster(kind, members, refs.length, records), evidence, asks: (f.asks ?? []).map((a) => ({ to: record.who(a.to), text: text(a.text) })),
+      size, evidence, asks: (f.asks ?? []).map((a) => ({ to: record.who(a.to), text: text(a.text) })),
       trials: refs.map((x) => x.trial), n: c.n, refs, cluster: c.id,
     },
-    loss: Math.max(minutes, { high: SEVERITY_RULES.high_minutes, medium: SEVERITY_RULES.medium_steps, low: 1 }[c.severity]),
+    loss,
   };
 }
 
@@ -215,7 +213,7 @@ function evidenceOf(kind: IssueKind, c: Cluster, f: Finding, r: TrialRecord): Ev
   return list.length ? { type: "messages", trial: r.trial, people: [...new Set(list.flatMap((m) => [m.from, m.to]))], list } : screen;
 }
 
-/** 同じ種類で同じ出来事を指すものを 1 件にする。題・回・大きさ・根拠は、どれか 1 つのものをそのまま使う（題の言うことが起きた回だけを数える）。起きた回の多い方を取り、同じなら記録から拾った方を取る。 */
+/** 同じ種類で同じ出来事を指すものを 1 件にする。題・回・大きさ・失った分・根拠は、どれか 1 つのものをそのまま使う（題の言うことが起きた回だけを数える）。起きた回の多い方を取り、同じなら記録から拾った方を取る。 */
 function merge(recorded: Weighed[], judged: Weighed[], artifacts: Issue["refs"][], records: Map<number, TrialRecord>): Weighed[] {
   const marks = new Map(recorded.map((w) => [w, marksOf(records, w.issue.refs)]));
   const simulated = artifacts.map((refs) => marksOf(records, refs));
@@ -232,12 +230,12 @@ function merge(recorded: Weighed[], judged: Weighed[], artifacts: Issue["refs"][
       continue;
     }
     for (const w of same) left.delete(w);
-    const { issue } = [...same, c].reduce((a, b) => (b.issue.trials.length > a.issue.trials.length ? b : a));
+    const { issue, loss } = [...same, c].reduce((a, b) => (b.issue.trials.length > a.issue.trials.length ? b : a));
     const refs = issue.refs.map((x) => {
       const all = [...same, c].flatMap((w) => w.issue.refs.filter((y) => y.trial === x.trial));
       return { trial: x.trial, steps: [...new Set(all.flatMap((y) => y.steps))], facts: [...new Set(all.flatMap((y) => y.facts))] };
     });
-    out.push({ issue: { ...issue, refs, cluster: c.issue.cluster }, loss: Math.max(c.loss, ...same.map((w) => w.loss)) });
+    out.push({ issue: { ...issue, refs, cluster: c.issue.cluster }, loss });
   }
   return [...out, ...left];
 }
