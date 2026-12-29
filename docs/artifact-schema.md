@@ -178,21 +178,21 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 | `tokens {actor_input, actor_output, actor_cache_creation, actor_cache_read}` | Actor のトークン |
 | `llm_calls {actor, ai_stand_in, judge, spec}` | 呼んだ回数 |
 
-`burden`: 手間と疲れ（課題とは別の種類）。`{trials, total, range, worked, extra /* 疲れで増えた分の内訳 */, longest, breaks, late, interruptions, cases: {actor, title, minutes, read_chars, typed_chars, copied_chars, scanned, switches, interruptions, waited_min, away_min}[]}`。値は試行の中央値で、時間は分。`interruptions` は速い人から遅い人までの平均の回数。`digest.md` にも係数の幅と出どころを付けて出す。
+`burden`: 手間と疲れ（課題とは別の種類）。`{trials, total, range, worked, extra /* 疲れで増えた分の内訳 */, longest, breaks, late, interruptions, cases: {actor, title, minutes, read_chars, typed_chars, copied_chars, scanned, switches, interruptions, waited_min, away_min}[]}`。値は試行の中央値で、時間は分。`interruptions` は仕事の途中で届いた連絡の、速い人から遅い人までの平均の回数。`digest.md` にも係数の幅と出どころを付けて出す。
 
 `issues`: 画面と `digest.md` に出す課題（`src/core/issues.ts` の `IssueView`）。組み立て方は [`architecture.md`](architecture.md) の「課題を組み立てる」。時刻は仮想ミリ秒、長さは分。
 
 ```ts
 IssueView {
   issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */,
-            size: {of, value, unit /* of ごとに 1 つ */}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
+            size: {of, value, unit /* of ごとに 1 つ。時間が測れない blocked は trials（起きた回の数） */}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
             trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */ }[],  // 並びは出す順
   rules: { doc, clauses: {id, text, words? /* text の中の位置 */, level: 0..3, scene?, ways?, asks?}[] }[],  // 迷いを調べたときだけ
   days: { trial, actor, acts: {from, to, act, title, steps}[], interrupts, dues, strain: {t, v /* 1 が疲れの無いとき */}[] }[],  // 人の時間が記録にあるときだけ
 }
 ```
 
-- 人は社員の id。職場の外の人は、差出人の名前（無ければアドレス）。
+- 人は社員の id。職場の外の人は、差出人の名前。引けなければ「〈連絡の題〉を送った人」のように、文で指す。id やアドレスのまま画面に出すことは無い。
 - 決まりの文書を渡す（`analyze --rules`）と、Run のフォルダーに `doubts.json`・`doubts.md`（§14）も置く。次の分析では、渡さなくてもそれを使う。
 
 `clusters`: §4 の `Cluster[]`。`specs`: §6 の `SpecsReport`（`--specs none` なら null）。

@@ -647,7 +647,8 @@ export function decide({ frictions, goals, metrics, recheck, target }: Pick<Comp
   const selected = target === undefined ? undefined : frictions.find((f) => f.a?.id === target);
   const issue = (f: IssueRow) => `「${titleOf(f)}」`;
   const goal = (g: GoalRow) => `目標「${g.name}」の達成`;
-  const number = (m: CompareResult["metrics"][number]) => `${METRIC_LABEL[m.name] ?? m.name}（${m.a} → ${m.b}）`;
+  // 手間と疲れの分は、比べるための目安。実際に掛かる時間と読まれるので、向きだけを言う
+  const number = (m: CompareResult["metrics"][number]) => m.name === "burden" ? `手間と疲れは ${m.verdict === "worse" ? "B" : "A"} のほうが重い` : `${METRIC_LABEL[m.name] ?? m.name}（${m.a} → ${m.b}）`;
   // 直った・減ったものが続くときは、判定の言葉を先頭にだけ付ける
   const good = [...frictions.filter((f) => f.status === "resolved" || f.status === "reduced").map((f, i, all) => `${all[i - 1]?.status === f.status ? "" : `${STATUS_LABEL[f.status]}: `}${issue(f)}`), ...goals.filter((g) => g.verdict === "better").map(goal), ...metrics.filter((m) => m.verdict === "better").map(number)];
   const badMain = [...frictions.filter((f) => f.status === "new" || f.status === "increased").map((f) => `${STATUS_LABEL[f.status]}: ${issue(f)}`), ...goals.filter((g) => g.verdict === "worse").map(goal)];

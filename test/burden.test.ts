@@ -1,7 +1,7 @@
 // 手間と疲れ。同じ仕事で負担だけが違う 2 つの職場を見分け、AI の書きぶりの差と、同じ職場どうしでは差を出さないことを確かめる。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compareBurden, dueOf, readWork, summarizeBurden, type Work } from "../src/core/burden.ts";
+import { burdenLines, compareBurden, dueOf, readWork, summarizeBurden, type Work } from "../src/core/burden.ts";
 import { pairCases } from "../src/core/burden-given.ts";
 import { compareStores } from "../src/core/compare.ts";
 import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
@@ -143,6 +143,9 @@ test("量が同じでも、遅い時刻・休みの無さ・途中の割り込�
   const scattered = [long, ...[1, 2, 3, 4].map((n) => ask(`09:${n}0`, n))];
   const stops = compareBurden(await side(together), await side(scattered));
   assert.deepEqual([stops.verdict, stops.reasons[0].kind], ["b", "interruption"]);
+  // 数えているのは届いた連絡。課題と 1 日の線の「割り込み」（手を止めるしかなかったもの）とは別の呼び方にする
+  assert.match(stops.reasons[0].text, /^仕事の途中で連絡が届く。/);
+  assert.ok(![...stops.reasons.map((r) => r.text), ...burdenLines(stops.b)].some((x) => x.includes("割り込み")));
 
   const by = (due: string[]) => DAY.map((j, i) => ({ ...j, at: "09:00", body: `${j.subject}を今日の ${due[i]} までにお願いします。` }));
   const due = compareBurden(await side(by(["11:30", "15:00", "17:30"])), await side(by(["11:30", "11:30", "11:30"])));

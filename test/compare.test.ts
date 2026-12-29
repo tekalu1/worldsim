@@ -355,6 +355,11 @@ test("結論は、compare.json のほかの値だけから作り直せる", asyn
   }
 });
 
+test("手間と疲れは、結論では分を出さず、重い側だけを言う", () => {
+  const text = (verdict: string) => decide({ frictions: [], goals: [], metrics: [{ name: "burden", a: 200.3, b: 174.3, verdict }] } as never).rows.flatMap((r) => r.items.map((x) => x.text)).filter((x) => x.includes("手間"));
+  assert.deepEqual([text("better"), text("worse")], [["手間と疲れは A のほうが重い"], ["手間と疲れは B のほうが重い"]]);
+});
+
 // ---- 合格の線 ----
 // 見直し役が 5% 見逃し、2% 取り違えるとして、片方 6 回を何度も振る。
 // 本当に直した課題が「直った」と出るのは 8 割以上。同じ版どうしで、どこかに差があると出るのは 1 割以下。

@@ -115,7 +115,7 @@ const ISSUES: Issue[] = [
   issue({ kind: "gap", actor: "takahashi", work: "問い合わせ", title: "高橋に、同じことが 3 回聞かれている", size: { of: "asked", value: 3, unit: "times" }, steps: steps("takahashi", "10:21", "11:25"), facts: ["q1", "q2", "q3"],
     evidence: { type: "messages", trial: 1, people: ["kato", "ito", "sato", "takahashi"], list: [msg("q1"), msg("q2"), msg("q3")] },
     asks: [{ to: "takahashi", text: "同じ問い合わせは、週に何回来ますか" }] }),
-  issue({ kind: "app", actor: "sato", work: "購入", title: "発注のボタンが、開いたままの案内に隠れて押せない", size: { of: "blocked", value: 1, unit: "times" }, steps: steps("sato", "14:00"), trials: [2], cluster: "c1",
+  issue({ kind: "app", actor: "sato", work: "購入", title: "発注のボタンが、開いたままの案内に隠れて押せない", size: { of: "blocked", value: 1, unit: "trials" }, steps: steps("sato", "14:00"), trials: [2], cluster: "c1",
     evidence: { type: "screen", trial: 2, shots: [SHOT] },
     asks: [{ to: "sato", text: "発注のとき、最初に出る案内をどう閉じていますか" }] }),
 ].map((x, i) => ({ id: `i${i + 1}`, ...x }));
