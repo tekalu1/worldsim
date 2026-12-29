@@ -173,11 +173,26 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 | `goals[] {name, reached, n, rate}` | 目標ごとの、達した試行の数と割合 |
 | `notes_total`, `reread_ratio` | 自分のメモの数・同じメール/ファイルの読み直し ÷ 読む手（`read_mail` + `read_file`）。Phase 1 の報告の「読み直し 10〜18%」は ÷ 全部の手（各試行の `metrics.json` の `memory.reread_ratio`）で、分母が違う |
 | `alternation_loops`, `alternation_reads` | 交互ループ（同じ Actor が 2 つの読み先を A,B,A,B… と往復して読み直した）の数・その中の読み直しの数（全試行の合計） |
-| `cost {actor_usd, ai_stand_in_usd, judge_usd, spec_usd, total_usd, per_trial_usd[]}` | 費用（USD。`cli` は claude が返す換算額、`api` は単価の表からの計算） |
+| `cost {actor_usd, ai_stand_in_usd, judge_usd, spec_usd, doubts_usd /* 決まりの迷い */, total_usd, per_trial_usd[]}` | 費用（USD。`cli` は claude が返す換算額、`api` は単価の表からの計算） |
 | `tokens {actor_input, actor_output, actor_cache_creation, actor_cache_read}` | Actor のトークン |
 | `llm_calls {actor, ai_stand_in, judge, spec}` | 呼んだ回数 |
 
 `burden`: 手間と疲れ（課題とは別の種類）。`{trials, total, range, worked, extra /* 疲れで増えた分の内訳 */, longest, breaks, late, interruptions, cases: {actor, title, minutes, read_chars, typed_chars, copied_chars, scanned, switches, interruptions, waited_min, away_min}[]}`。値は試行の中央値で、時間は分。`interruptions` は速い人から遅い人までの平均の回数。`digest.md` にも係数の幅と出どころを付けて出す。
+
+`issues`: 画面と `digest.md` に出す課題（`src/core/issues.ts` の `IssueView`）。組み立て方は [`architecture.md`](architecture.md) の「課題を組み立てる」。時刻は仮想ミリ秒、長さは分。
+
+```ts
+IssueView {
+  issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */,
+            size: {of, value, unit}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
+            trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */ }[],  // 並びは出す順
+  rules: { doc, clauses: {id, text, words? /* text の中の位置 */, level: 0..3, scene?, ways?, asks?}[] }[],  // 迷いを調べたときだけ
+  days: { trial, actor, acts: {from, to, act, title, steps}[], interrupts, dues, strain: {t, v /* 1 が疲れの無いとき */}[] }[],  // 人の時間が記録にあるときだけ
+}
+```
+
+- 人は社員の id。職場の外の人は、差出人の名前（無ければアドレス）。
+- 決まりの文書を渡す（`analyze --rules`）と、Run のフォルダーに `doubts.json`・`doubts.md`（§14）も置く。次の分析では、渡さなくてもそれを使う。
 
 `clusters`: §4 の `Cluster[]`。`specs`: §6 の `SpecsReport`（`--specs none` なら null）。
 
