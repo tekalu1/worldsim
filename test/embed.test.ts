@@ -95,7 +95,16 @@ const judge: ScriptStep[] = [
   },
 ];
 
-const base = (limit: number): SimulateOptions => ({ world, scenario, app: expenseApp(limit), model: scripted({ ...people, judge, "judge-work": [{ findings: [] }], "burden-find": [{ burdens: [] }] }) });
+/** 見直し役の台本: 記録に断られた手があれば、課題が題のとおり起きたと答える。 */
+const recheck: ScriptStep[] = [
+  (req) => {
+    const fact = /(f\d+)[^\n]*APP_REJECTED/.exec(req.prompt)?.[1];
+    return { results: [{ id: "p1", reached: true, occurred: Boolean(fact), facts: fact ? [fact] : [], differs: "" }] };
+  },
+];
+const rechecker = scripted({ recheck });
+
+const base = (limit: number): SimulateOptions => ({ world, scenario, app: expenseApp(limit), model: scripted({ ...people, judge, "judge-work": [{ findings: [] }], recheck, "burden-find": [{ burdens: [] }] }) });
 
 test("結果: 目標ごとの割合・時系列・記録が、オブジェクトで返る。足した手の知らせで、待っている人が動く", async () => {
   const prompts: Record<string, string> = {};
@@ -165,16 +174,6 @@ test("比較: 決まりを変えた前後で、目標と課題の違いが出る
   assert.equal(none.judge.status, "skipped");
   const goalsOnly = await compare(before, none);
   assert.deepEqual([goalsOnly.issuesCompared, goalsOnly.issues, goalsOnly.goals.map((g) => g.change)], [false, [], [1, 1]]);
-});
-
-/** 見直し役の台本: 記録に断られた手があれば、課題が起きたと答える。 */
-const rechecker = scripted({
-  recheck: [
-    (req) => {
-      const fact = /(f\d+)[^\n]*APP_REJECTED/.exec(req.prompt)?.[1];
-      return { results: [{ id: "p1", reached: true, occurred: Boolean(fact), facts: fact ? [fact] : [] }] };
-    },
-  ],
 });
 
 test("比較: 見直す AI を渡すと、回数が足りなければ「まだ分からない」、足りれば直ったと言う", async () => {
@@ -254,7 +253,7 @@ test("並行: 同じプロセスで何本流しても、アプリの状態も結
     },
   });
   // 台本の AI は 1 つを使い回す。進み具合は試行ごとに分かれる
-  const model = slow(scripted({ ...people, judge, "judge-work": [{ findings: [] }], "burden-find": [{ burdens: [] }] }));
+  const model = slow(scripted({ ...people, judge, "judge-work": [{ findings: [] }], recheck, "burden-find": [{ burdens: [] }] }));
   const seen: { amount: number }[][] = [[], [], [], []];
   const limits = [1000, 5000, 1000, 5000];
   const rs = await Promise.all(limits.map((limit, i) => simulate({ ...base(limit), app: expenseApp(limit, seen[i]), model, trials: 2 })));

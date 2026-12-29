@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { collectScreens, screenFinding, SCREEN_SYSTEM } from "./screen-review.ts";
 import { describeIssue, recheckTrial, type IssueCheck } from "./recheck.ts";
-import { askJson, schemas, retryNote } from "./judge-json.ts";
+import { askChecked, askJson, schemas, retryNote } from "./judge-json.ts";
 import { hasPace, readWork } from "./burden.ts";
 import { findBurdens, type FoundBurden } from "./burden-find.ts";
 import { extractJson } from "./actions.ts";
@@ -135,7 +135,7 @@ export interface Cluster {
   severity: (typeof SEVERITIES)[number];
   members: { trial: number; index: number }[];
   trials: number[];
-  /** members は初回だけ。見直し分は試行番号と根拠を別に残す。 */
+  /** members は初回だけ。見直し分と、題が合わず数から外した回は、試行番号と根拠を別に残す。 */
   rechecks?: (IssueCheck & { trial: number })[];
   not_reached?: number;
   unknown?: number;
@@ -1253,7 +1253,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
     attachClusterKeys(results, clusters);
   }
   if (valid.length === trials.length && trials.length > 1 && !usage.error) {
-    await recheckMissing(trials, results, clusters, llm, opts.parts, usage);
+    await recheckClusters(trials, results, clusters, llm, opts.parts, usage);
     if (usage.error) clusters.length = 0;
   }
   let burdens: RunJudgement["burdens"];
@@ -1277,17 +1277,50 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   return out;
 }
 
-/** まだ挙がっていない課題だけを、試行ごとにまとめて聞く。 */
-export async function recheckMissing(stores: RecordStore[], results: TrialJudgement[], clusters: Cluster[], llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
+const TITLE_SYSTEM = `あなたは課題の題を直す係です。同じ仕事を何回か繰り返した記録から見つかった「課題」と、その課題が起きた回ごとの記録の抜き書きを受け取ります。
+題は、起きた回数と並べて画面に出ます。読む人は「この題のことが、その回の全部で起きた」と読みます。今の題は、どれかの回の記録と合っていません。
+
+回には印が付いています。「見つけた」「起きた」は困りごとが起きた回、「起きていないとした」は、今の題では起きていないとされた回です。
+
+課題ごとに、次の順で決めます。
+1. common: 「見つけた」「起きた」の回を全部見比べ、もとの題の困りごとのうち、その全部の回で起きたことを書く。一部の回だけのこと（日付・数・人・物・場所・順番・していないこと）は入れない。
+2. title: common を、もとの題と同じくらいの長さの 1 文にする。「見つけた」「起きた」の回の全部で、そのまま本当になること。
+   - もとの題の、全部の回で本当の言葉はそのまま使い、違う所だけを全部の回で本当の言い方に替えるか、落とす。どの回の抜き書きにも無いことを足さない。
+   - どの仕事の何がどうなって困ったかが、題だけで分かるように書く。
+   - 回を諦めてよいのは、全部の回に合わせると何が困ったのかが分からない題（「書類に誤りがある」のような、どの職場にも言える文）にしかならないときだけ。
+     そのときは合わない回を諦め、残りの回で本当になる題にする。「見つけた」回の少なくとも 1 つは残す。
+   - 「起きていないとした」回に合わせて題を変えない。「または」「など」で違うことを並べない。回や回数に触れない。
+3. trials: 書いた title を、渡された全部の回の抜き書きと 1 回ずつ、言葉ごとに照らす。
+   reason に、その回で実際に起きたことを短く書く。title の全部がその回でそのまま本当なら holds を true、1 か所でも違うか抜き書きで確かめられなければ false。
+   「起きていないとした」回も同じに照らし、書いた title の困りごとがその回でも起きていれば true。
+
+答えは JSON だけ（前後に説明を書かない）。全部の課題に、渡された全部の回を 1 つずつ答える:
+{"titles":[{"id":"c1","common":"…","title":"…","trials":[{"trial":1,"reason":"…","holds":true}]}]}`;
+
+const TitlesSchema = z.object({ titles: z.array(z.object({ id: z.string(), title: z.string(), trials: z.array(z.object({ trial: z.number(), reason: z.string().default(""), holds: z.boolean() })) })) });
+
+/** 場面まで進んだ 1 回。as は、挙げた回・見直して起きたとした回・起きていないとした回。differs は、題のうちこの回では本当でない所。 */
+interface Scene { trial: number; as: "見つけた" | "起きた" | "起きていないとした"; observed: string; differs: string; facts: string[]; steps: number[] }
+
+/** その回の根拠になった手と事実の行。 */
+function citedRows(rows: TimelineRow[], facts: FactBase[], h: Scene): string {
+  const steps = new Set([...h.steps, ...facts.flatMap((f) => (f.step !== undefined && h.facts.includes(f.id!) ? [f.step] : []))]);
+  return rows.filter((r) => (r.kind === "step" ? steps.has(r.step!) : h.facts.includes(r.id!))).map((r) => (r.text.length > 3000 ? `${r.text.slice(0, 3000)}…（以下略）` : r.text)).join("\n");
+}
+
+/**
+ * 模擬の都合を除く課題を、試行ごとに 1 回でまとめて聞き、起きた回数と題をそろえる。
+ * 挙がらなかった試行には起きたかを、起きた試行の全部には題がそのまま本当かを聞く。題と違う回があれば題を言い直し、それでも違う回は数えない。
+ */
+export async function recheckClusters(stores: RecordStore[], results: TrialJudgement[], clusters: Cluster[], llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
   const issues = clusters.filter(c => c.cause !== "simulation_artifact");
+  const trialOf = (i: number) => results[i].trial ?? i + 1;
+  const findingOf = (m: Cluster["members"][number]) => results.find(t => t.trial === m.trial)?.findings[m.index];
+  const questions = issues.map(cluster => ({ key: cluster.id, title: cluster.title, description: describeIssue([{ cluster, findings: cluster.members.flatMap(m => findingOf(m) ?? []) }]) }));
+  const scenes = new Map<Cluster, Scene[]>(issues.map(c => [c, []]));
   for (const [i, store] of stores.entries()) {
-    const trial = results[i].trial ?? i + 1;
-    const missing = issues.filter(c => !c.trials.includes(trial));
-    if (!missing.length) continue;
-    const questions = missing.map(cluster => {
-      const findings = cluster.members.flatMap(m => results.find(t => t.trial === m.trial)?.findings[m.index] ?? []);
-      return { key: cluster.id, title: cluster.title, description: `${describeIssue([{ cluster, findings }])}\n（題が言うことが、この記録でもそのまま本当で、仕事にも同じ困りごとが起きたときだけ occurred を true にする。題の人や物が違うとき・困りごとが起きずに済んだときは false）` };
-    });
+    if (!questions.length) break;
+    const trial = trialOf(i);
     const check = await recheckTrial(store, questions, llm, parts, questions.length);
     usage.calls += check.llm.calls;
     usage.cost_usd += check.llm.cost_usd;
@@ -1296,19 +1329,71 @@ export async function recheckMissing(stores: RecordStore[], results: TrialJudgem
       usage.error = `試行 ${trial} の割合を判定できなかった（${check.llm.error}）`;
       return;
     }
-    for (const answer of check.results) {
-      const c = missing.find(c => c.id === answer.key)!;
-      (c.rechecks ??= []).push({ ...answer, trial });
-      if (answer.result === "occurred") c.trials.push(trial);
+    for (const { differs = "", ...answer } of check.results) {
+      const c = issues.find(c => c.id === answer.key)!;
+      const f = c.members.filter(m => m.trial === trial).map(findingOf)[0];
+      // 挙げた回は、起きたことが確かめてある。見直しで起きたと言えなければ、題と違う疑いがあるとして題を直す係に回す
+      if (f) scenes.get(c)!.push({ trial, as: "見つけた", observed: f.observed, differs: answer.result === "occurred" ? differs : differs || answer.reason || "確かめられなかった", facts: [...new Set([...f.evidence.facts, ...answer.facts])], steps: f.steps });
+      else {
+        (c.rechecks ??= []).push({ ...answer, trial });
+        if (answer.facts.length) scenes.get(c)!.push({ trial, as: answer.result === "occurred" ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, steps: [] });
+      }
     }
   }
+  try {
+    await retitle(stores, results, new Map([...scenes].filter(([, hs]) => hs.some(h => h.as !== "起きていないとした" && h.differs))), llm, parts, usage);
+  } catch (e) {
+    usage.error = `題を全部の回に合わせられなかった（${(e as Error).message}）`;
+    return;
+  }
   for (const c of issues) {
-    c.trials.sort((a, b) => a - b);
+    c.trials = [...new Set([...c.members.map(m => m.trial), ...(c.rechecks ?? []).filter(r => r.result === "occurred").map(r => r.trial)])].sort((a, b) => a - b);
     c.k = c.trials.length;
     c.not_reached = c.rechecks?.filter(r => r.result === "not_reached").length ?? 0;
     c.unknown = c.rechecks?.filter(r => r.result === "unknown").length ?? 0;
     c.n = stores.length - c.not_reached - c.unknown;
     c.rate = c.k / c.n;
+  }
+}
+
+/** 題と違う回のある課題の題を、全部の回の記録を並べて 1 回で言い直す。起きた回は、言い直した題がそのまま本当の回だけにする。 */
+async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: Map<Cluster, Scene[]>, llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
+  if (!wrong.size) return;
+  const records = new Map(stores.map((store, i) => {
+    const [facts, steps] = [readJsonl<FactBase>(store, "facts.jsonl"), readJsonl<ActorStepRecord>(store, "actors.jsonl")];
+    return [results[i].trial ?? i + 1, { facts, rows: timelineWithScreens(store, worldOf(store), parts, facts, steps).rows }] as const;
+  }));
+  const prompt = [...wrong].map(([c, hs]) => [`## ${c.id}: ${c.title}`, ...hs.map(h => {
+    const { rows, facts } = records.get(h.trial)!;
+    return [`### 回 ${h.trial}（${h.as}）`, `起きたこと: ${h.observed}`, `今の題と違う所: ${h.differs || "無し"}`, "記録の抜き書き:", citedRows(rows, facts, h)].join("\n");
+  })].join("\n\n")).join("\n\n");
+  const answers = await askChecked(llm, { actorId: "judge-title", responseSchema: schemas["judge-title"], system: TITLE_SYSTEM, prompt }, r => {
+    usage.calls++;
+    usage.cost_usd += r.costUsd;
+    usage.wall_ms += r.wallMs;
+  }, raw => [...wrong].map(([c, hs]) => {
+    const { titles } = TitlesSchema.parse(raw);
+    const a = titles.find(x => x.id === c.id);
+    if (!a?.title.trim()) throw new Error(`${c.id} の題が無い`);
+    const each = hs.map(h => {
+      const t = a.trials.find(x => x.trial === h.trial);
+      if (!t) throw new Error(`${c.id} の回 ${h.trial} の答えが無い`);
+      return { ...h, holds: t.holds, reason: t.reason };
+    });
+    if (!each.some(h => h.as === "見つけた" && h.holds)) throw new Error(`${c.id} の題が、見つけた回のどれでも本当でない`);
+    return { c, title: a.title.trim(), each };
+  }));
+  for (const { c, title, each } of answers) {
+    c.title = title;
+    for (const h of each) {
+      const check = c.rechecks?.find(r => r.trial === h.trial);
+      if (check) Object.assign(check, { reason: h.reason, result: h.holds ? "occurred" : "not_occurred" });
+      else if (!h.holds) (c.rechecks ??= []).push({ key: c.id, trial: h.trial, result: "not_occurred", facts: h.facts, reason: h.reason });
+    }
+    if (each.every(h => h.holds || h.as !== "見つけた")) continue;
+    c.members = c.members.filter(m => each.some(h => h.trial === m.trial && h.holds));
+    attachClusterKeys(results, [c]);
+    c.severity = SEVERITIES.find(s => c.members.some(m => results.find(t => t.trial === m.trial)?.findings[m.index]?.severity === s)) ?? c.severity;
   }
 }
 

@@ -36,8 +36,11 @@ export type CheckResult = "occurred" | "not_occurred" | "not_reached" | "unknown
 export interface IssueCheck {
   key: string;
   result: CheckResult;
+  /** 起きたことを示す事実。起きなかった回では、比べた仕事を示す事実。 */
   facts: string[];
   reason: string;
+  /** 場面まで進んだ回で、課題の題のうち、この記録では本当でない所。無ければ付けない。 */
+  differs?: string;
 }
 
 export interface TrialRecheck {
@@ -52,12 +55,15 @@ const SYSTEM = `あなたは業務ソフトの使いやすさを調べる記録�
 1 件ごとに、次の順で決めます。
 1. reached: この記録で、その課題が起きうる場面まで進んだか（その画面を開いた・その操作をした・その状況になった）。
    進んでいなければ false。課題を避けて別の道を通り、その場面に一度も出会わなかったときも false。
-2. occurred: 場面まで進んだうえで、その課題が実際に起きたか。同じ画面・同じ操作で同じことが起きたなら、言い方・人・時刻が違っても同じ課題です。
-   似ているが原因や起きたことが違うものは false。本人の考え（主観）だけでは起きたことにしない。
-- occurred が true なら、それを示す事実の id を facts に 1 つ以上挙げる（手の見出しの「事実 f…」も使える）。挙げられないなら false。
+2. differs: 場面まで進んだとき、課題の見出し（id の後の 1 文）を言葉ごとに記録と比べ、この記録では本当でない所を全部書く。
+   誰が・何を・どこに・いつ・いくつ・何をしなかった、のどれか 1 つでも記録と違えば書く（「見出しの言葉」: この記録ではどうだったか）。
+   見出しの全部がこの記録でもそのまま本当なら空文字 ""。説明の文との違いは書かない。
+3. occurred: differs の所をこの記録のとおりに言い直しても、同じ仕事に、同じ原因の困りごとが残るか。残るなら、人・時刻・日付・数・書き方が違っても true。
+   直しが同じで済むかで見分ける。原因や起きたことが違うもの・その困りごとが起きずに済んだものは false。本人の考え（主観）だけでは起きたことにしない。
+- facts: occurred が true ならそれを示す事実の id を 1 つ以上、false でも reached が true なら比べた仕事を示す事実の id を挙げる（手の見出しの「事実 f…」も使える）。起きたことを示す事実を挙げられないなら occurred は false。
 
 答えは JSON だけ（前後に説明を書かない）。一覧の全部の id に 1 件ずつ答える:
-{"results":[{"id":"p1","reached":true,"occurred":true,"facts":["f0042"],"reason":"短く"}]}`;
+{"results":[{"id":"p1","reached":true,"differs":"","occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く"}]}`;
 
 const AnswerSchema = z.object({
   id: z.string(),
@@ -65,6 +71,7 @@ const AnswerSchema = z.object({
   occurred: z.boolean(),
   facts: z.array(z.string()).default([]),
   reason: z.string().default(""),
+  differs: z.string().optional(),
 });
 
 /** 1 回の呼び出しで確かめる課題の数。 */
@@ -124,16 +131,17 @@ ${renderTimeline(timelineWithScreens(store, world, parts, facts, steps).rows).te
         const target = open.find((o) => o.id === p.data.id);
         if (!target) continue;
         const good = p.data.facts.filter((id) => factIds.has(id));
-        if (p.data.occurred && (!p.data.reached || !good.length)) continue;
+        if (p.data.occurred && (!p.data.reached || !good.length || p.data.differs === undefined)) continue;
         done.set(target.issue.key, {
           key: target.issue.key,
           result: p.data.occurred ? "occurred" : p.data.reached ? "not_occurred" : "not_reached",
-          facts: p.data.occurred ? good : [],
+          facts: p.data.reached ? good : [],
           reason: p.data.reason,
+          ...(p.data.reached && p.data.differs?.trim() ? { differs: p.data.differs.trim() } : {}),
         });
       }
       open = open.filter((o) => !done.has(o.issue.key));
-      if (open.length) note = `\n（前の答えは、${open.map((o) => o.id).join("・")} が欠けていたか、起きたとしながら記録にある事実の id がありませんでした）`;
+      if (open.length) note = `\n（前の答えは、${open.map((o) => o.id).join("・")} が欠けていたか、起きたとしながら記録にある事実の id か differs がありませんでした）`;
     }
     if (broken) usage.error = broken;
   }
