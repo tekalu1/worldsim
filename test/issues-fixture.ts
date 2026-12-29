@@ -85,6 +85,8 @@ function issue(i: Omit<Issue, "id" | "n" | "refs" | "trials"> & { steps: number[
 const SHOT = "screenshots/operate.png";
 const msg = message(1);
 
+/** 並べるのに使った値（1 番を 1 とした割合）。ほとんど同じものと、ごく小さいものを入れておく。 */
+const WEIGHTS = [1, 0.82, 0.8, 0.8, 0.62, 0.44, 0.44, 0.3, 0.18, 0.09, 0.004];
 const ISSUES: Issue[] = [
   issue({ kind: "effort", actor: "takahashi", work: "購入", title: "「購入申請書」の内容を 3 か所に書き写している", size: { of: "copy", value: 57, unit: "min_per_day" }, steps: steps("takahashi", "09:30", "10:00", "10:45"),
     evidence: { type: "docs", trial: 1, actor: "takahashi", sources: [doc("購入申請書", "file", ...CHAIR)], outputs: [{ doc: doc("購入台帳", "app", ...CHAIR), min: 21, act: "copy" }, { doc: doc("発注一覧", "file", ...CHAIR), min: 21, act: "copy" }, { doc: doc("支払いの依頼", "mail", ...CHAIR.slice(0, 3)), min: 15, act: "copy" }], times: 1 },
@@ -118,7 +120,7 @@ const ISSUES: Issue[] = [
   issue({ kind: "app", actor: "sato", work: "購入", title: "発注のボタンが、開いたままの案内に隠れて押せない", size: { of: "blocked", value: 1, unit: "trials" }, steps: steps("sato", "14:00"), trials: [2], cluster: "c1",
     evidence: { type: "screen", trial: 2, shots: [SHOT] },
     asks: [{ to: "sato", text: "発注のとき、最初に出る案内をどう閉じていますか" }] }),
-].map((x, i) => ({ id: `i${i + 1}`, ...x }));
+].map((x, i) => ({ id: `i${i + 1}`, ...x, weight: WEIGHTS[i] }));
 
 const daysOf = (trial: number): DayView[] =>
   ACTORS.filter((a) => DAYS[a.id]).map(({ id }) => {

@@ -480,12 +480,14 @@ body{font-family:var(--font)}
 .k-effort{color:var(--track-3)} .k-strain{color:var(--track-4)} .k-doubt{color:var(--track-6)} .k-gap{color:var(--track-5)} .k-app{color:var(--track-2)}
 .seg svg.si{vertical-align:-2px;margin-right:4px}
 .fr-row.is{grid-template-columns:20px 18px minmax(0,1fr) 84px minmax(72px,.28fr) 116px 28px;min-height:36px;padding-top:2px;padding-bottom:2px}
-.fr-row.is .no{margin:0;font-size:var(--fs-small);color:var(--ink-body);text-align:right}
+.fr-row.is .no,.ask-row .no{margin:0;font-size:var(--fs-small);color:var(--ink-body);text-align:right}
 .fr-row.is .nm{-webkit-line-clamp:2;line-height:1.45}
 .fr-row.is .ps span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fr-row.is .cause{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;line-height:1.45}
 .fr-row.is .ps,.fr-row.is .vl{display:flex;align-items:center;gap:6px;font-size:var(--fs-small);color:var(--ink-body);white-space:nowrap}
-.fr-row.is .vl{color:var(--ink-strong);font-feature-settings:"tnum"}
+.fr-row.is .vl{color:var(--ink-strong);font-feature-settings:"tnum";display:grid;grid-template-columns:auto minmax(0,1fr);row-gap:0}
+/* 並べるのに使った値。欄の幅いっぱいが 1 番の長さ */
+.fr-row.is .wt{grid-column:1/3;min-width:2px;height:3px;border-radius:var(--radius-xs);background:currentColor;transform-origin:0 50%}
 .sure{display:inline-flex;align-items:flex-end;gap:2px;height:12px}
 .sure i{width:4px;border-radius:var(--radius-xs);background:var(--surface-clip)}
 .sure i:nth-child(1){height:5px}.sure i:nth-child(2){height:8px}.sure i:nth-child(3){height:12px}
@@ -496,6 +498,7 @@ body{font-family:var(--font)}
 .ask-row{display:flex;align-items:flex-start;gap:var(--space-2);width:calc(100% + 16px);margin:0 -8px;padding:6px var(--space-2);border-radius:var(--radius-s);font-size:var(--fs-body);color:var(--ink-strong);text-align:left;transition:background-color var(--dur-fast) var(--ease-out)}
 button.ask-row:hover{background:var(--surface-hover)}
 .ask-row svg.si{margin-top:5px}
+.ask-row .no{flex:none;width:20px;line-height:calc(var(--fs-body) * var(--lh-body))}
 
 /* 幅が足りない順に、Run の名前 → 折り返し */
 .cmp-head.an .chip,.cmp-head.an .seg button{white-space:nowrap}
@@ -667,11 +670,12 @@ button.rl-l:hover{background:var(--surface-hover)}
 .go .fork svg.sp{animation:drop var(--dur-slow) var(--ease-organic) both}
 .go .way{animation:show var(--dur-base) var(--ease-out) 480ms both}
 .go .scale .beam,.go .scale .pan{animation:level var(--dur-slow) var(--ease-organic) 200ms both}
+.go .wt{animation:growx var(--dur-slow) var(--ease-organic) both}
 .go .wr .b{animation:growx var(--dur-slow) var(--ease-organic) both;animation-delay:calc(var(--i) * 90ms)}
 .app.drawer-open .drawer.in{animation:rise var(--dur-base) var(--ease-out)}
 
 @container (max-width: 719px){
-  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,1fr) max-content 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
+  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,1fr) 104px 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
   .fr-row.is>.nm{grid-column:3/6;grid-row:1;-webkit-line-clamp:3}
   .fr-row.is>.ps{grid-column:3;grid-row:2}
   .fr-row.is>.cause{grid-column:4;grid-row:2;-webkit-line-clamp:1}

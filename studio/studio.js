@@ -900,15 +900,19 @@ function openFirstIssue() {
   const first = issueView(curRunView()).issues[0];
   if (first) { state.sel.analyze = { kind: 'issue', id: first.id }; state.open.analyze = true; state.clause = null; }
 }
+const noHtml = (no) => '<span class="no tnum">' + no + '</span>';
+/** 並べるのに使った値の棒。1 番がいっぱいの長さ。値の無い、前の版の分析では出さない */
+const weightBar = ({ kind, weight: w }) => (w == null ? '' : '<span class="wt k-' + kind + '" role="img" aria-label="失う分は 1 番の ' + pct(w) + '%" style="width:' + (w * 100).toFixed(1) + '%"></span>');
 function issueRow(rv, is, no) {
   const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id;
-  return '<div class="fr-row is" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '"><span class="no tnum">' + no + '</span>' + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + '</span>' +
-    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + si(SIZE_ICON[is.size.of], '') + esc(sizeTxt(is)) + '</span>' +
+  return '<div class="fr-row is" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '">' + noHtml(no) + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + '</span>' +
+    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + si(SIZE_ICON[is.size.of], '') + '<span>' + esc(sizeTxt(is)) + '</span>' + weightBar(is) + '</span>' +
     (is.refs.length ? '<button type="button" class="ib" data-jump-is="' + esc(is.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button>' : '<span></span>') + '</div>';
 }
-const allAsks = (rv) => issueView(rv).issues.flatMap((is) => is.asks.map((a) => ({ ...a, is })));
+/** 聞くことの全部。no は、課題の一覧の番号 */
+const allAsks = (rv) => issueView(rv).issues.flatMap((is, i) => is.asks.map((a) => ({ ...a, is, no: i + 1 })));
 /** 人ごとの質問を、そのまま貼れる文字にする */
-const asksText = (rv) => askGroups(allAsks(rv)).map(([to, list]) => { const p = personOf(rv, to); return p.name + (p.role ? '（' + p.role + '）' : '') + '\n' + list.map((a) => '- ' + a.text).join('\n'); }).join('\n\n');
+const asksText = (rv) => askGroups(allAsks(rv)).map(([to, list]) => { const p = personOf(rv, to); return p.name + (p.role ? '（' + p.role + '）' : '') + '\n' + list.map((a) => '- ' + a.no + ': ' + a.text).join('\n'); }).join('\n\n');
 
 function renderAnalyze() {
   const el = $('anBody');
@@ -937,9 +941,10 @@ function renderAnalyze() {
     (asks.length ? '<div class="seg" role="tablist"><button type="button" role="tab" data-pane="list" aria-selected="' + !ask + '">課題 ' + all.length + '</button><button type="button" role="tab" data-pane="ask" aria-selected="' + ask + '">' + si('i-say', '') + '聞くこと ' + asks.length + '</button></div>' : '');
   const rows = all.map((is, i) => (state.kind === 'all' || is.kind === state.kind ? issueRow(rv, is, i + 1) : '')).join('');
   const body = ask
-    ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" title="' + esc(a.is.title) + '">' + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
-    : '<div class="fr-list">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
+    ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" title="' + esc(a.is.title) + '">' + noHtml(a.no) + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
+    : '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
   el.innerHTML = head(tools) + body;
+  if (!ask) state.fresh = false;
 }
 
 /* ================= render: compare ================= */
@@ -1307,9 +1312,9 @@ function factLines(facts, rv) {
   return '<div class="fact-list">' + facts.map((f) => { const s = esc(factSummary(f.o, f.act, rv)); return '<div class="fl"><span>' + esc(f.o.tc || '') + '</span><span class="ty">' + esc(f.o.type) + '</span><span class="sm" title="' + s + '">' + s + '</span></div>'; }).join('') + '</div>';
 }
 
-function judgeBlocks(items) {
+function judgeBlocks(items, mark = true) {
   return items.map(({ f, cluster }) =>
-    '<div class="blk"><div class="lab">Judge</div><div class="jrow">' + sevIcon(findingSev(f)) + causeChip(f.cause) + '<span class="nm">' + esc(f.title) + '</span>' + (cluster ? '<span class="rr">' + rateTxt(cluster) + '</span>' : '') + '</div>' +
+    '<div class="blk"><div class="lab">Judge</div><div class="jrow">' + (mark ? sevIcon(findingSev(f)) : '') + causeChip(f.cause) + '<span class="nm">' + esc(f.title) + '</span>' + (cluster ? '<span class="rr">' + rateTxt(cluster) + '</span>' : '') + '</div>' +
     '<div class="jtxt"><b>事実</b>' + esc(f.observed) + '</div>' +
     (f.evidence?.quotes?.length ? '<div class="jtxt"><b>画面の引用</b>' + f.evidence.quotes.map(q => '「' + esc(q) + '」').join('、') + '</div>' : '') +
     (f.effect === 'screen_only' ? '<div class="jtxt"><b>画面の食い違い</b>この回では誰も止まらなかった</div>' :
@@ -1433,9 +1438,10 @@ function evidenceDrawer(ev, titleText, tab, extraDetail) {
     return { title, html: screenHtml(shots, 'この摩擦に画面の写真は付いていない。', [['evidence', ev.time], ['actor', actor]]) };
   }
   if (tab === 'detail') {
-    const c = ev.cluster;
-    const left = '<div class="lab">Fact</div>' + kvHtml([['cluster', c.id], ['title', c.title], ['cause', causeText(c.cause)], ['severity', c.severity], ['k/N', rateTxt(c)], ['trials', (c.trials || []).map((n) => '#' + n).join(' ')], ['time', ev.time], ['actor', actor], ['steps', (f.steps || []).join(', ')]]) + factLines(ev.facts, rv) + (extraDetail || '');
-    const right = judgeBlocks([{ f, cluster: c }]);
+    // Analyze の課題は、並びが重さを言う。評価役の付けた別の重さは、ここでは出さない（JSONL の札で読める）
+    const c = ev.cluster, sev = state.mode !== 'analyze';
+    const left = '<div class="lab">Fact</div>' + kvHtml([['cluster', c.id], ['title', c.title], ['cause', causeText(c.cause)], sev && ['severity', c.severity], ['k/N', rateTxt(c)], ['trials', (c.trials || []).map((n) => '#' + n).join(' ')], ['time', ev.time], ['actor', actor], ['steps', (f.steps || []).join(', ')]]) + factLines(ev.facts, rv) + (extraDetail || '');
+    const right = judgeBlocks([{ f, cluster: c }], sev);
     return { title, html: '<div class="pane">' + left + '</div><div class="pane">' + right + '</div>' };
   }
   const dir = (curRunView() && ev.runId === state.runId && curRunView().trials.length <= 1) ? '' : 'trial-' + p2(ev.trial) + '/';

@@ -443,12 +443,12 @@ fs.writeFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), JSON.stri
     });
   }
 }
-// 根拠の絵の形が決まらない課題。evidence が無くても、関わった手は出す
+// 根拠の絵の形が決まらない課題。evidence が無くても、関わった手は出す。並べるのに使った値（weight）が無い、前の版の分析でもある
 const BARE = VIEW.issues.find((x) => x.kind === "gap" && x.refs[0].steps.length);
 {
   const dir = path.join(fx3.runsDir, "fx-bare");
   fs.cpSync(path.join(fx3.runsDir, "fx-issues"), dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "analysis.json"), JSON.stringify({ ...ANALYSIS, aggregate: { ...ANALYSIS.aggregate, run_id: "fx-bare" }, issues: { ...VIEW, issues: [{ ...BARE, evidence: null }] } }));
+  fs.writeFileSync(path.join(dir, "analysis.json"), JSON.stringify({ ...ANALYSIS, aggregate: { ...ANALYSIS.aggregate, run_id: "fx-bare" }, issues: { ...VIEW, issues: [{ ...BARE, evidence: null, weight: undefined }] } }));
   // 記録の World と Scenario が、一覧に無い Run でもある
   const sum = path.join(dir, "summary.json");
   fs.writeFileSync(sum, JSON.stringify({ ...JSON.parse(fs.readFileSync(sum, "utf8")), world: "elsewhere", scenario: "another_day" }));
@@ -461,6 +461,7 @@ async function passBare() {
   try {
     await page.waitForSelector("#fig .hand");
     eq("根拠の絵が無い課題では、関わった手を並べる", await page.locator("#fig .hand").count(), new Set(BARE.refs[0].steps).size);
+    eq("並べるのに使った値の無い分析では、棒を出さず、大きさの文字はそのまま出す", [await page.locator("#anBody .fr-row.is").count(), await page.locator("#anBody .vl .wt").count(), (await page.locator("#anBody .vl").textContent()).length > 0], [1, 0, true]);
     const marked = () => page.locator('#listWorlds [aria-current="true"], #listScenarios [aria-current="true"]').evaluateAll((l) => l.map((e) => e.textContent));
     eq("見ている Run の World と Scenario が一覧に無ければ、どれも選ばれた色にしない", await marked(), []);
     await page.click("#btnRun");
@@ -480,12 +481,12 @@ async function passBare() {
 
 async function passIssues(theme) {
   console.log(`\n[${theme} / 課題]`);
-  const { ctx, page, errs } = await newPage(browser, srv3.url, { theme, run: "fx-issues", width: 1280, height: 800 });
-  // Studio の 1 日にも、同じ 3 通りの連絡を出す
-  await page.route("**/api/run/fx-issues/trial/1", async (route) => {
+  // Studio の 1 日にも、同じ 3 通りの連絡を出す。開いた後に差し替えると、先に読み込まれて間に合わないことがある
+  const before = (page) => page.route("**/api/run/fx-issues/trial/1", async (route) => {
     const res = await route.fetch();
     await route.fulfill({ response: res, json: { ...(await res.json()), messages: TOLD.map(({ ref, ...m }) => ({ ...m, facts: ref.facts })) } });
   });
+  const { ctx, page, errs } = await newPage(browser, srv3.url, { theme, run: "fx-issues", width: 1280, height: 800, before });
   const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-issues-${n}.png`), animations: "disabled" }); };
   const text = async (sel) => (await page.locator(sel).first().textContent()) ?? "";
   const ids = () => page.locator("#anBody .fr-row.is").evaluateAll((l) => l.map((e) => e.dataset.is));
@@ -495,6 +496,17 @@ async function passIssues(theme) {
     await page.waitForSelector("#anBody .fr-row.is");
     eq("分析の済んだ Run は Analyze から開く", await page.evaluate(() => window.__studio.state.mode), "analyze");
     eq("課題は、記録の順のまま 1 つの一覧に出る", await ids(), VIEW.issues.map((x) => x.id));
+    // 棒: 並べるのに使った値を、大きさの文字の下に、1 番をいっぱいの長さとして出す
+    const bars = () => page.locator("#anBody .fr-row.is").evaluateAll((l) => l.map((r) => { const b = r.querySelector(".vl .wt"), v = r.querySelector(".vl"); return { w: b.offsetWidth / v.clientWidth, px: b.offsetWidth, same: getComputedStyle(b).backgroundColor === getComputedStyle(r.querySelector("svg.si")).color, name: b.getAttribute("aria-label") }; }));
+    const drawn = await bars(), given = VIEW.issues.map((x) => x.weight);
+    check("棒の長さは、並べるのに使った値の割合", drawn.every((b, i) => Math.abs(b.w - given[i]) < 0.02 || (b.px === 2 && given[i] < 0.02)), JSON.stringify(drawn));
+    check("棒は種類の色で、読み上げの名前がある", drawn.every((b) => b.same && b.name) && drawn[1].name === "失う分は 1 番の 82%", JSON.stringify(drawn.slice(0, 2)));
+    const grow = () => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running" && a.effect.target.classList.contains("wt")).length);
+    await page.evaluate(() => { window.__studio.state.fresh = true; window.__studio.renderAll(); });
+    eq("棒は、一覧が出るときに伸びる", await grow(), VIEW.issues.length);
+    await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === "running" && a.effect.target.classList.contains("wt")));
+    await page.evaluate(() => window.__studio.renderAll());
+    eq("描き直しても、もう伸びない", await grow(), 0);
     await page.waitForSelector("#fig .card");
     const seen = (sel) => page.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && r.height > 0; });
     check("1280 幅では、押さずに一覧・根拠・次に聞くことが見える", (await seen('#anBody [data-is="i1"]')) && (await seen("#fig")) && (await seen("#drBody .next")));
@@ -559,6 +571,14 @@ async function passIssues(theme) {
     await page.click('#drTabs [data-tab="detail"]');
     await page.waitForSelector("#drBody .kv");
     check("回数は Detail に、起きた回の番号と一緒に出る", (await text("#drBody")).includes(`${doubt.n} 回中 ${doubt.trials.length} 回（${doubt.trials.map((n) => "#" + n).join(" ")}）`), (await text("#drBody")).slice(0, 80));
+    // 評価役のまとまりから来た課題。順番と別の「重さ」は出さない（元の値は JSONL の札で読める）
+    await page.click(`#anBody [data-is="${VIEW.issues.find((x) => x.cluster).id}"]`);
+    await page.click('#drTabs [data-tab="detail"]');
+    await page.waitForSelector("#drBody .jrow");
+    eq("課題の Detail に、順番と別の重さの印を出さない", [(await text("#drBody")).includes("severity"), await page.locator("#drBody .jrow svg").count()], [false, 0]);
+    await page.click('#drTabs [data-tab="log"]');
+    check("元の値は JSONL で読める", (await text("#drBody")).includes('"severity": "medium"'));
+    await page.click(`#anBody [data-is="${doubt.id}"]`);
     await page.click('#drTabs [data-tab="log"]');
     // ---------- 次の Run ----------
     const settings = () => page.locator(".next-run").innerText();
@@ -599,10 +619,16 @@ async function passIssues(theme) {
     await page.click('#anBody [data-pane="ask"]');
     const all = VIEW.issues.flatMap((x) => x.asks);
     eq("聞くことは、人ごとにまとまる", [await page.locator("#anBody .ask-row").count(), await page.locator("#anBody .who-h").count()], [all.length, new Set(all.map((a) => a.to)).size]);
+    const noOf = new Map(VIEW.issues.map((x, i) => [x.id, String(i + 1)]));
+    check("問いに、課題の一覧と同じ番号が付く", (await page.locator("#anBody .ask-row").evaluateAll((l) => l.map((r) => [r.dataset.is, r.firstElementChild.className, r.firstElementChild.textContent]))).every(([id, c, no]) => c === "no tnum" && no === noOf.get(id)));
+    await page.locator("#anBody .ask-row").nth(3).click();
+    eq("問いを押すと、その番号の課題が下に開く", await text("#drTitle"), VIEW.issues[Number(await page.locator("#anBody .ask-row .no").nth(3).textContent()) - 1].title);
+    await page.keyboard.press("Escape");
     await page.click('#anBody [data-act="copy-asks"]');
     await page.waitForFunction(() => document.querySelector('#anBody [data-act="copy-asks"]').textContent.includes("Copied"));
     const copied = await page.evaluate(() => navigator.clipboard.readText());
-    check("質問を人ごとの文字でコピーできる", all.every((a) => copied.includes("- " + a.text)) && copied.includes("高橋（総務）"), copied.slice(0, 80));
+    const lines = copied.split(/\r?\n/);
+    check("質問を人ごとに、番号を付けた文字でコピーできる", VIEW.issues.every((x, i) => x.asks.every((a) => lines.includes(`- ${i + 1}: ${a.text}`))) && lines.includes("高橋（総務）"), copied.slice(0, 80));
     await shot("asks");
     await page.click('#anBody [data-pane="list"]');
 
@@ -649,6 +675,10 @@ async function passIssues(theme) {
     eq("2 本の 1 日を、人で切り替えられる", [await who.nth(1).getAttribute("aria-pressed"), await page.locator("#cmpBody .two .lane").count()], ["true", 2]);
     await page.click("#cmpBody [data-fr] >> nth=0");
     check("比較の行からも、課題の根拠が開く", (await page.locator("#fig .cap img").count()) === 1);
+    await page.click('#drTabs [data-tab="detail"]');
+    await page.waitForSelector("#drBody .jrow");
+    eq("比較の Detail の印は、今までどおり", [(await text("#drBody")).includes("severity"), await page.locator("#drBody .jrow svg").count()], [true, 1]);
+    await page.click('#drTabs [data-tab="ev"]');
     await shot("compare");
 
     // ---------- 360 幅・動きを減らす設定 ----------
