@@ -5,6 +5,7 @@ import { dayAsRecorded, readWork, hasPace, type Work } from "./burden.ts";
 import type { DayView, Doc, Issue, Message, Size } from "./issues.ts";
 import { noPace, paceMs, type Pace } from "./pace.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
+import { forcedStops, noRest, tightDues } from "./rest.ts";
 import { formatClock } from "./schema.ts";
 import { readJson, type RecordStore } from "./store.ts";
 import { recordsOf } from "./trace-input.ts";
@@ -19,14 +20,10 @@ export const WORTH_MIN = 10;
 const SAME_PARTS = 3;
 /** 同じことの繰り返しとみなす回数。 */
 const AGAIN = 3;
-/** 休まずに続けたとみなす長さ（分）。疲れの伸びが測られているのは、ここまで（burden.ts の continuous）。 */
-export const STRETCH_MIN = 120;
-/** 手が止まる回数が、これ以上の日を課題と呼ぶ。 */
+/** 手を止めるしかない回数が、これ以上の日を課題と呼ぶ。 */
 export const STOPS = 5;
 /** 遅い時刻まで働いたと呼ぶ長さ（分）。 */
 const LATE_MIN = 30;
-/** 締め切りに追われたと呼ぶ、残りの時間を仕事が埋めた割合。 */
-const PRESSED = 0.8;
 
 /** 1 つの試行で見つけた出来事。key が同じなら、別の試行でも同じ課題（物の名前は回ごとに変わるので、頼まれた用件で見分ける）。 */
 export interface Found extends Pick<Issue, "kind" | "title" | "actor" | "work" | "size" | "evidence" | "asks"> {
@@ -323,6 +320,12 @@ function searched(r: TrialRecord, all: Written[]): Found[] {
 
 // ---- 疲れ ----
 
+/** 席を離れていた間。 */
+const awayOf = (r: TrialRecord, id: string) =>
+  r.facts.filter((f) => f.type === "work_time" && ((f.people as string[] | undefined) ?? [f.actor]).includes(id)).map((f) => ({ from: f.t, to: f.t + Number(f.minutes) * MIN, name: String(f.name), steps: f.actor === id && f.step ? [f.step] : [] }));
+const stopsOf = (r: TrialRecord, id: string, day: ReturnType<typeof dayAsRecorded>) =>
+  forcedStops(r.work!, day, (at) => r.trace.productions.some((p) => p.place.kind === "voice" && p.t === at && p.to?.includes(id)));
+
 function strains(r: TrialRecord): Found[] {
   const { work } = r;
   if (!work) return [];
@@ -339,13 +342,17 @@ function strains(r: TrialRecord): Found[] {
         steps: r.steps.filter((s) => s.actor === id && s.pace && s.t > span.from && (s.began ?? s.t) < span.to).map((s) => s.step), facts: [],
       });
 
-    const end = day.moments.reduce((a, b) => (b.since > a.since ? b : a));
-    const stretch = { from: end.t + end.ms - end.since, to: end.t + end.ms };
-    const long = end.since >= STRETCH_MIN * MIN;
-    const stops = day.interruptions.filter((x) => !long || (x.at >= stretch.from && x.at < stretch.to));
+    const stretch = noRest(work, id, day, awayOf(r, id));
+    const stops = stopsOf(r, id, day).filter((x) => !stretch || (x.at >= stretch.from && x.at < stretch.to));
     const often = stops.length >= STOPS;
-    if (long) add("stretch", `${length(end.since / MIN)}休まずに働${often ? `き、${stops.length} 回手が止まる` : "いている"}`, often ? { of: "interrupt", value: stops.length, unit: "times" } : { of: "stretch", value: round(end.since / MIN), unit: "min" }, stretch, often ? "手を止めずに作業できる時間は、1 日のいつ、何分ありますか" : "この日のような仕事の日に、最初に休むのは何時ごろですか", extra("continuous", "interruption"));
-    else if (often) {
+    if (stretch) {
+      const { cases: [first], cases: { length: n } } = stretch;
+      const due = work.cases.get(first)?.due;
+      const min = (stretch.to - stretch.from) / MIN;
+      const why = n ? `休むと${n > 1 ? ` ${n} 件の仕事` : `「${caseTitle(r, first)}」`}が遅れるので` : "席を離れる仕事が続き";
+      const ask = !n ? "席を離れる仕事の途中で、休みを取れる所はありますか" : `「${caseTitle(r, first)}」${due === undefined ? "は、いつまでに要ると言われていますか" : `の ${hhmm(due)} の締め切りは、誰が決めていますか`}`;
+      add("stretch", `${why}、${length(min)}休め${often ? `ず、${stops.length} 回手が止まる` : "ない"}`, often ? { of: "interrupt", value: stops.length, unit: "times" } : { of: "stretch", value: round(min), unit: "min" }, stretch, ask, extra("continuous", "interruption"));
+    } else if (often) {
       const span = { from: stops[0].at, to: stops.at(-1)!.at };
       add("stretch", `${hhmm(span.from)} から ${hhmm(span.to)} までに、${stops.length} 回手が止まる`, { of: "interrupt", value: stops.length, unit: "times" }, span, "手を止めずに作業できる時間は、1 日のいつ、何分ありますか", extra("interruption"));
     }
@@ -354,11 +361,10 @@ function strains(r: TrialRecord): Found[] {
     const lateMin = sum(late.map((m) => m.ms)) / MIN;
     if (lateMin >= LATE_MIN) add("late", `18:00 を過ぎてから ${length(lateMin)}働いている`, { of: "late", value: round(lateMin), unit: "min" }, { from: late[0].t, to: late.at(-1)!.t + late.at(-1)!.ms }, "18:00 を過ぎて働く日は、月に何日ありますか", extra("late"));
 
-    const due = [...new Set(day.slots.map((x) => x.case))].filter((k) => work.cases.get(k)?.due !== undefined).length;
-    const pressed = day.moments.find((m) => m.press >= PRESSED);
-    if (due >= 2 && pressed) {
-      const [a, b] = [day.dues[0], day.dues.at(-1)!];
-      add("due", a === b ? `${hhmm(a)} の締め切りが ${due} つ重なる` : `締め切りが ${hhmm(a)} から ${hhmm(b)} までに ${due} つある`, { of: "due", value: due, unit: "times" }, { from: Math.min(pressed.t, a), to: b }, `${day.dues.map(hhmm).join("・")} の締め切りは、それぞれ誰が決めていますか`, extra("deadline"));
+    const tight = tightDues(work, day);
+    if (tight) {
+      const [n, a, b] = [tight.cases.length, tight.dues[0], tight.dues.at(-1)!];
+      add("due", a === b ? `${hhmm(a)} の締め切りが ${n} つ重なる` : `締め切りが ${hhmm(a)} から ${hhmm(b)} までに ${n} つある`, { of: "due", value: n, unit: "times" }, tight, `${tight.dues.map(hhmm).join("・")} の締め切りは、それぞれ誰が決めていますか`, extra("deadline"));
     }
     return out;
   });
@@ -546,7 +552,7 @@ export function daysOf(r: TrialRecord): DayView[] {
       for (const [act, ms] of shown) put(t, (t += ms * scale), act, actText(r, s), [s.step]);
     }
     for (const { from, to, step } of waitsOf(r, id)) put(from, to, "wait", null, [step]);
-    for (const f of r.facts) if (f.type === "work_time" && ((f.people as string[] | undefined) ?? [f.actor]).includes(id)) put(f.t, f.t + Number(f.minutes) * MIN, "away", String(f.name), f.actor === id && f.step ? [f.step] : []);
+    for (const { from, to, name, steps } of awayOf(r, id)) put(from, to, "away", name, steps);
     acts.sort((a, b) => a.from - b.from);
     const line: DayView["acts"] = [];
     for (const a of acts) {
@@ -555,6 +561,6 @@ export function daysOf(r: TrialRecord): DayView[] {
       line.push({ ...a, from: Math.round(a.from), to: Math.round(a.to) });
     }
     const strain = day.moments.map((m) => ({ t: Math.round(m.t + m.ms / 2), v: Math.round((1 + m.more / m.ms) * 1000) / 1000 }));
-    return [{ trial: r.trial, actor: id, acts: line, interrupts: day.interruptions.map((x) => x.at), dues: day.dues, strain }];
+    return [{ trial: r.trial, actor: id, acts: line, interrupts: stopsOf(r, id, day).map((x) => x.at), dues: day.dues, strain }];
   });
 }
