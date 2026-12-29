@@ -16,6 +16,7 @@
     <symbol id="i-scenario" viewBox="0 0 24 24"><path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></symbol>
     <symbol id="i-runs" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5.5v13l10.5-6.5z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.500" y="6.500" width="11" height="11" rx="1.500"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13"/><path d="M15.5 5.5v13"/></symbol>
     <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 6.5l-8 5.5 8 5.5z"/><path d="M6.5 6v12"/></symbol>
     <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 6.5l8 5.5-8 5.5z"/><path d="M17.5 6v12"/></symbol>
@@ -87,6 +88,7 @@
       <span class="nr-l">次の Run</span>
       <button type="button" class="pill mono" id="btnLlm" data-set="llm" title="Actor の LLM。scripted は費用ゼロの台本、claude は実際の LLM（費用がかかる）">scripted</button>
       <button type="button" class="pill tnum" id="btnN" data-set="n" title="試行回数（1 / 2 / 3 / 5）">N=1</button>
+      <span class="nr-e" id="runEst" hidden></span>
       <button type="button" class="btn-primary" id="btnRun" title="選択中の World × Scenario を N 回実行"><svg class="i"><use href="#i-play"/></svg><span id="runLabel">Run</span></button>
       </div>
       <button type="button" class="ib" id="btnExport" title="Export"><svg class="i"><use href="#i-export"/></svg></button>

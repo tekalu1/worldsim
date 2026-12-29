@@ -1,9 +1,9 @@
 // worldsim studio: Run Artifact を読んで描く Web UI のローカルサーバー（Phase 2a）。
 // - 127.0.0.1 だけで待つ。起動のたびにランダムなトークンを作り、/api/* はトークンが無いと 401（画面の HTML・CSS・JS だけはトークン無しで返す）
 // - 読むだけの API: 一覧・Run・試行・画面の写真・World/Scenario の YAML・compare の結果
-// - 書く API（Run を始める・analyze・compare を作る）は CLI を子のプロセスで走らせる。同時に走らせる Run / analyze は 1 本まで
+// - 書く API（Run を始める・止める・analyze・compare を作る）は CLI を子のプロセスで走らせる。同時に走らせる Run / analyze は 1 本まで
 // - 形は docs/artifact-schema.md のとおり。UI はこれ以外を読まない
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -17,6 +17,10 @@ import type { RecordStore } from "./core/store.ts";
 import { buildWorkTrace, type WorkTrace } from "./core/trace.ts";
 import { recordsOf } from "./core/trace-input.ts";
 import { buildWorkFlow, unopened, type WorkFlow } from "./core/work-flow.ts";
+import { projectName } from "./infra/compose.ts";
+import { removeProject } from "./infra/docker.ts";
+import { killTree } from "./kill.ts";
+import { actorTuning, createProvider } from "./llm/index.ts";
 import { listRuns } from "./mcp.ts";
 import { fsStore } from "./store-fs.ts";
 
@@ -35,6 +39,8 @@ export interface StudioOptions {
   scenariosDir?: string;
   /** 試験用: トークンを決める。 */
   token?: string;
+  /** 止める合図を送ってから、Run が自分で終わるのを待つ時間。過ぎたら処理ごと終わらせる。 */
+  stopTimeoutMs?: number;
 }
 
 export interface StudioServer {
@@ -54,9 +60,12 @@ interface Job {
   args: string[];
   started: string;
   ended?: string;
-  status: "running" | "ok" | "error";
+  status: "running" | "ok" | "error" | "stopped";
   exit_code: number | null;
   log: string;
+  child: ChildProcess;
+  /** 止める合図を送った。片付けが済むまで status は running のまま。 */
+  stopping?: NodeJS.Timeout;
 }
 
 class HttpError extends Error {
@@ -112,6 +121,17 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   const token = o.token ?? crypto.randomBytes(24).toString("base64url");
   const jobs = new Map<string, Job>();
   let jobSeq = 0;
+  const stopTimeoutMs = o.stopTimeoutMs ?? 120_000;
+
+  /** いま claude を選ぶと使われる AI の名前（run_meta.json の llm_provider と同じ形）。使えなければ null。 */
+  let claudeName: string | null = null;
+  try {
+    const p = createProvider({ kind: "claude", ...actorTuning() });
+    claudeName = p.name;
+    p.dispose?.();
+  } catch {
+    /* 設定が足りないときは、Run を始めたときに CLI が理由を出す */
+  }
 
   // ---------- 読む ----------
   const defs = (dir: string) =>
@@ -184,16 +204,22 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     const runs = listRuns(runsDir)
       .filter((r) => r.kind !== "compare")
       .map((r) => {
-        const sum = readJson<{ world?: string; scenario?: string; runs?: number }>(path.join(r.dir, "summary.json"));
-        const meta = r.kind === "trial" ? readJson<{ world?: string; scenario?: string }>(path.join(r.dir, "run_meta.json")) : null;
+        const dirs = trialDirs(r.dir);
+        const sum = readJson<{ world?: string; scenario?: string; runs?: number; wall_ms?: number; stopped?: boolean; trials?: { status?: string }[] }>(path.join(r.dir, "summary.json"));
+        const first = dirs[0] ? readJson<{ world?: string; scenario?: string; stop_reason?: string; wall_ms?: number; llm_provider?: string }>(path.join(dirs[0].dir, "run_meta.json")) : null;
+        const meta = r.kind === "trial" ? first : null;
+        // 流している途中の Run には、まだどちらも無い。試行が始めに書く World と Scenario から
+        const begun = sum || meta || !dirs[0] ? null : { world: readJson<{ world?: { name?: string } }>(path.join(dirs[0].dir, "resolved_world.json"))?.world?.name, scenario: readJson<{ name?: string }>(path.join(dirs[0].dir, "scenario.json"))?.name };
+        const stopped = r.kind === "trial" ? meta?.stop_reason === "aborted" : sum?.stopped === true;
+        const whole = !stopped && (r.kind === "trial" ? meta?.stop_reason !== "error" : Boolean(sum?.trials?.every((t) => t.status === "ok")));
         const an = readJson<{ clusters?: { k: number; n: number; cause: string }[] }>(path.join(r.dir, "analysis.json"));
         const clusters = an?.clusters ?? [];
         return {
-          ...lineageOf(trialDirs(r.dir)),
+          ...lineageOf(dirs),
           id: r.id,
           kind: r.kind,
-          world: sum?.world ?? meta?.world ?? null,
-          scenario: sum?.scenario ?? meta?.scenario ?? r.scenario ?? null,
+          world: sum?.world ?? meta?.world ?? begun?.world ?? null,
+          scenario: sum?.scenario ?? meta?.scenario ?? r.scenario ?? begun?.scenario ?? null,
           n: r.kind === "trial" ? 1 : (sum?.runs ?? r.trials ?? null),
           analyzed: r.analyzed,
           completed: r.completed ?? null,
@@ -201,6 +227,10 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
           clusters: an ? clusters.filter((c) => c.cause !== "simulation_artifact").length : null,
           clusters_high: an ? clusters.filter((c) => c.n > 0 && c.k / c.n >= 2 / 3 - 1e-9 && c.cause !== "simulation_artifact").length : null,
           running: running.has(r.id),
+          stopped,
+          // 始めてから終わるまでの実時間。最後まで流れなかった Run には入れない（次の Run の目安にならない）
+          wall_ms: whole ? ((sum ?? meta)?.wall_ms ?? null) : null,
+          llm: first?.llm_provider === undefined ? null : first.llm_provider === claudeName ? "claude" : first.llm_provider,
           mtime: fs.statSync(r.dir).mtimeMs,
         };
       })
@@ -357,7 +387,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   }
 
   function jobView(j: Job) {
-    return { id: j.id, kind: j.kind, label: j.label, run_id: j.run_id ?? null, n: j.n ?? null, started: j.started, ended: j.ended ?? null, status: j.status, exit_code: j.exit_code, progress: progressOf(j), log_tail: tail(j.log) };
+    return { id: j.id, kind: j.kind, label: j.label, run_id: j.run_id ?? null, n: j.n ?? null, started: j.started, ended: j.ended ?? null, status: j.status, exit_code: j.exit_code, stopping: Boolean(j.stopping), progress: progressOf(j), log_tail: tail(j.log) };
   }
 
   function startJob(kind: Job["kind"], label: string, args: string[], extra: { run_id?: string; n?: number; log: string }): Job {
@@ -366,8 +396,8 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     const id = `job-${++jobSeq}`;
     const logFile = path.join(runsDir, extra.log);
     const fd = fs.openSync(logFile, "w");
-    const job: Job = { id, kind, label, run_id: extra.run_id, n: extra.n, args, started: new Date().toISOString(), status: "running", exit_code: null, log: logFile };
-    const child = spawn(process.execPath, [CLI, ...args], { cwd: root, stdio: ["ignore", fd, fd], windowsHide: true });
+    const child = spawn(process.execPath, [CLI, ...args], { cwd: root, stdio: ["ignore", fd, fd, "ipc"], windowsHide: true });
+    const job: Job = { id, kind, label, run_id: extra.run_id, n: extra.n, args, started: new Date().toISOString(), status: "running", exit_code: null, log: logFile, child };
     fs.closeSync(fd);
     child.on("error", (e) => {
       job.status = "error";
@@ -376,10 +406,44 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     });
     child.on("exit", (code) => {
       job.exit_code = code;
-      job.status = code === 0 ? "ok" : "error";
-      job.ended = new Date().toISOString();
+      const end = (status: Job["status"]) => {
+        job.status = status;
+        job.ended = new Date().toISOString();
+      };
+      if (!job.stopping) return end(code === 0 ? "ok" : "error");
+      clearTimeout(job.stopping);
+      cleanUp(job).then(end, (e) => {
+        fs.appendFileSync(logFile, `\n片付けが失敗: ${e}\n`);
+        end("error");
+      });
     });
     jobs.set(id, job);
+    return job;
+  }
+
+  /** 止めた Run の後始末。自分で終わった Run は、記録もコンテナも片付いている。 */
+  async function cleanUp(job: Job): Promise<Job["status"]> {
+    const dir = path.join(runsDir, job.run_id!);
+    const file = path.join(dir, "summary.json");
+    const summary = readJson<{ stopped?: boolean }>(file);
+    if (summary) return summary.stopped ? "stopped" : job.exit_code === 0 ? "ok" : "error"; // 合図より先に最後まで流れていた
+    for (let k = 1; k <= job.n!; k++) await removeProject(projectName(`${job.run_id}-t${String(k).padStart(2, "0")}`));
+    if (fs.existsSync(dir)) {
+      const name = (f: string) => trialDirs(dir).map((t) => readJson<{ name?: string; world?: { name?: string } }>(path.join(t.dir, f))).find(Boolean);
+      const [world, scenario] = [name("resolved_world.json")?.world?.name, name("scenario.json")?.name];
+      fs.writeFileSync(file, JSON.stringify({ run_id: job.run_id, world, scenario, runs: job.n, stopped: true, trials: [], totals: {} }, null, 2));
+    }
+    return "stopped";
+  }
+
+  function stopJob(id: string): Job {
+    const job = jobs.get(id);
+    if (!job) throw new HttpError(404, "ジョブが無い");
+    if (job.kind !== "run") throw new HttpError(400, "止められるのは Run だけ");
+    if (job.status !== "running" || job.stopping) return job;
+    job.stopping = setTimeout(() => killTree(job.child), stopTimeoutMs);
+    // 合図が届かない（ちょうど終わった）ときは、exit が後を引き受ける
+    job.child.send("stop", () => {});
     return job;
   }
 
@@ -507,6 +571,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     } else {
       const body = await readBody(req);
       if (a1 === "run" && !a2) return sendJson(res, 202, jobView(startRun(body)));
+      if (a1 === "job" && a2 && a3 === "stop" && !a4) return sendJson(res, 202, jobView(stopJob(a2)));
       if (a1 === "analyze" && !a2) return sendJson(res, 202, jobView(startAnalyze(body)));
       if (a1 === "compare" && !a2) return sendJson(res, 202, jobView(startCompare(body)));
     }

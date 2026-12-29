@@ -57,6 +57,8 @@ export interface RunOptions {
   from?: string;
   /** 解決済みの World（直した版を指して流し直すとき。省くと World から解決する）。 */
   resolved?: ResolvedWorld;
+  /** 中止の合図。そこまでの記録を残し、世界を片付けて終わる（stop_reason = aborted）。 */
+  signal?: AbortSignal;
 }
 
 export function makeProvider(
@@ -126,7 +128,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
   if (inMemory && (cp || o.checkpoints?.length)) throw new Error("コンテナなしの世界では、Checkpoint と分岐はまだ使えません");
   const llm = withBudget(makeProvider(o, { scenario: scenario.name, actors: state?.actors }), o.budget);
   const containers = () => {
-    const infra = new Infra(rw, runId, outDir);
+    const infra = new Infra(rw, runId, outDir, undefined, o.signal);
     const si = infra.standIn;
     // AI の代役の返事を作る口（relay）。Actor とは別の呼び出しとして数える
     const scripted = llm.name === "scripted" || Boolean(o.provider);
@@ -138,6 +140,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
       outDir,
       relayLlm,
       imagesReady: o.imagesReady,
+      signal: o.signal,
       keep: o.keep,
       ...(o.checkpoints?.length ? { checkpoints: { plan: new CheckpointPlan(o.checkpoints), stopWhenDone: Boolean(o.checkpointStop) } } : {}),
       ...(cp && state && branchInfo ? { restore: { cp, state, branch: branchInfo } } : {}),
@@ -161,6 +164,7 @@ export async function runSimulation(o: RunOptions): Promise<TrialSummary> {
     },
     worldRecord: rw,
     say,
+    signal: o.signal,
     ...(cp && state && branchPlan
       ? {
           resume: {

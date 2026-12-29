@@ -102,14 +102,14 @@ function admit() {
   while (active < limit && queue.length) queue.shift()!();
 }
 
-async function send(url: URL, headers: Record<string, string>, body: string, timeout: number) {
+async function send(url: URL, headers: Record<string, string>, body: string, timeout: number, signal?: AbortSignal) {
   await new Promise<void>(resolve => {
     queue.push(() => { active++; resolve(); });
     admit();
   });
   const epoch = generation, parallel = active;
   try {
-    const reply = await post(url, headers, body, timeout);
+    const reply = await post(url, headers, body, timeout, signal);
     if (epoch === generation) {
       if (congested(reply)) {
         limit = Math.max(1, Math.floor(Math.min(limit, parallel) / 2));
@@ -140,10 +140,10 @@ interface HttpReply {
   body: string;
 }
 
-function post(url: URL, headers: Record<string, string>, body: string, timeoutMs: number): Promise<HttpReply> {
+function post(url: URL, headers: Record<string, string>, body: string, timeoutMs: number, signal?: AbortSignal): Promise<HttpReply> {
   const secure = url.protocol === "https:";
   return new Promise((resolve, reject) => {
-    const req = (secure ? https : http).request(url, { method: "POST", headers: { ...headers, "content-length": String(Buffer.byteLength(body)) }, agent: secure ? httpsAgent : httpAgent }, (res) => {
+    const req = (secure ? https : http).request(url, { method: "POST", headers: { ...headers, "content-length": String(Buffer.byteLength(body)) }, agent: secure ? httpsAgent : httpAgent, signal }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (d: Buffer) => chunks.push(d));
       res.on("error", fail);
@@ -212,20 +212,30 @@ export class AnthropicProvider implements LlmProvider {
   async complete(req: LlmRequest): Promise<LlmResult> {
     const t0 = Date.now();
     const o = this.#opts;
-    const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const pause = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const { signal } = req;
+    const sleep = async (ms: number) => {
+      let wake = () => {};
+      const stopped = new Promise<void>((r) => (wake = r));
+      signal?.addEventListener("abort", wake, { once: true });
+      await Promise.race([pause(ms), stopped]);
+      signal?.removeEventListener("abort", wake);
+    };
     const body = JSON.stringify(buildRequestBody(o, req));
     const headers = { authorization: `Bearer ${this.#apiKey}`, "anthropic-version": API_VERSION, "content-type": "application/json" };
     const failed = (error: string, apiMs?: number): LlmResult => ({ text: "", usage: zeroUsage(), costUsd: 0, wallMs: Date.now() - t0, apiMs, error: this.#clean(error) });
 
     let delayed = 0;
     for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) return failed("中止された");
       const tried = attempt ? `（${attempt + 1} 回送った）` : "";
       const backoff = Math.min(500 * 2 ** attempt, 8000) * (1 - Math.random() / 4);
       const sent = Date.now();
       let res: HttpReply;
       try {
-        res = await send(this.#url, headers, body, o.timeoutMs);
+        res = await send(this.#url, headers, body, o.timeoutMs, signal);
       } catch (e) {
+        if (signal?.aborted) return failed("中止された");
         // 時間切れは送り直さない（向こうで処理が進んで、二重に払うことがある）
         if (e instanceof RequestTimeout) return failed(`Claude API が ${o.timeoutMs}ms で返事をしない${tried}`, Date.now() - sent);
         if (attempt < o.maxRetries) {

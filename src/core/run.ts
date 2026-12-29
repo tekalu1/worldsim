@@ -33,7 +33,7 @@ export interface RunWorldOptions {
   say?: (message: string) => void;
   /** 人物が選べる手を足す（業務アプリの操作など）。 */
   actions?: readonly CustomAction[];
-  /** 中止の合図。進行中の 1 手が終わった所で止め、stop_reason は aborted。 */
+  /** 中止の合図。立ち上げの途中ならそこで、流している途中なら進行中の 1 手が終わった所で止め、stop_reason は aborted。 */
   signal?: AbortSignal;
   /** 事実を書くたびに呼ぶ。 */
   onFact?: (fact: FactBase) => void;
@@ -445,8 +445,14 @@ export async function runWorld(o: RunWorldOptions): Promise<RunResult> {
     log.fact(res.now, "run_finished", { reason: res.reason });
     await env.collect?.(run, baseline);
   } catch (e) {
-    log.fact(engineEnd, "run_error", { message: String((e as Error).stack ?? e).slice(0, 1500) });
-    throw e;
+    if (!o.signal?.aborted) {
+      log.fact(engineEnd, "run_error", { message: String((e as Error).stack ?? e).slice(0, 1500) });
+      throw e;
+    }
+    // 立ち上げや出来事の途中で中止された。誤りではないので、そこまでの記録で終わる
+    stopReason = "aborted";
+    engineEnd = engine.now;
+    log.fact(engineEnd, "run_finished", { reason: stopReason });
   } finally {
     await env.stop();
     llm.dispose?.();

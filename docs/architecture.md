@@ -478,9 +478,10 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 - Studio: 横軸は仮想時刻。行は Environment（Scenario の Event）と Actor ごと。クリップは 1 手か 1 つの Event。エラー・警告は丸い点ではなく線画アイコンの色で出す（`facts.jsonl` の `ok:false`・`http_error`・`limit_exceeded` と、Judge の所見の重さ）。試行 #1..#N の切り替え・再生・前後の手への移動
 - Studio の 1 日: 人の時間が記録にある手は、かかった長さで描く。分析に `days` があれば、行に手の記号（読む・打つ・書き写す…）・疲れの線・休み・割り込み・締め切りを足す。人から人への連絡は行の間の線で、相手が最後まで開かず、返事もしていない連絡（`seen` が `null`）は手前で止まる。開かずに返事をした連絡と、見たかどうかが記録に無い連絡（`seen` の欄が無い）は、印も時刻も付けずに相手まで届く線にする。課題の根拠の絵も同じ。疲れの線の高さはどの Run でも同じ目盛り（1 倍〜1.4 倍、1.2 倍から色を替える）
 - Analyze: 課題（`analysis.json` の `issues`）を、記録の順のまま 1 つの一覧に出す（種類・題・人・仕事・大きさ）。種類で絞れる。「聞くこと」は人ごとの質問の一覧で、まとめてコピーできる。行を押すと根拠と次に聞くことが引き出しに出て、「Studio で開く」で関わる手をたどれる。起きた回数は Detail、数の枠は一覧の下（値の無い枠は出さない）。digest と `.spec.ts` は Export で見る
+- 止める: 流している間、`Run` は同じ場所で「止める」になる。止めた所までの記録は Run として残り、一覧に印が付く。時間軸は予定の終わりまで描き、時刻の線と再生は記録のある所まで
 - 根拠の絵は `Evidence` の種類ごとに 1 つ（`studio.js` の `FIG`）: `docs` 書類から書類へ写る値（引用は折り返して全部出し、決め手の言葉 `words` だけを濃くする）、`messages` 人から人への連絡（送った時刻と見た時刻は、1 本の線の両端）、`day` 1 日の線（締め切りが重なる課題では、締め切りの線に仕事の名前を集める。名前は `span.cases` の最後の行）、`rule` 決まりの文と割れる場面、`screen` 写真。根拠の形が無い課題（`evidence` が `null`）では、関わった手を時刻の順に並べる。動きは開いた時に 1 回だけで、`prefers-reduced-motion` では動かさない
 - Compare: Run A・B を選ぶ。手間と疲れ（`compare.json` の `burden`）は、重い方へ傾く天秤・効いた順の理由（押すと中身）・数えた量の表で出す（差が言えないときと、AI で見比べていないときは水平）。同じ人の 1 日を A と B で上下に並べる。その下に、目標と指標、課題ごとの回数と判定を表示する。回数は「4 回中 1 回（3 回は場面まで進まず）」と書き、起きた割合の差（pt）は前も後も全部の回がその場面まで進んだときだけ出す（`compare.md`・`digest.md` も同じ）。比較が無ければ `--match cause` で作り、課題の判定には「課題を見直して判定する」から AI を使う。
-- Run: World × Scenario × N（1〜5）× `scripted` / `claude`（鍵があれば API）で `worldsim run` を起動し、進み具合を出す。設定は次に流すもので、見ている結果の条件ではないので、Analyze と Compare には出さず、`Run` を押すと開く窓に出す。左の一覧の選ばれた色は、見ている Run の World と Scenario（一覧に無ければ、どれも選ばない）か、自分で選んだもの。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
+- Run: World × Scenario × N（1〜5）× `scripted` / `claude`（鍵があれば API）で `worldsim run` を起動する。記録ができ始めたらその Run を開き、増えた分を描き足す。動かせない間（World か Scenario を選んでいない・analyze などが走っている）は押せない。Run の左の時間は、最後まで流れた同じ World・LLM・試行回数の Run の実時間の真ん中の値（同じ Scenario の Run があれば、それだけから）で、無ければ出さない。設定は次に流すもので、見ている結果の条件ではないので、Analyze と Compare には出さず、`Run` を押すと開く窓に出す。左の一覧の選ばれた色は、見ている Run の World と Scenario（一覧に無ければ、どれも選ばない）か、自分で選んだもの。Export: Friction Digest・`.spec.ts`・Compare の差分をコピー
 
 **分岐・Checkpoint・デスクトップ（Phase 2b、[`artifact-schema.md`](artifact-schema.md) §8）**
 
@@ -488,7 +489,7 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 - 分岐の Run の Environment の左端に「分岐 ← 親」のクリップ。Detail に Branch・親を開くボタン・Scenario の Event（足した / 使わなかった。理由つき）・Restore・Restore check（`restore_check.json`）
 - 親の Run の Environment に Checkpoint の旗（`checkpoint_taken` / `checkpoint_missed`）。Detail に目録の要約（`run_meta.checkpoints[]`）と、そこから分かれた Run の一覧。今の `fired_events` / `pending_events` はどちらも id の配列だが、古い Run では `fired_events` が件数（数）で入るので、どちらも読む
 - `gui_*` の手はブラウザーの手と同じクリップ・同じ Screen / Detail / JSONL（`action_result` の `kind: desktop` の `rtt`・`error_code`・`error_detail`、`screenshot` の `windows[]`）。Actor の行は、失敗があれば警告の印、ホバーに `GUI n` と `metrics.desktop_ops`
-- **`checkpoints/` の中身（`state.json`・`secret.json`・`volumes/`）は配らない**。Studio が読むのは run_meta・facts・actors・metrics・judge・scenario・resolved_world・`restore_check.json`（既知の欄だけ）・`screenshots/` の画像（名前の正規表現あり）の許可リストで、`checkpoints/` には触れない。`checkpoint_dir` は相対パスの表示だけ。index は `branch`・`checkpoints`（数）・`desktop_ops`（数）を足し、試行の応答は `restore_check` と `messages`（人から人への連絡と、相手が見た時刻。`trace.ts` から。最後まで開かず、返事もしていなければ `seen` は `null`。開かずに返事をした連絡と、見たかどうかが記録に無い連絡には `seen` を入れない。`null` と言う判断は課題と同じ `work-flow.ts` の `unopened`。書きかけの行は読み飛ばし、組み立てられなければ空。流し終わっていない試行では、見たと分かっている連絡だけを出す）を足す。Run の応答の `people` は社員の id・名前・役割
+- **`checkpoints/` の中身（`state.json`・`secret.json`・`volumes/`）は配らない**。Studio が読むのは run_meta・facts・actors・metrics・judge・scenario・resolved_world・`restore_check.json`（既知の欄だけ）・`screenshots/` の画像（名前の正規表現あり）の許可リストで、`checkpoints/` には触れない。`checkpoint_dir` は相対パスの表示だけ。index は `branch`・`checkpoints`（数）・`desktop_ops`（数）・`stopped`・`wall_ms`（最後まで流れた Run の実時間）・`llm`（`scripted`、いま `claude` を選ぶと使うものと同じなら `claude`、ほかは記録の名前）を足し、試行の応答は `restore_check` と `messages`（人から人への連絡と、相手が見た時刻。`trace.ts` から。最後まで開かず、返事もしていなければ `seen` は `null`。開かずに返事をした連絡と、見たかどうかが記録に無い連絡には `seen` を入れない。`null` と言う判断は課題と同じ `work-flow.ts` の `unopened`。書きかけの行は読み飛ばし、組み立てられなければ空。流し終わっていない試行では、見たと分かっている連絡だけを出す）を足す。Run の応答の `people` は社員の id・名前・役割
 
 **事実 → 行・手の対応**（`studio.js`）: `action_result`・`screenshot` は `actor`+`step` の手に付く。`mail_received`・`actor_step_cap` は、その Actor の `t` 以前で最後の手に付ける。Actor のない `event_fired`・`stop_condition_met`・`limit_exceeded`・`run_error` は Environment の行。`by: "event:<id>"` の事実は、その Event のクリップに付く。Judge の所見は `cluster.members[{trial,index}]` → `judge.trials[trial-1].findings[index]` で根拠に辿る。
 
@@ -496,7 +497,9 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 
 | 読む（GET） | 書く（POST） |
 |---|---|
-| `/api/index`・`/api/def/{world\|scenario}/<id>`・`/api/run/<id>`・`/api/run/<id>/trial/<n>`・`/api/run/<id>/trial/<n>/shot/<name>`・`/api/compare/<a>/<b>[?match=title\|llm]`・`/api/jobs`・`/api/job/<id>` | `/api/run`・`/api/analyze`・`/api/compare`（どれも CLI を子として起こす。同時に動かすのは 1 本。ログは `runs/<名前>.log`） |
+| `/api/index`・`/api/def/{world\|scenario}/<id>`・`/api/run/<id>`・`/api/run/<id>/trial/<n>`・`/api/run/<id>/trial/<n>/shot/<name>`・`/api/compare/<a>/<b>[?match=title\|llm]`・`/api/jobs`・`/api/job/<id>` | `/api/run`・`/api/analyze`・`/api/compare`（どれも CLI を子として起こす。同時に動かすのは 1 本。ログは `runs/<名前>.log`）・`/api/job/<id>/stop`（Run だけ） |
+
+**止め方**: Studio は子の CLI に IPC で `stop` を送る（Windows では signal が子に届かない）。CLI はそれを `AbortSignal` にして、AI の呼び出し・Docker の立ち上げ・試行の繰り返しへ渡す。AI の呼び出しと、イメージの用意・`compose up` は、下で動く処理ごとその場で終わらせる。流している途中なら、いまの 1 手が終わった所で止まり、証跡を取り出して世界を片付け、`stop_reason: aborted` と `summary.json` の `stopped` を書く。片付けが済むまで job の `status` は `running`（`stopping: true`）、済むと `stopped`。120 秒で終わらなければ、処理を木ごと終わらせ、その Run の Compose の project に残ったコンテナ・ネットワーク・ボリュームを消す。
 
 **守り**: 127.0.0.1 だけで待つ。画面（HTML・CSS・JS）はトークン無しで返り、`/api/*` は起動ごとの乱数のトークン（`timingSafeEqual`）が要る。Host が 127.0.0.1 / localhost 以外は 403（DNS リバインディング対策）。POST は別オリジンなら 403。ID は `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`、本文は 64KB まで。`studio/` の外・隠しファイルは返さない。
 

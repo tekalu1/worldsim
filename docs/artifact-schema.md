@@ -104,7 +104,7 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 
 ## 3. `summary.json`（Run）
 
-`run_id, world, scenario, runs, concurrency, concurrency_reason, wall_ms, serial_wall_ms_estimate`、
+`run_id, world, scenario, runs, concurrency, concurrency_reason, wall_ms, serial_wall_ms_estimate`、`stopped?`（途中で止めた Run だけ `true`。始めていなかった試行は `trials[]` に入らない）、
 `memory {host_total_mb, host_free_start_mb, host_free_min_mb, containers_peak_mb, samples}`、`budget? {limit_usd, spent_usd}`（`--max-run-cost-usd` を付けたとき。上限に達して始めなかった試行は `stop_reason: limit:max_run_cost_usd`）、
 `trials[] {run_id, trial, stop_reason, out_dir, steps, llm_error_steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min}`、
 `totals {llm_calls, cost_usd, ai_stand_in_cost_usd, ai_stand_in_calls, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens}`。

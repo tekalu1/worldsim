@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { killTree } from "../kill.ts";
 
 export interface ExecResult {
   code: number | null;
@@ -7,8 +8,17 @@ export interface ExecResult {
   ms: number;
 }
 
+export interface ExecOptions {
+  cwd?: string;
+  timeoutMs?: number;
+  input?: string;
+  env?: NodeJS.ProcessEnv;
+  /** 中止の合図。走っていれば、その下の処理ごと終わらせる。 */
+  signal?: AbortSignal;
+}
+
 /** シェルを通さずにコマンドを走らせる（Windows でも引数が壊れない）。 */
-export function exec(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number; input?: string; env?: NodeJS.ProcessEnv } = {}): Promise<ExecResult> {
+export function exec(cmd: string, args: string[], opts: ExecOptions = {}): Promise<ExecResult> {
   const t0 = Date.now();
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -19,11 +29,15 @@ export function exec(cmd: string, args: string[], opts: { cwd?: string; timeoutM
       if (done) return;
       done = true;
       if (timer) clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", stop);
       resolve(r);
     };
+    const stop = () => killTree(p);
+    if (opts.signal?.aborted) stop();
+    else opts.signal?.addEventListener("abort", stop, { once: true });
     const timer = opts.timeoutMs
       ? setTimeout(() => {
-          p.kill();
+          killTree(p);
           finish({ code: null, stdout, stderr: stderr + `\n(timeout ${opts.timeoutMs}ms)`, ms: Date.now() - t0 });
         }, opts.timeoutMs)
       : null;
@@ -36,12 +50,31 @@ export function exec(cmd: string, args: string[], opts: { cwd?: string; timeoutM
   });
 }
 
-export async function docker(args: string[], opts: { cwd?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
+export async function docker(args: string[], opts: ExecOptions = {}): Promise<ExecResult> {
   return exec("docker", args, opts);
 }
 
-export async function dockerOk(args: string[], opts: { cwd?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
+export async function dockerOk(args: string[], opts: ExecOptions = {}): Promise<ExecResult> {
   const r = await docker(args, opts);
   if (r.code !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")} が失敗 (code=${r.code}): ${(r.stderr || r.stdout).slice(-800)}`);
   return r;
+}
+
+/** compose の project に残っているコンテナ・ネットワーク・ボリュームを消す。 */
+export async function removeProject(project: string): Promise<void> {
+  const label = ["--filter", `label=com.docker.compose.project=${project}`];
+  // 止める直前に頼んだものが、少し遅れてできることがある。無くなったのを見てから終わる
+  for (let i = 0; i < 5; i++) {
+    let left = 0;
+    for (const [list, remove] of [
+      [["ps", "-aq"], ["rm", "-f", "-v"]],
+      [["network", "ls", "-q"], ["network", "rm"]],
+      [["volume", "ls", "-q"], ["volume", "rm"]],
+    ]) {
+      const ids = (await docker([...list, ...label], { timeoutMs: 60_000 })).stdout.split(/\s+/).filter(Boolean);
+      if (ids.length) await docker([...remove, ...ids], { timeoutMs: 120_000 });
+      left += ids.length;
+    }
+    if (!left) return;
+  }
 }

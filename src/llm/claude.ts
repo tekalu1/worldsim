@@ -124,8 +124,12 @@ export class ClaudeCliProvider implements LlmProvider {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        req.signal?.removeEventListener("abort", stop);
         resolve(r);
       };
+      const stop = () => p.kill();
+      if (req.signal?.aborted) stop();
+      else req.signal?.addEventListener("abort", stop, { once: true });
       const timer = setTimeout(() => {
         p.kill();
         finish({ text: "", usage: zeroUsage(), costUsd: 0, wallMs: Date.now() - t0, error: `claude が ${this.opts.timeoutMs}ms で終わらない` });

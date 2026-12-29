@@ -2,6 +2,7 @@
 // 本物の runs/・Docker・LLM は使わない。Dark / Light の両方で、コンソールのエラー・警告が 0 であることも確かめる。
 // 使い方: npm run ui:smoke   （先に npm run build が走る。画像を残すなら --shots <dir>）
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,6 +10,8 @@ import { imgLoaded, launch, newPage } from "./ui-lib.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { serveStudio } = await import(pathToFileURL(path.join(ROOT, "dist/src/studio.js")).href);
+const { office } = await import(pathToFileURL(path.join(ROOT, "dist/src/embed/office.js")).href);
+const { actorTuning, createProvider } = await import(pathToFileURL(path.join(ROOT, "dist/src/llm/index.js")).href);
 const { makeFixture, addPhase2bFixture, addPhase3dFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/studio-fixture.js")).href);
 const { addIssuesFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/issues-fixture.js")).href);
 
@@ -24,6 +27,9 @@ function check(name, ok, detail = "") {
   console.log(`  ${ok ? "✔" : "✖"} ${name}${!ok && detail ? `  → ${detail}` : ""}`);
 }
 const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+
+/** Run と「止める」が入れ替わってから、次の押しが効くまで（studio.js の SWAP_MS より長く） */
+const SWAP = 700;
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke-"));
 const fx = makeFixture(root);
@@ -192,6 +198,7 @@ async function pass(theme) {
     eq("Run: 結果を見るタブの窓から、見えている設定で流れ、窓は閉じる", [sent.postDataJSON(), await page.locator("#runVeil.on").count()], [{ world: "fx_world", scenario: "fx_scenario", n: 1, llm: "scripted" }, 0]);
     await page.waitForFunction(() => document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
     await page.click('#modeSeg [data-mode="studio"]');
+    await page.waitForTimeout(SWAP);
     await page.click("#btnRun");
     check("Run: Studio のタブでは、窓を開かずに流れる", (await page.locator("#runVeil.on").count()) === 0);
     await page.waitForFunction(() => /失敗した|Run/.test(document.getElementById("ctxName").textContent) && document.getElementById("ctxName").textContent.includes("失敗した"), null, { timeout: 20000 });
@@ -479,6 +486,127 @@ async function passBare() {
   } finally { await ctx.close(); }
 }
 
+// ---------- 流す・止める（Docker の要らない World を、本物の CLI で流す。AI は、初めの何回かだけ答えて黙る偽の API） ----------
+const root4 = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke4-"));
+const ai = { left: 0, open: 0, calls: 0 };
+const api = http.createServer((req, res) => {
+  ai.open++;
+  ai.calls++;
+  res.on("close", () => ai.open--);
+  req.resume();
+  if (ai.left-- > 0) res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ thought: "", action: { type: "wait", minutes: 20 } }) }], stop_reason: "end_turn", usage: {} }));
+});
+await new Promise((r) => api.listen(0, "127.0.0.1", r));
+const aiEnv = { WORLDSIM_LLM: "api", WORLDSIM_ANTHROPIC_API_KEY: "test-key", WORLDSIM_ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.address().port}` };
+Object.assign(process.env, aiEnv);
+{
+  const put = (f, v) => { fs.mkdirSync(path.dirname(path.join(root4, f)), { recursive: true }); fs.writeFileSync(path.join(root4, f), JSON.stringify(v)); };
+  put("worlds/desk.yaml", office({ name: "desk", people: [{ id: "mori", name: "森", role: "受付", goal: "返事をする" }, { id: "hara", name: "原", role: "係長", goal: "確かめる" }] }));
+  put("scenarios/morning.yaml", { name: "morning", start: "09:00", stop: { at: "12:00" }, events: [{ id: "ask", type: "external", at: "09:01", action: { kind: "mail", from: "guest@guest.example.test", to: ["mori@example.test"], subject: "質問", body: "開いていますか。" } }] });
+  const claude = createProvider({ kind: "claude", ...actorTuning() }).name;
+  const past = (id, wall_min, more = {}, llm_provider = claude, world = "desk") => {
+    put(`runs/${id}/summary.json`, { world, scenario: "morning", runs: 1, wall_ms: wall_min * 60000, trials: [{ status: "ok" }], totals: {}, ...more });
+    put(`runs/${id}/trial-01/run_meta.json`, { world, scenario: "morning", stop_reason: "stop_time", llm_provider, wall_ms: wall_min * 60000 });
+  };
+  past("past-1", 70);
+  past("past-2", 75);
+  past("past-3", 90);
+  past("past-stopped", 1, { stopped: true });
+  past("past-broken", 1, { trials: [{ status: "error" }] });
+  past("past-other-llm", 1, {}, "claude-cli:other:isolated");
+  past("past-gone", 1, {}, claude, "gone");
+}
+const srv4 = await serveStudio({ port: 0, root: root4 });
+
+async function passStop(theme) {
+  console.log(`\n[流す・止める: ${theme}]`);
+  const { ctx, page, errs } = await newPage(browser, srv4.url, { theme, run: "past-gone", mode: "studio", width: 1280, height: 800 });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `stop-${theme}-${n}.png`) }); };
+  const posts = [];
+  page.on("request", (r) => { if (r.method() === "POST") posts.push(new URL(r.url()).pathname); });
+  let asked = 0;
+  page.on("dialog", (d) => { asked++; void d.dismiss(); });
+  const run = page.locator("#btnRun"), label = () => page.locator("#runLabel").textContent();
+  const est = async () => ((await page.locator("#runEst").isVisible()) ? page.locator("#runEst").innerText() : null);
+  const box = () => run.evaluate((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round); });
+  const becomes = (want) => page.waitForFunction((w) => document.getElementById("runLabel").textContent === w, want, { timeout: 60000 });
+  const running = page.locator('#listRuns .item:has([aria-label="実行中"])'), stopped = page.locator('#listRuns .item[data-run^="ui-"]:has([aria-label="途中で止めた"])');
+  try {
+    await page.waitForSelector("#listRuns .item");
+    await page.waitForFunction(() => window.__studio.state.runId === "past-gone");
+    eq("World を選んでいない間は、Run を押せない", [await label(), await run.isDisabled(), await est()], ["Run", true, null]);
+    await page.click("#listWorlds .item");
+    await page.click("#listScenarios .item");
+    await page.waitForFunction(() => !document.getElementById("btnRun").disabled);
+    eq("前の Run の無い LLM では、目安の時間を出さない", await est(), null);
+    await page.click("#btnLlm");
+    eq("目安の時間は、最後まで流れた同じ条件の Run の真ん中の値", await est(), "約 1 時間 15 分");
+    await page.click("#btnN");
+    eq("前の Run の無い試行回数では、目安の時間を出さない", await est(), null);
+    await page.evaluate(() => { window.__studio.state.n = 1; window.__studio.renderAll(); });
+
+    const before = await stopped.count(), at = await box();
+    ai.left = 4;
+    await run.dblclick();
+    await becomes("止める");
+    eq("Run を押すと、同じ場所・同じ大きさで「止める」になり、フォーカスが残る", [await box(), await page.evaluate(() => document.activeElement.id), await est()], [at, "btnRun", null]);
+    await page.waitForFunction(() => (window.__studio.state.runId || "").startsWith("ui-") && document.querySelectorAll('#tlBody .clip:not(.env)').length > 0, null, { timeout: 60000 });
+    const now = await page.evaluate(() => ({ line: document.querySelector("#tlBody .playhead").offsetLeft, wide: document.getElementById("tlBody").offsetWidth }));
+    check("流している Run が開き、記録が増えるたびに描き足され、時刻の線は記録の先頭にある", now.line > 0 && now.line < now.wide / 2, JSON.stringify(now));
+    eq("一覧に、流している印が 1 つ付く", await running.count(), 1);
+    await shot("running");
+    for (let i = 0; i < 100 && !ai.open; i++) await page.waitForTimeout(100);
+    check("AI の返事を待っている", ai.open === 1);
+    eq("確かめの窓は出ない。二度押しでも、流れるのは 1 回で、止まらない", [asked, posts], [0, ["/api/run"]]);
+
+    await page.click('#modeSeg [data-mode="compare"]');
+    eq("ほかのタブを見ていても、止められる", await label(), "止める");
+    await run.click();
+    eq("止まるまでは、押せない形で待つ", [await run.getAttribute("aria-disabled"), await label()], ["true", "止める"]);
+    await becomes("Run");
+    eq("止めると、AI の呼び出しが残らない", ai.open, 0);
+    eq("止めた Run に印が付き、流している印は消える", [(await stopped.count()) - before, await running.count(), (await page.locator("#ctxName").textContent()).includes("失敗")], [1, 0, false]);
+    await page.click('#modeSeg [data-mode="analyze"]');
+    eq("止めた Run の Analyze には、途中で止めたことだけを出す", await page.locator("#anBody").innerText(), "途中で止めた Run");
+    await page.click('#modeSeg [data-mode="studio"]');
+    await page.waitForSelector("#tlBody .playhead");
+    const line = () => page.locator("#tlBody .playhead").evaluate((e) => e.offsetLeft);
+    const end = await line();
+    await page.locator("#tlBody .ruler").click({ position: { x: now.wide - 60, y: 8 } });
+    eq("止めた所から先へは、時刻の線が進まない", await line(), end);
+    await shot("stopped");
+
+    // キーボードだけで、もう一度流して止める
+    await page.waitForTimeout(SWAP);
+    ai.left = 1;
+    await run.focus();
+    await page.keyboard.press("Enter");
+    await becomes("止める");
+    await page.waitForFunction(() => document.getElementById("btnRun").getAttribute("aria-disabled") === "false");
+    await page.waitForTimeout(SWAP);
+    await page.keyboard.press("Space");
+    await becomes("Run");
+    eq("キーボードで流して止められ、フォーカスはボタンに残る", [(await stopped.count()) - before, await page.evaluate(() => document.activeElement.id), ai.open], [2, "btnRun", 0]);
+
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => { window.__studio.state.browserOpen = false; window.__studio.renderAll(); });
+    const small = [await box(), await est(), await page.locator("#tlHeads").evaluate((e) => e.offsetWidth), await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)];
+    eq("360 幅: 目安は分だけ、名前の列は 112px、横にはみ出さない", small.slice(1), ["約 75 分", 112, 0]);
+    await page.waitForTimeout(SWAP);
+    await run.click();
+    await becomes("止める");
+    eq("360 幅でも、「止める」は同じ場所・同じ大きさ", await box(), small[0]);
+    await page.waitForTimeout(SWAP);
+    await run.click();
+    await becomes("Run");
+  } catch (e) {
+    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `stop-${theme}-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
+}
+
 async function passIssues(theme) {
   console.log(`\n[${theme} / 課題]`);
   // Studio の 1 日にも、同じ 3 通りの連絡を出す。開いた後に差し替えると、先に読み込まれて間に合わないことがある
@@ -728,6 +856,9 @@ async function passIssues(theme) {
 }
 
 try {
+  await passStop("dark");
+  await passStop("light");
+  for (const k of Object.keys(aiEnv)) delete process.env[k];
   await passBare();
   await passIssues("dark");
   await passIssues("light");
@@ -742,9 +873,13 @@ try {
   await srv.close();
   await srv2.close();
   await srv3.close();
+  await srv4.close();
+  api.closeAllConnections();
+  api.close();
   fs.rmSync(root, { recursive: true, force: true });
   fs.rmSync(root2, { recursive: true, force: true });
   fs.rmSync(root3, { recursive: true, force: true });
+  fs.rmSync(root4, { recursive: true, force: true });
 }
 console.log(`\nUI smoke: ${results.length - failed}/${results.length} 件 OK${failed ? `、${failed} 件 NG` : ""}`);
 code = failed ? 1 : 0;
