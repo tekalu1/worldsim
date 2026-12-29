@@ -37,15 +37,17 @@ const state = {
   t: 0, playing: false, speed: 1, ppm: null, filter: null, browserOpen: window.innerWidth > 719,
   sel: { studio: null, analyze: null, compare: null }, open: { studio: false, analyze: false, compare: false },
   tab: 'screen', shotIdx: 0, n: 1, llm: 'scripted',
-  cmpA: null, cmpB: null, chip: 'all', exTab: 'digest', anSpec: null,
+  cmpA: null, cmpB: null, chip: 'all', exTab: 'digest',
+  kind: 'all', pane: 'list', clause: null, issueTab: 'ev', cmpWho: null, fresh: true,
   job: null, jobMsg: null, err: null,
 };
 const runCache = new Map();    // runId -> /api/run/<id>
 const trialCache = new Map();  // runId#n -> モデル
-const evCache = new Map();     // run|cluster -> 根拠
+const evCache = new Map();     // run|cluster・run|課題|回 -> 根拠
 const cmpCache = new Map();    // a|b -> /api/compare
 const pending = new Set();
 let timer = null, pollTimer = null, lastShot = null;
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const STATUS = {
   new: { label: '新しく起きた', ic: 'i-err', c: 'c-over' },
@@ -204,7 +206,7 @@ function buildTrial(v, run) {
   stepsL.forEach((s, i) => {
     const o = s.o;
     const c = {
-      key: 's' + o.step, kind: 'step', row: o.actor, t: o.t, step: o.step, line: s, facts: [], findings: [], order: i,
+      key: 's' + o.step, kind: 'step', row: o.actor, t: o.began ?? o.t, to: o.t, step: o.step, line: s, facts: [], findings: [], order: i,
       label: actText(o), icon: o.action ? (KIND_ICON[o.action.type] || 'i-click') : 'i-minus', sev: o.blocked ? 'warn' : null,
     };
     stepMap.set(o.step, c);
@@ -246,6 +248,9 @@ function buildTrial(v, run) {
   for (const c of clips) {
     if (c.kind !== 'env' || !c.eventId) continue;
     for (const f of facts) if (f.o.by === 'event:' + c.eventId && !c.facts.includes(f)) c.facts.push(f);
+    // 届いたメールは、記号でなく件名で分かる
+    const mail = c.facts.find((f) => f.o.type === 'mail_sent' && f.o.subject);
+    if (mail) { c.label = mail.o.subject; c.icon = 'i-mail'; }
   }
   findings.forEach((fd, i) => {
     const cl = clusterOf(i);
@@ -285,17 +290,18 @@ function buildTrial(v, run) {
   }
 
   const rows = [{ id: 'env', name: 'Environment', sub: 'Scenario', icon: 'i-server', clips: [] }]
-    .concat(actorIds.map((id) => ({ id, name: nameOf(id), sub: id, icon: 'i-person', clips: [] })));
+    .concat(actorIds.map((id) => ({ id, name: nameOf(id), role: (wActors.find((x) => x.id === id) || {}).role, icon: 'i-person', clips: [] })));
   for (const c of clips) { const r = rows.find((x) => x.id === c.row); if (r) r.clips.push(c); }
   const dops = v.metrics && v.metrics.desktop_ops && v.metrics.desktop_ops.total ? v.metrics.desktop_ops : null;
   rows.forEach((r) => {
     if (r.id === 'env') { r.sub = 'Scenario · ' + r.clips.length + ' 件'; return; }
     const gui = r.clips.filter(isGuiStep).length; // デスクトップの手の数
-    r.sub = r.id + ' · ' + r.clips.length + ' 手' + (gui ? ' · GUI ' + gui : '');
+    r.sub = r.role || r.id;
+    r.tip = r.id + ' · ' + r.clips.length + ' 手' + (gui ? ' · GUI ' + gui : '');
     r.dFail = gui && dops ? dops.total - dops.ok : 0; // 失敗したデスクトップの手は、細い手の中では見えないので、行の見出しに警告の印を出す
     if (gui && dops) {
       const bad = Object.keys(dops.failed_by_code || {}).map((k) => k + ' ' + dops.failed_by_code[k]).join(' · ');
-      r.tip = 'デスクトップの操作（この試行）: ' + dops.ok + '/' + dops.total + ' 成功' + (dops.avg_rtt_ms != null ? ' · 平均 ' + dops.avg_rtt_ms + 'ms' : '') + (bad ? ' · 失敗 ' + bad : '');
+      r.tip += ' · デスクトップの操作（この試行）: ' + dops.ok + '/' + dops.total + ' 成功' + (dops.avg_rtt_ms != null ? ' · 平均 ' + dops.avg_rtt_ms + 'ms' : '') + (bad ? ' · 失敗 ' + bad : '');
     }
   });
 
@@ -312,8 +318,8 @@ function buildTrial(v, run) {
 
   return {
     run: v.run, trial: v.trial, start, end, rows, clips, groups, groupOf, facts, stepMap, factById: new Map(facts.map((f) => [f.o.id, f])),
-    findings, clusterOf, shots, meta, scenario: v.scenario, steps: stepsL, tdir: v.trial,
-    branch, restoreCheck: v.restore_check || null, checkpoints: meta.checkpoints || [], desktopOps: dops,
+    paced: stepsL.some((s) => s.o.began < s.o.t), findings, clusterOf, shots, meta, scenario: v.scenario, steps: stepsL, tdir: v.trial,
+    messages: v.messages || [], branch, restoreCheck: v.restore_check || null, checkpoints: meta.checkpoints || [], desktopOps: dops,
   };
 }
 
@@ -437,6 +443,136 @@ function runOrder(runs) {
   return out;
 }
 
+/* ================= 課題と 1 日の線（Analyze・Compare・Studio で同じもの） ================= */
+const MIN = 60000, HOUR = 60 * MIN;
+const NO_ISSUES = { issues: [], rules: [], days: [] };
+const issueView = (rv) => (rv && rv.analysis && rv.analysis.issues) || NO_ISSUES;
+const issueById = (rv, id) => issueView(rv).issues.find((x) => x.id === id) || null;
+const dayOf = (rv, trial, actor) => issueView(rv).days.find((d) => d.trial === trial && d.actor === actor) || null;
+const ISSUE_KIND = { effort: ['手間', 'k-effort'], strain: ['疲れ', 'k-strain'], doubt: ['迷い', 'k-doubt'], gap: ['行き違い', 'k-gap'], app: ['アプリ', 'i-window'] };
+const kindIcon = (k) => si(ISSUE_KIND[k][1], 'k-' + k, ISSUE_KIND[k][0]);
+const ACT = { read: ['読む', 'i-eye'], type: ['打つ', 'i-type'], copy: ['書き写す', 'i-copy'], find: ['探す', 'k-find'], think: ['考える', 'k-think'], operate: ['操作する', 'i-click'], speak: ['話す', 'i-say'], wait: ['待つ', 'i-wait'], away: ['席を離れる', 'k-walk'], rest: ['休み', 'k-cup'] };
+const PLACE_ICON = { file: 'i-doc', mail: 'i-mail', app: 'i-window', voice: 'i-say' };
+const minTxt = (v) => { const m = Math.round(v), h = Math.floor(m / 60); return h ? h + ' 時間' + (m % 60 ? ' ' + (m % 60) + ' 分' : '') : m + ' 分'; };
+/** 困る大きさ: 何の大きさかはアイコン、値は文字 */
+const SIZE_ICON = { copy: 'i-copy', type: 'i-type', find: 'k-find', read: 'i-eye', wait: 'i-wait', away: 'k-walk', interrupt: 'i-event', due: 'i-flag', late: 'k-late', stretch: 'i-wait', ways: 'k-doubt', unseen: 'k-eyeoff', asked: 'i-say', blocked: 'i-err' };
+const sizeTxt = ({ of, value, unit }) => (of === 'unseen' ? '見ていない' : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
+/** 記録の id から人を引く。職場の外の人や部署は、書いてある名前のまま */
+const personOf = (rv, id) => ((rv && rv.people) || []).find((p) => p.id === id) || { id, name: id, role: '' };
+const whoHtml = (rv, id) => si('i-person', '') + '<span>' + esc(personOf(rv, id).name) + '</span>';
+const whoHead = (rv, id) => { const p = personOf(rv, id); return '<div class="who-h"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg>' + esc(p.name) + '<small>' + esc(p.role) + '</small></div>'; };
+const askGroups = (asks) => [...asks.reduce((g, a) => g.set(a.to, [...(g.get(a.to) || []), a]), new Map())];
+
+const inSpan = (t, from, to) => ((t - from) / (to - from)) * 100;
+/** 疲れの線。1 が疲れの無い状態。高さはどの Run でも同じ目盛りにする */
+const STRAIN_TOP = 1.4, STRAIN_HIGH = 1.2;
+function strainSvg(day, from, to) {
+  const pts = day.strain.filter((p) => p.t >= from && p.t <= to);
+  if (pts.length < 2) return '';
+  const line = (ps) => 'M' + ps.map((p) => inSpan(p.t, from, to).toFixed(2) + ' ' + (17 - clamp((p.v - 1) / (STRAIN_TOP - 1), 0, 1) * 15).toFixed(2)).join('L');
+  // 高い所だけ色を替える。境目は、線の途中でもちょうどの高さで切る
+  const high = [];
+  pts.forEach((p, i) => {
+    const q = pts[i - 1], up = p.v > STRAIN_HIGH, was = !!q && q.v > STRAIN_HIGH;
+    const cut = q && up !== was ? { t: q.t + (p.t - q.t) * ((STRAIN_HIGH - q.v) / (p.v - q.v)), v: STRAIN_HIGH } : null;
+    if (up && !was) high.push(cut ? [cut, p] : [p]);
+    else if (up) high[high.length - 1].push(p);
+    else if (cut) high[high.length - 1].push(cut);
+  });
+  return '<svg class="strain" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true"><path d="' + line(pts) + '"/>' + high.map((h) => '<path class="hi" d="' + line(h) + '"/>').join('') + '</svg>';
+}
+/** 割り込みと締め切りの印 */
+function upsHtml(day, from, to, withTime) {
+  return day.interrupts.map((t) => ['i-event', 'c-hot', '割り込み', t]).concat(day.dues.map((t) => ['i-flag', 'c-over', '締め切り', t])).filter((u) => u[3] >= from && u[3] <= to).sort((a, b) => a[3] - b[3])
+    .map(([ic, c, name, t], i) => '<span class="up" style="left:' + inSpan(t, from, to).toFixed(2) + '%;--i:' + i + '" title="' + name + ' ' + fmtM(t) + '">' + si(ic, c, name + ' ' + fmtM(t)) + (withTime && ic === 'i-flag' ? fmtM(t) : '') + '</span>').join('');
+}
+const restHtml = (day, from, to) => day.acts.filter((a) => a.act === 'rest' && a.to > from && a.from < to).map((a) => {
+  const l = inSpan(Math.max(from, a.from), from, to), r = inSpan(Math.min(to, a.to), from, to);
+  return '<span class="rest" style="left:' + l.toFixed(2) + '%;width:' + (r - l).toFixed(2) + '%" title="' + fmtM(a.from) + '–' + fmtM(a.to) + ' 休み">' + si(ACT.rest[1], '', '休み') + '</span>';
+}).join('');
+const sizeClass = (w) => (w < 20 ? ' tiny' : w < 34 ? ' xs' : w < 66 ? ' sm' : '');
+/** 目盛りの間隔。1 時間より細かくするのは、短い 1 日で、間が十分に空くときだけ */
+const tickOf = (from, to, w) => { const px = (s) => (w * s) / (to - from); return [10 * MIN, 30 * MIN].find((s) => px(s) >= 72) || [HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR].find((s) => px(s) >= 44) || 12 * HOUR; };
+function gridHtml(from, to, w) {
+  const unit = Math.min(tickOf(from, to, w), HOUR / 2);
+  let h = '';
+  for (let t = Math.ceil(from / unit) * unit; t <= to; t += unit) h += '<span class="gl ' + (t % HOUR ? 'g-sub' : 'g-beat') + '" style="left:' + inSpan(t, from, to).toFixed(2) + '%"></span>';
+  return h;
+}
+function rulerHtml(from, to, w) {
+  const step = tickOf(from, to, w);
+  let h = '';
+  for (let t = Math.ceil(from / step) * step; t <= to; t += step) h += '<span class="rl' + (t === from ? ' first' : t === to ? ' last' : '') + '" style="left:' + inSpan(t, from, to).toFixed(2) + '%">' + fmtM(t) + '</span>';
+  return '<div class="ruler">' + h + '</div>';
+}
+/** 1 人の 1 日を 1 本で描く（根拠と比較。Studio の行は renderStudio が手ごとに描く） */
+function dayLane(day, from, to, w, ups) {
+  const clips = day.acts.filter((a) => a.act !== 'rest' && a.to > from && a.from < to).map((a) => {
+    const l = inSpan(Math.max(from, a.from), from, to), r = inSpan(Math.min(to, a.to), from, to), px = ((r - l) / 100) * w, name = a.title || ACT[a.act][0];
+    return '<span class="clip' + (a.act === 'wait' ? ' idle' : '') + sizeClass(px) + '" style="left:' + l.toFixed(2) + '%;width:max(2px,calc(' + (r - l).toFixed(2) + '% - 2px))" title="' + esc(fmtM(a.from) + '–' + fmtM(a.to) + ' ' + ACT[a.act][0] + (a.title ? ' · ' + a.title : '')) + '">' + (px < 20 ? '' : si(ACT[a.act][1], 'k k-' + a.act)) + '<span class="lbl">' + esc(name) + '</span></span>';
+  }).join('');
+  return '<div class="lane dl">' + gridHtml(from, to, w) + clips + restHtml(day, from, to) + strainSvg(day, from, to) + (ups ? upsHtml(day, from, to) : '') + '</div>';
+}
+
+/* --- 根拠の絵。Evidence の種類ごとに 1 つ --- */
+const figTop = (rv, id, text) => '<div class="fig-top">' + whoHtml(rv, id) + '<span class="big">' + esc(text) + '</span></div>';
+/** 書類の絵から開く書類。絵の中の順 */
+const docsOf = (e) => (e && e.type === 'docs' ? e.sources.concat(e.outputs.map((o) => o.doc)) : []);
+const FIG = {
+  docs(rv, is, e) {
+    const many = e.sources.length > 1, n = e.sources.length, sum = Math.round(e.outputs.reduce((s, o) => s + o.min, 0));
+    const card = (d, at, i) => '<button type="button" class="card" data-doc="' + at + '" title="' + esc(d.title) + '"><span class="cd-h">' + si(PLACE_ICON[d.place], '') + '<span>' + esc(d.title) + '</span></span>' +
+      d.fields.slice(0, many && i < 0 ? 2 : 4).map((f, j) => '<span class="fld' + (i < 0 ? '' : ' mv') + '" style="--i:' + i + ';--j:' + j + '">' + esc(f.text) + '</span>').join('') + '</button>';
+    const line = '<svg class="ln" viewBox="0 0 48 10" aria-hidden="true"><path d="M1 5h45M41.5 1L46 5l-4.5 4"/></svg>';
+    return figTop(rv, e.actor, minTxt(sum) + (e.times > 1 ? ' × ' + e.times + ' 件' : '')) + '<div class="cards">' + (n ? '<div class="srcs' + (many ? ' two' : '') + '">' + e.sources.map((d, i) => card(d, i, -1)).join('') + '</div>' : '') +
+      e.outputs.map((o, i) => '<span class="hop mv" style="--i:' + i + '">' + si(ACT[o.act][1], 'k-' + is.kind, ACT[o.act][0]) + line + '<span>' + Math.round(o.min) + ' 分</span></span>' + card(o.doc, n + i, i)).join('') + '</div>';
+  },
+  messages(rv, is, e, w) {
+    const cols = e.people, X = (id) => ((cols.indexOf(id) + 0.5) / cols.length) * 100, W = Math.min(w, 640), font = w < 520 ? 11 : 12.4;
+    // 言葉は矢印の真ん中に置き、枠からはみ出す分だけ内へ寄せる
+    const mid = (text, a, b) => { const half = Math.min(W / 2, (text.length * font + 60) / 2); return clamp(((a + b) / 200) * W, half, W - half).toFixed(0); };
+    const rows = e.list.map((m, i) => {
+      if (m.own) return '<div class="mr own" style="--i:' + i + '"><span class="clip" style="left:clamp(80px,' + X(m.own) + '%,calc(100% - 80px))">' + si((ACT[m.act] || ACT.operate)[1], 'k') + '<span class="tnum">' + fmtM(m.at) + '</span><span class="lbl">' + esc(m.text) + '</span></span></div>';
+      const a = X(m.from), b = X(m.to), miss = m.seen == null, right = b > a, end = miss ? a + (b - a) * 0.55 : b, text = trunc(m.text, Math.max(8, Math.floor((W - 60) / font)));
+      return '<div class="mr' + (miss ? ' miss' : '') + '" style="--i:' + i + '"><div class="tx" style="left:' + mid(text, a, b) + 'px" title="' + esc(m.text) + '"><span class="at">' + fmtM(m.at) + '</span><span>' + esc(text) + '</span></div>' +
+        '<div class="bar" style="left:' + Math.min(a, end) + '%;width:' + Math.abs(end - a) + '%;--o:' + (right ? '0%' : '100%') + '"></div><div class="env" style="--x0:' + a + '%;left:calc(' + end + '% ' + (right ? '- 14px' : '+ 14px') + ')">' + si(PLACE_ICON[m.place], '') + '</div>' +
+        '<div class="end' + (right ? '' : ' to-l') + '" style="left:' + b + '%">' + (miss ? si('k-eyeoff', 'c-over', '見ていない') : si('i-eye', 'c-keep', '見た') + '<span>' + fmtM(m.seen) + '</span>') + '</div></div>';
+    }).join('');
+    return (e.wait_min ? figTop(rv, is.actor, minTxt(e.wait_min)) : '') + '<div class="mq">' + cols.map((c) => '<span class="life" style="left:' + X(c) + '%"></span><span class="pp" style="left:' + X(c) + '%"><svg class="i" aria-hidden="true"><use href="#i-person"/></svg>' + esc(personOf(rv, c).name) + '</span>').join('') + rows + '</div>';
+  },
+  day(rv, is, e, w) {
+    const day = dayOf(rv, e.trial, e.actor);
+    if (!day) return '';
+    const long = is.size.of === 'interrupt' || is.size.of === 'stretch', l = inSpan(e.span.from, e.from, e.to);
+    const ups = upsHtml(day, e.from, e.to, true);
+    return figTop(rv, e.actor, long ? minTxt((e.span.to - e.span.from) / MIN) : sizeTxt(is.size)) + '<div class="day">' + (ups ? '<div class="ups">' + ups + '</div>' : '') +
+      '<div class="span"><div style="left:' + l.toFixed(2) + '%;width:' + (inSpan(e.span.to, e.from, e.to) - l).toFixed(2) + '%"></div></div>' + dayLane(day, e.from, e.to, w, false) + rulerHtml(e.from, e.to, w) + '</div>';
+  },
+  rule(rv, is, e) {
+    const doc = issueView(rv).rules.find((r) => r.doc === e.doc);
+    if (!doc) return '';
+    const cur = doc.clauses.find((c) => c.id === (state.clause || e.clause)) || doc.clauses[0], ways = cur.ways || [];
+    // 文の頭に番号が書いてあれば、それを番号の欄に出す。無ければ並びの番号
+    const numOf = (c) => /^\s*(\d+)\s*[.．)）、]\s*/.exec(c.text);
+    const marked = (c) => { const n = numOf(c); let at = n ? n[0].length : 0, h = ''; for (const [a, b] of (c.words || []).slice().sort((x, y) => x[0] - y[0])) if (b > at) { h += esc(c.text.slice(at, a)) + '<mark>' + esc(c.text.slice(Math.max(at, a), b)) + '</mark>'; at = b; } return h + esc(c.text.slice(at)); };
+    const level = (n) => '<span class="sure" role="img" aria-label="質問の来やすさ ' + n + ' / 3">' + [1, 2, 3].map((i) => '<i' + (i <= n ? ' class="on"' : '') + '></i>').join('') + '</span>';
+    const lines = doc.clauses.map((c, i) => {
+      const n = numOf(c), inner = '<span class="tnum">' + (n ? n[1] : i + 1) + '</span><span>' + marked(c) + '</span>' + (c.level ? level(c.level) : '<span></span>');
+      return c.ways && c.ways.length ? '<button type="button" class="rl-l" data-clause="' + esc(c.id) + '" aria-pressed="' + (c === cur) + '">' + inner + '</button>' : '<div class="rl-l">' + inner + '</div>';
+    }).join('');
+    const fork = ways.map((_, i) => { const x = ((i + 0.5) / ways.length) * 100; return '<path d="M50 6C50 28 ' + x + ' 18 ' + x + ' 40"/>'; }).join('');
+    return '<div class="rule"><div><div class="fig-top">' + si('i-doc', '') + '<span>' + esc(doc.doc) + '</span></div><div class="rl-doc">' + lines + '</div></div>' +
+      '<div class="fork"><div class="sc">' + esc(cur.scene || '') + '</div><svg class="sp" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true">' + fork + '</svg>' +
+      '<div class="ways">' + ways.map((x) => '<div class="way">' + esc(x.text) + (x.who ? '<span>' + whoHtml(rv, x.who) + '</span>' : '') + '</div>').join('') + '</div></div></div>';
+  },
+  screen(rv, is, e) {
+    const name = e.shots.length ? e.shots[0].split('/').pop() : '';
+    if (!name) return '';
+    lastShot = { url: shotUrl(rv.id, e.trial, name), title: rv.id + ' #' + e.trial + ' · ' + is.title };
+    return '<div class="cap" data-act="zoom" title="拡大"><img src="' + esc(lastShot.url) + '" alt="' + esc(is.title) + '"><button type="button" class="ib cap-zoom" data-act="zoom" title="拡大"><svg class="i"><use href="#i-expand"/></svg></button></div>';
+  },
+};
+
 /* ================= render: studio ================= */
 const HEADS_W = 198;
 
@@ -445,9 +581,15 @@ function fitPpm(tm) {
   const min = Math.max(1, (tm.end - tm.start) / 60000);
   return w / min;
 }
-const PPM_MIN = 2, PPM_MAX = 600;
+const PPM_MIN = 0.4, PPM_MAX = 600;
 // 開いた直後は試行の全体が 1 画面に入る倍率にする（何が・いつ起きたかを先に見渡す）
-function curPpm(tm) { return state.ppm == null ? clamp(fitPpm(tm), PPM_MIN, PPM_MAX) : state.ppm; }
+// 狭い画面では、1 日が読める幅（DAY_W）を下回らせず、横に送って見る
+const DAY_W = 760;
+function curPpm(tm) {
+  if (state.ppm != null) return state.ppm;
+  const day = window.innerWidth <= 719 && tm.end - tm.start >= 4 * HOUR ? DAY_W / ((tm.end - tm.start) / MIN) : 0;
+  return clamp(Math.max(fitPpm(tm), day), PPM_MIN, PPM_MAX);
+}
 
 /** key から手・まとまりを引く */
 function clipByKey(tm, key) {
@@ -459,6 +601,8 @@ const GROUP_OPEN_PX = 96;
 function groupOpen(g, ppm, selKey) {
   if (selKey && selKey !== g.key && g.members.some((m) => m.key === selKey)) return true;
   if (selKey === g.key) return false;
+  // かかった時間が記録にあり、1 手だけで見分けられる長さなら、まとめない
+  if (g.members.some((m) => ((m.to - m.t) / MIN) * ppm >= 20)) return true;
   let gap = Infinity;
   for (let i = 1; i < g.members.length; i++) gap = Math.min(gap, g.members[i].t - g.members[i - 1].t);
   return (gap / 60000) * ppm >= GROUP_OPEN_PX;
@@ -481,7 +625,8 @@ function visibleClips(tm, list, ppm, selKey) {
 
 /** クリップに重ねる説明: 時刻・手・詰まりの理由 */
 function clipTip(c) {
-  const t = c.kind === 'group' ? fmtS(c.t) + '–' + fmtS(c.members[c.members.length - 1].t) : fmtS(c.t);
+  const end = c.kind === 'group' ? c.members[c.members.length - 1].to : c.to;
+  const t = fmtS(c.t) + (end > c.t ? '–' + fmtS(end) : '');
   const why = [];
   for (const f of c.facts || []) if (factSev(f.o)) why.push(f.o.type);
   for (const x of c.findings || []) if (x.f && x.f.title) why.push(x.f.title);
@@ -490,10 +635,10 @@ function clipTip(c) {
 }
 
 /* 目盛りは秒で数える。ラベルの間隔は 72px 以上、補助線の間隔は 14px 以上 */
-const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600];
 function tickPlan(ppm) {
   const pps = ppm / 60;
-  const major = TICK_STEPS.find((s) => s * pps >= 72) || 3600;
+  const major = TICK_STEPS.find((s) => s * pps >= 72) || 21600;
   const subs = TICK_STEPS.filter((s) => s < major && major % s === 0 && s * pps >= 14);
   return { major, minor: subs.length ? subs[0] : 0 };
 }
@@ -519,9 +664,10 @@ function renderStudio() {
   const sel = state.sel.studio && state.sel.studio.kind === 'clip' && state.sel.studio.run === state.runId && state.sel.studio.trial === state.trial ? state.sel.studio : null;
   const selClip = sel ? clipByKey(tm, sel.key) : null;
 
-  const tr = curTrace();
+  const tr = curTrace(), rv = curRunView();
+  const days = new Map(tm.rows.map((r) => [r.id, dayOf(rv, tm.trial, r.id)]));
   heads.innerHTML = '<div class="tl-corner"></div>' + (tr ? '<div class="mk-h">関わる手</div>' : '') + tm.rows.map((r) =>
-    '<div class="th" aria-current="' + !!(selClip && selClip.row === r.id) + '"' + (r.tip ? ' title="' + esc(r.tip) + '"' : '') + '><svg class="i ti" aria-hidden="true"><use href="#' + r.icon + '"/></svg><div><div class="nm">' + esc(r.name) + (r.dFail > 0 ? si('i-warn', 'c-hot', 'デスクトップの操作の失敗 ' + r.dFail + ' 件') : '') + '</div><div class="sub">' + esc(r.sub) + '</div></div></div>').join('');
+    '<div class="th' + (days.get(r.id) ? ' dl' : '') + '" aria-current="' + !!(selClip && selClip.row === r.id) + '"' + (r.tip ? ' title="' + esc(r.tip) + '"' : '') + '><svg class="i ti" aria-hidden="true"><use href="#' + r.icon + '"/></svg><div><div class="nm">' + esc(r.name) + (r.dFail > 0 ? si('i-warn', 'c-hot', 'デスクトップの操作の失敗 ' + r.dFail + ' 件') : '') + '</div><div class="sub">' + esc(r.sub) + '</div></div></div>').join('');
   tl.style.width = W + 'px';
 
   const plan = tickPlan(ppm);
@@ -544,33 +690,70 @@ function renderStudio() {
   const lanes = tm.rows.map((r) => {
     let prevEnd = -Infinity;
     const shown = visibleClips(tm, r.clips, ppm, sel && sel.key);
-    const env = r.id === 'env';
+    const env = r.id === 'env', day = days.get(r.id);
+    // 手の記号: その手の時間のうち、いちばん長くしていたこと
+    const actOf = new Map();
+    for (const a of day ? day.acts : []) for (const n of a.steps) if (!actOf.has(n) || actOf.get(n).to - actOf.get(n).from < a.to - a.from) actOf.set(n, a);
     const items = shown.map((c, j) => {
       const left0 = pxOf(c.t);
-      const lastT = c.kind === 'group' ? c.members[c.members.length - 1].t : c.t;
+      const last = c.kind === 'group' ? c.members[c.members.length - 1] : c, lastT = last.t;
       const nextLeft = shown[j + 1] ? pxOf(shown[j + 1].t) : pxOf(lastT) + (env ? 90 : 60);
       const minW = c.sev ? 18 : (env ? 40 : 2);
       // Actor の手は本当の時刻の位置に置く（前の手に押されて右へずれると「いつ」が読めなくなる）。
       // 印の付いた手は幅を取り、後ろの細い手に重ねて描く。Environment は数が少ないので重ならないよう右へ送る
       const left = env ? Math.max(left0, prevEnd + 2) : left0;
       const gap = nextLeft - left;
-      const w = Math.max(minW, gap >= 8 ? gap - 2 : gap - 1);
+      // かかった時間が記録にある手は、その長さで描く
+      const w = Math.max(minW, last.to > c.t || (tm.paced && !env) ? pxOf(last.to) - left - 2 : gap >= 8 ? gap - 2 : gap - 1);
       prevEnd = left + w;
       return { c, left, w };
     });
     const html = items.map(({ c, left, w }) => {
-      const grp = c.kind === 'group';
-      const cls = 'clip' + (r.id === 'env' ? ' env' : '') + (c.idle ? ' idle' : '') + (grp ? ' grp' : '') + (c.sev ? ' has-sev' : '') + (tr && (grp ? c.members.some((m) => tr.keys.includes(m.key)) : tr.keys.includes(c.key)) ? ' mk' : '') + (c.variant ? ' ' + c.variant : '') + (w < 20 ? ' tiny' : w < 34 ? ' xs' : w < 66 ? ' sm' : '');
+      const grp = c.kind === 'group', act = grp ? null : actOf.get(c.step);
+      const cls = 'clip' + (r.id === 'env' ? ' env' : '') + ((act ? act.act === 'wait' : c.idle) ? ' idle' : '') + (grp ? ' grp' : '') + (c.sev ? ' has-sev' : '') + (tr && (grp ? c.members.some((m) => tr.keys.includes(m.key)) : tr.keys.includes(c.key)) ? ' mk' : '') + (c.variant ? ' ' + c.variant : '') + sizeClass(w);
       const sev = sevIcon(c.sev);
       return '<button type="button" class="' + cls + '" data-clip="' + esc(c.key) + '"' + (grp ? ' data-n="' + c.members.length + '"' : '') + ' aria-current="' + !!(sel && sel.key === c.key) + '" style="left:' + left.toFixed(1) + 'px;width:' + w.toFixed(1) + 'px" title="' + esc(clipTip(c)) + '">' +
-        sev + '<svg class="si k" aria-hidden="true"><use href="#' + c.icon + '"/></svg>' +
-        (grp ? '<span class="lbl">待つ・見回り</span><span class="n">×' + c.members.length + '</span>' : '<span class="lbl">' + esc(c.label) + '</span>') + '</button>';
+        sev + si(act ? ACT[act.act][1] : c.icon, 'k' + (act ? ' k-' + act.act : '')) +
+        (grp ? '<span class="lbl">待つ・見回り</span><span class="n">×' + c.members.length + '</span>' : '<span class="lbl">' + esc((act && act.title) || c.label) + '</span>') + '</button>';
     }).join('');
-    return '<div class="lane">' + grid + html + '</div>';
+    if (!day) return '<div class="lane">' + grid + html + '</div>';
+    return '<div class="lane dl">' + grid + html + '<div class="over">' + restHtml(day, tm.start, tm.end) + strainSvg(day, tm.start, tm.end) + upsHtml(day, tm.start, tm.end) + '</div></div>';
   }).join('');
 
-  tl.innerHTML = ruler + (tr ? marksHtml(tm, tr, pxOf) : '') + lanes + '<div class="playhead"></div>';
+  tl.innerHTML = ruler + (tr ? marksHtml(tm, tr, pxOf) : '') + lanes + flowsHtml(tm, tr, days, pxOf, W) + '<div class="playhead"></div>';
+  tl.classList.toggle('go', state.fresh);
+  if (state.fresh) flyMail(tl);
+  state.fresh = false;
   updatePlayhead(false);
+}
+
+/** 人から人への連絡。見ていない連絡は、相手の手前で止まる */
+function flowsHtml(tm, tr, days, pxOf, W) {
+  const at = new Map();
+  let y = 34 + (tr ? 24 : 0);
+  for (const r of tm.rows) { const tall = !!days.get(r.id); at.set(r.id, y + (tall ? 34 : 24)); y += (tall ? 74 : 48) + 6; }
+  let paths = '', ends = '';
+  for (const m of tm.messages) {
+    if (!at.has(m.from) || !at.has(m.to)) continue;
+    const x0 = pxOf(m.at), y0 = at.get(m.from), y1 = at.get(m.to), dir = y1 > y0 ? 1 : -1, miss = m.seen == null;
+    const x1 = miss ? Math.min(x0 + 26, W - 10) : pxOf(m.seen), a = y0 + 17 * dir, b = miss ? y0 + (y1 - y0) * 0.5 : y1 - 17 * dir;
+    const on = tr && m.facts.some((f) => tr.facts.has(f));
+    paths += '<path class="' + (miss ? 'miss' : '') + (on ? ' on' : '') + '" d="M' + [x0, a].join(' ') + 'C' + [x0, a + (b - a) * 0.6, x1, a + (b - a) * 0.4, x1, b].map((v) => v.toFixed(1)).join(' ') + '"/>';
+    if (miss) ends += '<span class="fl-i miss" style="left:' + x1.toFixed(1) + 'px;top:' + b.toFixed(1) + 'px" title="' + esc(personOf(curRunView(), m.to).name + ' · 見ていない · ' + trunc(m.text, 60)) + '">' + si('k-eyeoff', 'c-over', '見ていない') + '</span>';
+  }
+  return paths ? '<svg class="flow" width="' + W + '" height="10" aria-hidden="true">' + paths + '</svg>' + ends : '';
+}
+/** 開いた時に 1 回だけ、連絡が相手へ届くところを見せる。課題から開いた時は、その課題の連絡だけ */
+function flyMail(tl) {
+  if (calm()) return;
+  const on = [...tl.querySelectorAll('.flow path.on')];
+  (on.length ? on : [...tl.querySelectorAll('.flow path')]).slice(0, 12).forEach((el, i) => {
+    const len = el.getTotalLength(), e = document.createElement('span');
+    const frames = Array.from({ length: 13 }, (_, k) => { const q = el.getPointAtLength((len * k) / 12); return { transform: 'translate(' + q.x + 'px,' + q.y + 'px)', opacity: k === 12 ? 0 : 1 }; });
+    e.className = 'fl-i'; e.style.cssText = 'left:0;top:0'; e.innerHTML = si('i-mail', '');
+    tl.appendChild(e);
+    e.animate(frames, { duration: 900, delay: 300 + i * 220, easing: 'cubic-bezier(.65,0,.25,1)', fill: 'both' }).onfinish = () => e.remove();
+  });
 }
 
 /* 困りごとから開いたとき: 題を時間軸の上に出し、関わる手に番号と色を付ける */
@@ -585,7 +768,7 @@ function renderTrace() {
   $('viewStudio').classList.toggle('tracing', !!tr);
   if (!tr) { el.innerHTML = ''; return; }
   const p = tracePos(tr), n = tr.keys.length;
-  el.innerHTML = sevIcon(tr.sev) + '<span class="tr-t" title="' + esc(tr.title) + '">' + esc(tr.title) + '</span><span class="dr-sp"></span>' +
+  el.innerHTML = tr.icon + '<span class="tr-t" title="' + esc(tr.title) + '">' + esc(tr.title) + '</span><span class="dr-sp"></span>' +
     '<button type="button" class="tbtn" data-trace="-1"' + (traceTarget(tr, -1) == null ? ' disabled' : '') + '>前の手</button><span class="tr-n tnum">' + (p < 0 ? '—' : p + 1) + ' / ' + n + '</span>' +
     '<button type="button" class="tbtn" data-trace="1"' + (traceTarget(tr, 1) == null ? ' disabled' : '') + '>次の手</button><button type="button" class="ib" data-trace="0" title="閉じる"><svg class="i"><use href="#i-close"/></svg></button>';
 }
@@ -647,42 +830,49 @@ function renderTransport() {
 /* ================= render: analyze ================= */
 function causeChip(c) { return '<span class="cause-chip">' + esc(CAUSE_LABEL[c] || c || '') + '</span>'; }
 function clusterSev(c) { return c.severity === 'high' && c.cause !== 'simulation_artifact' ? 'error' : (c.severity === 'low' ? null : 'warn'); }
-/** 回数の書き方は 1 つ:「4 回中 1 回（3 回は場面まで進まず）」。分母はいつも流した回数。missed を渡すと、進まなかった回を回数でなくその番号で書く */
-const rateParts = (c, missed) => {
-  const rest = [c.not_reached ? (missed || c.not_reached + ' 回') + 'は場面まで進まず' : '', c.unknown ? c.unknown + ' 回は不明' : ''].filter(Boolean).join('、');
+/** 回数の書き方は 1 つ:「4 回中 1 回（3 回は場面まで進まず）」。分母はいつも流した回数 */
+const rateParts = (c) => {
+  const rest = [c.not_reached ? c.not_reached + ' 回は場面まで進まず' : '', c.unknown ? c.unknown + ' 回は不明' : ''].filter(Boolean).join('、');
   return [(c.n + (c.not_reached || 0) + (c.unknown || 0)) + ' 回中 ' + c.k + ' 回', rest ? '（' + rest + '）' : ''];
 };
 const rateTxt = (c) => rateParts(c).join('');
 /** その回で起きたか: 起きた・起きず・進まず（場面まで進まず）・不明。記録に無ければ空 */
 const OUTCOME = { occurred: '起きた', not_occurred: '起きず', not_reached: '進まず', unknown: '不明' };
 const outcomeOf = (c, n) => ((c.trials || []).includes(n) ? 'occurred' : ((c.rechecks || []).find((x) => x.trial === n) || {}).result || '');
-/** Analyze の回数: 全部の回で起きたのでなければ、起きた回と、場面まで進まなかった回の番号も出す */
-function rateNoHtml(c) {
-  const nos = (ns) => ns.map((n) => '#' + n).join(' ');
-  const missed = nos((c.rechecks || []).filter((x) => x.result === 'not_reached').map((x) => x.trial));
-  const [head, rest] = rateParts(c, missed && missed + ' ');
-  const all = c.k === c.n + (c.not_reached || 0) + (c.unknown || 0);
-  return '<span class="rt"><span>' + head + (all || !(c.trials || []).length ? '' : '<span class="no">' + nos(c.trials) + '</span>') + '</span>' + (rest ? '<small>' + rest + '</small>' : '') + '</span>';
-}
 const rateHtml = (c) => '<span class="rt">' + rateParts(c).map((x, i) => (i ? (x ? '<small>' + x + '</small>' : '') : x)).join('') + '</span>';
 
-function specStatusHtml(s) {
-  if (!s) return '<span class="sp-res">—</span>';
-  if (s.status === 'adopted') return '<span class="sp-res">' + si('i-warn', 'c-hot') + 'テストあり</span>';
-  if (s.status === 'rejected') return '<span class="sp-res">' + si('i-minus', 'c-keep') + '不採用</span>';
-  if (s.status === 'written') return '<span class="sp-res">' + si('i-minus', 'c-keep') + '未確認</span>';
-  return '<span class="sp-res">' + si('i-err', 'c-over') + '作れず</span>';
-}
 
 function analyzeKpis(a) {
   const items = [
     ['完了', a.completed + '/' + a.n, '', '完了率 ' + pct(a.completion_rate) + '%'],
-    ['完了時間（中央値）', a.completion_min_median == null ? '—' : String(Math.round(a.completion_min_median * 10) / 10), a.completion_min_median == null ? '' : '分', '仮想の分'],
-    ['エラー率', pct(a.app_error_rate), '%', 'HTTP/JS エラー ' + a.app_errors + ' ÷ ブラウザー操作 ' + a.browser_ops],
-    ['対象外の逸脱率', pct(a.outside_target_rate), '%', '対象外 URL への移動 ÷ ブラウザー操作'],
-  ];
+    a.completion_min_median == null ? null : ['完了時間（中央値）', String(Math.round(a.completion_min_median * 10) / 10), '分', '仮想の分'],
+    a.app_error_rate == null ? null : ['エラー率', pct(a.app_error_rate), '%', 'HTTP/JS エラー ' + a.app_errors + ' ÷ ブラウザー操作 ' + a.browser_ops],
+    a.outside_target_rate == null ? null : ['対象外の逸脱率', pct(a.outside_target_rate), '%', '対象外 URL への移動 ÷ ブラウザー操作'],
+  ].filter(Boolean);
   return '<div class="kpis">' + items.map(([k, v, u, d]) => '<div class="kpi"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '<small>' + esc(u) + '</small></div><div class="d"><span>' + esc(d) + '</span></div></div>').join('') + '</div>';
 }
+
+const selIssue = () => { const s = state.sel.analyze; return s && s.kind === 'issue' ? issueById(curRunView(), s.id) : null; };
+function pickIssue(id) {
+  state.sel.analyze = { kind: 'issue', id };
+  state.open.analyze = true; state.clause = null; state.issueTab = 'ev';
+  renderAnalyze(); renderDrawer();
+}
+/** 広い画面では、一覧を開いた時に一番上の課題の根拠まで見せる */
+function openFirstIssue() {
+  if (window.innerWidth <= 719 || state.sel.analyze) return;
+  const first = issueView(curRunView()).issues[0];
+  if (first) { state.sel.analyze = { kind: 'issue', id: first.id }; state.open.analyze = true; state.clause = null; }
+}
+function issueRow(rv, is, no) {
+  const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id;
+  return '<div class="fr-row is" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '"><span class="no tnum">' + no + '</span>' + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + '</span>' +
+    '<span class="ps">' + (is.actor ? whoHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + si(SIZE_ICON[is.size.of], '') + esc(sizeTxt(is.size)) + '</span>' +
+    (is.refs.length ? '<button type="button" class="ib" data-jump-is="' + esc(is.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button>' : '<span></span>') + '</div>';
+}
+const allAsks = (rv) => issueView(rv).issues.flatMap((is) => is.asks.map((a) => ({ ...a, is })));
+/** 人ごとの質問を、そのまま貼れる文字にする */
+const asksText = (rv) => askGroups(allAsks(rv)).map(([to, list]) => { const p = personOf(rv, to); return p.name + (p.role ? '（' + p.role + '）' : '') + '\n' + list.map((a) => '- ' + a.text).join('\n'); }).join('\n\n');
 
 function renderAnalyze() {
   const el = $('anBody');
@@ -691,37 +881,29 @@ function renderAnalyze() {
   if (!rv) { el.innerHTML = '<div class="tl-note">' + (state.err ? esc('読めなかった: ' + state.err) : '読み込み中…') + '</div>'; return; }
   const entry = runEntry(state.runId);
   const an = rv.analysis;
-  const head = '<div class="cmp-head"><span class="fr-title">Analyze</span><span class="meta">' + esc(state.runId) + (entry && entry.world ? ' · ' + esc(entry.world + ' / ' + entry.scenario) : '') + '</span></div>';
   const failed = (rv.judge?.trials || []).filter(t => t.status === 'failed' || t.llm?.error);
   const groupingFailed = rv.judge?.llm?.error;
-  if (groupingFailed || failed.length || !an) {
+  const head = (tools) => '<div class="cmp-head an"><span class="fr-title">Analyze</span><span class="meta">' + esc(state.runId) + (entry && entry.world ? ' · ' + esc(entry.world + ' / ' + entry.scenario) : '') + '</span><span class="sp"></span>' + tools + '</div>';
+  if (groupingFailed || failed.length || !an || !an.issues) {
     const isTrial = entry && entry.kind === 'trial';
     const busy = state.job && state.job.status === 'running';
-    el.innerHTML = head + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '判定できなかった（試行のまとめ・割合の見直し）' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : 'この Run はまだ分析していない') + '</div>' +
+    el.innerHTML = head('') + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '判定できなかった（試行のまとめ・割合の見直し）' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : an ? 'この分析には課題が入っていない' : 'この Run はまだ分析していない') + '</div>' +
       '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>' +
-      (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>' +
-      (!groupingFailed && !failed.length && rv.digest ? '<div class="sec"><div class="fr-head"><span class="fr-title">Digest</span></div><div class="digest">' + esc0(rv.digest) + '</div></div>' : '');
+      (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>';
     return;
   }
-  const clusters = an.clusters || [];
-  const sel = state.sel.analyze && state.sel.analyze.kind === 'cluster' ? state.sel.analyze.id : null;
-  const specList = (an.specs && an.specs.specs) || (rv.specs.results && rv.specs.results.specs) || [];
-  const specOf = (cid) => specList.find((s) => s.cluster === cid);
-  const rows = clusters.map((c) =>
-    '<div class="fr-row an" role="button" tabindex="0" data-cl="' + esc(c.id) + '" aria-current="' + (sel === c.id) + '" title="' + esc(c.title) + '">' +
-    (sevIcon(clusterSev(c)) || '<span></span>') + '<span class="nm">' + esc(c.title) + '</span>' + '<span class="cause">' + esc(causeText(c.cause)) + '</span>' + specStatusHtml(specOf(c.id)) +
-    '<span class="rr">' + rateNoHtml(c) + '</span>' +
-    '<button type="button" class="ib" data-jump-cl="' + esc(c.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>').join('');
-  const files = Object.keys(rv.specs.files || {});
-  if (!state.anSpec || !files.includes(state.anSpec)) state.anSpec = files[0] || null;
-  const specSec = files.length
-    ? '<div class="sec"><div class="fr-head"><span class="fr-title">Playwright spec</span><div class="chips">' +
-      files.map((f) => '<button type="button" class="chip" data-spec="' + esc(f) + '" aria-pressed="' + (f === state.anSpec) + '">' + esc(f.replace('.spec.ts', '')) + '</button>').join('') +
-      '</div></div><div class="digest">' + esc0(rv.specs.files[state.anSpec] || '') + '</div></div>'
-    : '<div class="sec"><div class="fr-head"><span class="fr-title">Playwright spec</span></div><div class="note-line">' + si('i-minus', 'c-keep') + 'spec は作っていない（analyze --specs write|run）</div></div>';
-  el.innerHTML = head + analyzeKpis(an.aggregate) +
-    '<div class="sec"><div class="fr-head"><span class="fr-title">Friction</span><span class="meta">' + clusters.length + ' 件 · 再現率 k/N</span></div><div class="fr-list">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '摩擦は拾われなかった</div>') + '</div></div>' +
-    '<div class="sec"><div class="fr-head"><span class="fr-title">Digest</span></div><div class="digest">' + esc0(rv.digest || '（digest.md が無い）') + '</div></div>' + specSec;
+  const all = issueView(rv).issues, count = (k) => all.filter((x) => x.kind === k).length;
+  if (state.kind !== 'all' && !count(state.kind)) state.kind = 'all';
+  const asks = allAsks(rv), ask = state.pane === 'ask' && asks.length > 0;
+  const chip = (k, icon, name, n) => '<button type="button" class="chip" data-kind="' + k + '" aria-pressed="' + (state.kind === k) + '">' + icon + name + ' ' + n + '</button>';
+  const tools = (ask ? '<button type="button" class="btn" data-act="copy-asks"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>'
+    : all.length ? '<div class="chips">' + chip('all', '', 'すべて', all.length) + Object.keys(ISSUE_KIND).filter(count).map((k) => chip(k, kindIcon(k), ISSUE_KIND[k][0], count(k))).join('') + '</div>' : '') +
+    (asks.length ? '<div class="seg" role="tablist"><button type="button" role="tab" data-pane="list" aria-selected="' + !ask + '">課題 ' + all.length + '</button><button type="button" role="tab" data-pane="ask" aria-selected="' + ask + '">' + si('i-say', '') + '聞くこと ' + asks.length + '</button></div>' : '');
+  const rows = all.map((is, i) => (state.kind === 'all' || is.kind === state.kind ? issueRow(rv, is, i + 1) : '')).join('');
+  const body = ask
+    ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" title="' + esc(a.is.title) + '">' + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
+    : '<div class="fr-list">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate);
+  el.innerHTML = head(tools) + body;
 }
 
 /* ================= render: compare ================= */
@@ -765,7 +947,6 @@ async function waitJob(id) {
 
 const METRIC = {
   retries_total: { label: 'やり直し（合計）', unit: '回', fmt: String, d: (d) => d },
-  burden: { label: '手間と疲れ', unit: '分', fmt: (v) => String(Math.round(v)), d: (d) => Math.round(d * 10) / 10 },
   completion_rate: { label: '完了率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
   completion_min_median: { label: '完了時間（中央値）', unit: '分', fmt: (v) => (v == null ? '—' : String(Math.round(v * 10) / 10)), d: (d) => Math.round(d * 10) / 10 },
   app_error_rate: { label: 'エラー率', unit: '%', fmt: (v) => pct(v), d: (d) => Math.round(d * 100) },
@@ -802,6 +983,35 @@ function decisionHtml(d) {
 const rowTitle = (f) => (f.b ? f.b.title : f.a.title);
 const rowCause = (f) => (f.b || f.a).cause;
 
+/* --- 天秤: 手間と疲れの重い方へ傾く。横に、効いた順の理由と両側の値 --- */
+const WEIGH = {
+  read: ['読む時間', 'i-eye'], type: ['書く時間', 'i-type'], copy: ['書き写す時間', 'i-copy'], operate: ['操作する時間', 'i-click'], speak: ['話す時間', 'i-say'], away: ['席を離れる時間', 'k-walk'],
+  stretch: ['続けて働いた時間', 'i-wait'], late: ['18 時を過ぎた仕事', 'k-late'], long_day: ['1 日の長さ', 'k-strain'], interrupt: ['割り込み', 'i-event'], due: ['締め切り', 'i-flag'],
+};
+function weighHtml(b) {
+  const heavy = b.verdict === 'a' ? 'A' : b.verdict === 'b' ? 'B' : null, deg = heavy ? (heavy === 'A' ? -9 : 9) : 0;
+  const text = heavy ? heavy + ' のほうが重い' : b.verdict === 'same' ? '重さに差は無い' : '差があるとは言えない';
+  const pan = (x, n) => '<g class="pan" style="transform-origin:' + x + 'px 52px"><path' + (heavy === n ? ' class="heavy"' : '') + ' d="M' + x + ' 52l-34 62h68zM' + (x - 40) + ' 114h80a40 22 0 0 1-80 0"/><text x="' + x + '" y="106">' + n + '</text></g>';
+  const top = Math.max(0, ...b.rows.map((r) => r.share || 0));
+  const val = (v, r) => (r.unit === 'min' ? minTxt(v) : Math.round(v * 10) / 10 + (r.of === 'due' ? ' つ' : ' 回'));
+  const rows = b.rows.map((r, i) => '<div class="wr' + (top && !r.share ? ' off' : '') + '">' + si(WEIGH[r.of][1], '') + '<span class="nm">' + WEIGH[r.of][0] + '</span><span class="a">' + val(r.a, r) + '</span><span class="ar">' + si('i-jump', '') + '</span><span class="bv">' + val(r.b, r) + '</span><span class="bw">' +
+    (r.share ? '<div class="b" role="img" aria-label="影響 ' + Math.round(r.share * 100) + '%" style="width:' + ((r.share / top) * 100).toFixed(1) + '%;--i:' + i + '"></div>' : '') + '</span></div>').join('');
+  return '<div class="weigh"><div class="scale" style="--deg:' + deg + 'deg"><svg viewBox="0 0 320 200" role="img" aria-label="' + text + '"><path d="M160 40v140M120 182h80"/><g class="beam"><path d="M66 52L160 44l94 8"/>' + pan(66, 'A') + pan(254, 'B') + '</g><circle cx="160" cy="44" r="5"/></svg><div class="vd">' + text + '</div></div>' +
+    (rows ? '<div><div class="wr h"><span></span><span></span><span>A</span><span></span><span>B</span><span>' + (top ? '影響' : '') + '</span></div>' + rows + '</div>' : '') + '</div>';
+}
+/** 同じ人の 1 日を、A と B で上下に並べる。どちらも、記録のある最初の回。疲れの高い人から並べる */
+function twoDays(cm) {
+  const A = runCache.get(cm.a), B = runCache.get(cm.b), first = (rv, id) => issueView(rv).days.find((d) => d.actor === id);
+  const peak = (d) => Math.max(1, ...d.strain.map((p) => p.v));
+  const list = [...new Set(issueView(A).days.map((d) => d.actor))].map((id) => ({ id, a: first(A, id), b: first(B, id) })).filter((x) => x.b && (x.a.acts.length || x.b.acts.length)).sort((x, y) => Math.max(peak(y.a), peak(y.b)) - Math.max(peak(x.a), peak(x.b)));
+  if (!list.length) return '';
+  const cur = list.find((x) => x.id === state.cmpWho) || list[0], acts = cur.a.acts.concat(cur.b.acts);
+  const from = Math.floor(Math.min(...acts.map((x) => x.from)) / HOUR) * HOUR, to = Math.max(from + HOUR, Math.ceil(Math.max(...acts.map((x) => x.to)) / HOUR) * HOUR);
+  const w = Math.max(200, Math.min(1056, $('viewCompare').clientWidth - 64) - 28);
+  return '<div class="two"><div class="fr-head"><span class="fr-title">1 日</span><div class="chips">' + list.map((x) => '<button type="button" class="chip" data-who="' + esc(x.id) + '" aria-pressed="' + (x === cur) + '">' + whoHtml(A, x.id) + '</button>').join('') + '</div></div>' +
+    [['A', cur.a], ['B', cur.b]].map(([n, d]) => '<div class="tw"><span>' + n + '</span>' + dayLane(d, from, to, w, true) + '</div>').join('') + '<div class="tw"><span></span>' + rulerHtml(from, to, w) + '</div></div>';
+}
+
 function renderCompare() {
   const runs = analyzedRuns();
   const optOf = (r) => '<option value="' + esc(r.id) + '">' + esc(r.id + (r.scenario ? ' · ' + r.scenario : '') + ' · N=' + r.n) + '</option>';
@@ -811,18 +1021,15 @@ function renderCompare() {
   if (state.cmpB) $('selB').value = state.cmpB;
   const body = $('cmpBody');
   if (runs.length < 2) {
-    $('cmpMeta').textContent = '';
     body.innerHTML = '<div class="empty"><div class="t">比べる Run が足りない</div><div>分析済みの Run（Analyze を通したもの）が 2 つ要る。いまは ' + runs.length + ' つ。</div></div>';
     return;
   }
-  if (state.cmpA === state.cmpB) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">同じ Run どうしは比べない</div><div>Run A と Run B を別のものにする。</div></div>'; return; }
+  if (state.cmpA === state.cmpB) { body.innerHTML = '<div class="empty"><div class="t">同じ Run どうしは比べない</div><div>Run A と Run B を別のものにする。</div></div>'; return; }
   const c = curCmp();
-  if (!c) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="tl-note">読み込み中…</div>'; return; }
-  if (c.creating) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">この組の比較はまだ無い</div><div>' + si('i-runs', 'c-keep') + ' compare を作っている（原因の種類・画面・要素で突き合わせる）…</div></div>'; return; }
-  if (c.error) { $('cmpMeta').textContent = ''; body.innerHTML = '<div class="empty"><div class="t">比較を出せなかった</div><div>' + esc(c.error) + '</div></div>'; return; }
+  if (!c) { body.innerHTML = '<div class="tl-note">読み込み中…</div>'; return; }
+  if (c.creating) { body.innerHTML = '<div class="empty"><div class="t">この組の比較はまだ無い</div><div>' + si('i-runs', 'c-keep') + ' compare を作っている（原因の種類・画面・要素で突き合わせる）…</div></div>'; return; }
+  if (c.error) { body.innerHTML = '<div class="empty"><div class="t">比較を出せなかった</div><div>' + esc(c.error) + '</div></div>'; return; }
   const cm = c.compare;
-  const methodLabel = cm.match && cm.match.method === 'cause+llm' ? '原因（規則＋LLM）' : cm.match && cm.match.method === 'cause' ? '原因（規則）' : cm.match && cm.match.method === 'title' ? '題の一致' : 'LLM';
-  $('cmpMeta').textContent = c.id + ' · 突き合わせ: ' + methodLabel;
   const decision = cm.decision ? decisionHtml(cm.decision) : '';
   const more = (n) => n === undefined ? '' : n === null ? '（各100回でも判断は難しい）' : '（目安はあと各' + n + '回）';
   const goalCount = (g) => g.n ? g.k + '/' + g.n + '（' + pct(g.k / g.n) + '%）' : '記録なし';
@@ -832,7 +1039,7 @@ function renderCompare() {
   }).join('');
   const kp = Object.keys(METRIC).map((name) => {
     const m = (cm.metrics || []).find((x) => x.name === name);
-    if (!m) return '';
+    if (!m || (m.a == null && m.b == null)) return '';
     const def = METRIC[name];
     const d = m.delta == null ? null : def.d(m.delta);
     // 色と矢印は、ばらつきを踏まえても差があると言える数にだけ付ける
@@ -856,11 +1063,14 @@ function renderCompare() {
     const ch = !canCompareRates(f) || f.rate_change == null ? '—' : sgn(Math.round(f.rate_change * 100)) + 'pt';
     const rr = sideHtml(f, 'a') + '<span class="ar">→</span>' + sideHtml(f, 'b') + '<span class="rc">' + ch + (more(f.more_runs) ? '<small>' + more(f.more_runs) + '</small>' : '') + '</span>';
     const sev = r.st === 'resolved' || r.st === 'fixed' ? '' : sevIcon(clusterSev(f.b || f.a));
+    const from = f.b || f.a, is = issueView(runCache.get(f.b ? cm.b : cm.a)).issues.find((x) => x.cluster === from.id);
     const tip = STATUS[r.st].label + (f.a ? ' · A: ' + f.a.title : '') + (f.b ? ' · B: ' + f.b.title : '');
-    return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-current="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="sv">' + sev + '</span><span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc(causeText(rowCause(f))) + '</span>' +
+    return '<div class="fr-row cp" role="button" tabindex="0" data-fr="' + r.i + '" aria-current="' + (sel === r.i) + '" title="' + esc(tip) + '">' + stIcon(r.st) + '<span class="sv">' + (is ? kindIcon(is.kind) : sev) + '</span><span class="nm">' + esc(rowTitle(f)) + '</span><span class="cause">' + esc((is && is.work) || causeText(rowCause(f))) + '</span>' +
       '<span class="rr">' + rr + '</span><button type="button" class="ib" data-jump-fr="' + r.i + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button></div>';
   }).join('');
-  body.innerHTML = decision + recheck + goals + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">Friction</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">課題は挙がりませんでした</div>') + '</div>';
+  body.classList.toggle('go', state.fresh);
+  state.fresh = false;
+  body.innerHTML = (cm.burden && cm.burden.rows ? weighHtml(cm.burden) : '') + twoDays(cm) + decision + recheck + goals + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">課題</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">課題は挙がりませんでした</div>') + '</div>';
 }
 
 /* ================= 根拠（Analyze / Compare の引き出し） ================= */
@@ -895,7 +1105,6 @@ async function evidenceOf(runId, cid) {
 function selEvidenceKey() {
   const s = state.sel[state.mode];
   if (!s) return null;
-  if (state.mode === 'analyze' && s.kind === 'cluster') return [state.runId, s.id];
   if (state.mode === 'compare' && s.kind === 'friction') {
     const c = curCmp();
     const f = c && c.compare && c.compare.frictions[s.i];
@@ -903,6 +1112,69 @@ function selEvidenceKey() {
     return f.b ? [c.compare.b, f.b.id] : [c.compare.a, f.a.id];
   }
   return null;
+}
+
+/** 課題の、記録の中の場所。評価役の根拠（evidenceOf）と同じ形にして、Detail・JSONL・Studio への移動で同じ道を使う */
+async function issueEvidence(runId, id, trial) {
+  const key = runId + '|' + id + '|' + (trial || '');
+  if (evCache.has(key)) return evCache.get(key);
+  const rv = await loadRun(runId), is = issueById(rv, id), ref = is && (trial ? is.refs.find((r) => r.trial === trial) : is.refs[0]);
+  let out = { missing: true };
+  if (ref) {
+    const tm = await loadTrial(runId, ref.trial);
+    const found = new Set(ref.facts.map((x) => tm.factById.get(x)).filter(Boolean));
+    for (const s of ref.steps) { const c = tm.stepMap.get(s); if (c && !c.facts.some((f) => found.has(f))) c.facts.filter((f) => f.o.type === 'action_result').forEach((f) => found.add(f)); }
+    const facts = [...found].sort((a, b) => a.o.t - b.o.t), step = ref.steps[0];
+    out = { runId, issue: is, cluster: clusterOfIssue(rv, is), finding: { steps: ref.steps }, trial: ref.trial, facts, tm, t: step == null && facts.length ? facts[0].o.t : null, step, missing: false };
+  }
+  evCache.set(key, out);
+  return out;
+}
+/** 評価役のまとまりから来た課題なら、そのまとまり（見直しで分かった、起きなかった回も引ける）。ほかは課題そのものが回を持つ */
+const clusterOfIssue = (rv, is) => (is.cluster && ((rv.analysis && rv.analysis.clusters) || []).find((c) => c.id === is.cluster)) || is;
+
+/** 引き出しに出す課題。Compare では、選んだ行のまとまりから来た課題 */
+function drawerIssue() {
+  if (state.mode === 'analyze') { const is = selIssue(); return is ? { rv: curRunView(), is } : null; }
+  const k = state.mode === 'compare' ? selEvidenceKey() : null, rv = k && runCache.get(k[0]);
+  const is = rv && issueView(rv).issues.find((x) => x.cluster === k[1]);
+  return is ? { rv, is } : null;
+}
+let drawnIssue = '';
+function renderIssue({ rv, is }, again) {
+  const key = [rv.id, is.id, state.clause, state.issueTab, state.mode, $('drBody').clientWidth].join('|');
+  if (key === drawnIssue && !again) return;
+  const body = $('drBody'), tab = state.issueTab;
+  body.dataset.show = tab;
+  if (tab === 'ev' || tab === 'next') {
+    drawnIssue = key;
+    const e = is.evidence, rule = e && e.type === 'rule' ? issueView(rv).rules.find((r) => r.doc === e.doc) : null;
+    const clause = state.clause && rule ? rule.clauses.find((c) => c.id === state.clause) : null, asks = (clause && clause.asks) || is.asks;
+    body.innerHTML = '<div class="pane ev"><div class="lab">根拠<button type="button" class="ib" data-act="again" title="もう一度"><svg class="i"><use href="#i-runs"/></svg></button></div><div class="fig go" id="fig"></div></div>' +
+      (asks.length ? '<div class="pane next"><div class="lab">次に聞くこと</div>' + askGroups(asks).map(([to, list]) => '<div class="blk">' + whoHead(rv, to) + list.map((a) => '<div class="ask-row">' + si('i-say', 'c-keep') + '<span>' + esc(a.text) + '</span></div>').join('') + '</div>').join('') + '</div>' : '');
+    const fig = $('fig');
+    fig.innerHTML = e ? FIG[e.type](rv, is, e, fig.clientWidth) : '';
+    return;
+  }
+  const ev = is.cluster ? evCache.get(rv.id + '|' + is.cluster) : evCache.get(rv.id + '|' + is.id + '|');
+  if (!ev) {
+    body.innerHTML = '<div class="pane"><div class="tl-note">読み込み中…</div></div>';
+    const pk = 'is|' + rv.id + '|' + is.id;
+    if (!pending.has(pk)) { pending.add(pk); (is.cluster ? evidenceOf(rv.id, is.cluster) : issueEvidence(rv.id, is.id)).then(() => { pending.delete(pk); renderDrawer(); }, () => { pending.delete(pk); }); }
+    return;
+  }
+  drawnIssue = key;
+  if (is.cluster) { body.innerHTML = evidenceDrawer(ev, is.title, tab).html; return; }
+  if (ev.missing) { body.innerHTML = '<div class="pane"><div class="tl-note">この課題の記録が見つからない。</div></div>'; return; }
+  body.innerHTML = tab === 'detail'
+    ? '<div class="pane"><div class="lab">Fact</div>' + kvHtml([['回数', is.n + ' 回中 ' + is.trials.length + ' 回' + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + factLines(ev.facts) + '</div>'
+    : '<div class="pane"><div class="file-lab">' + esc(rv.id + '/' + (rv.trials.length > 1 ? 'trial-' + p2(ev.trial) + '/' : '')) + 'facts.jsonl</div>' + ev.facts.map((x) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(x.raw) + '</div>').join('') + '</div>';
+}
+/** 書類の絵から、書類の中身を開く */
+function openDoc(d) {
+  $('lbTitle').textContent = d.title;
+  $('lbBody').innerHTML = kvHtml(d.fields.map((f) => [f.name || '', f.text]));
+  $('lbVeil').classList.add('on', 'doc');
 }
 
 /* ================= render: drawer ================= */
@@ -918,7 +1190,7 @@ function hlYaml(src) {
 /** 写真の名前: 撮る前の手の時刻と操作。ファイルの名前は横の file に出る */
 function shotLabel(tm, s) {
   const c = tm.stepMap.get(s.no);
-  return c && c.row === s.actor ? fmtS(c.t) + ' ' + c.label + '後' : s.name.replace(/\.(jpe?g|png)$/, '');
+  return c && c.row === s.actor ? fmtS(c.to) + ' ' + c.label + '後' : s.name.replace(/\.(jpe?g|png)$/, '');
 }
 function shotsForClip(tm, c) {
   if (c.kind !== 'step') return [];
@@ -1099,16 +1371,16 @@ function clipDrawer(tm, c) {
   return { title, html };
 }
 
-function evidenceDrawer(ev, titleText, extraDetail) {
+function evidenceDrawer(ev, titleText, tab, extraDetail) {
   if (!ev) return { title: titleText, html: '<div class="pane"><div class="tl-note">読み込み中…</div></div>' };
   if (ev.missing) return { title: titleText, html: '<div class="pane"><div class="tl-note">この摩擦の根拠（Judge の記録）が見つからない。</div></div>' };
   const f = ev.finding;
   const title = titleText + ' · ' + ev.runId + ' #' + ev.trial;
-  if (state.tab === 'screen') {
+  if (tab === 'screen') {
     const shots = ev.shots.map((p) => { const name = p.split('/').pop(); const sh = ev.tm.shots.find((x) => x.name === name); const label = sh ? shotLabel(ev.tm, sh) : name.replace(/\.(jpe?g|png)$/, ''); return { name, url: shotUrl(ev.runId, ev.trial, name), label, info: sh ? sh.info : null, title: ev.runId + ' #' + ev.trial + ' · ' + label + ' · ' + name }; });
     return { title, html: screenHtml(shots, 'この摩擦に画面の写真は付いていない。', [['evidence', ev.time], ['actor', f.actor]]) };
   }
-  if (state.tab === 'detail') {
+  if (tab === 'detail') {
     const c = ev.cluster;
     const left = '<div class="lab">Fact</div>' + kvHtml([['cluster', c.id], ['title', c.title], ['cause', causeText(c.cause)], ['severity', c.severity], ['k/N', rateTxt(c)], ['trials', (c.trials || []).map((n) => '#' + n).join(' ')], ['time', ev.time], ['actor', f.actor], ['steps', (f.steps || []).join(', ')]]) + factLines(ev.facts) + (extraDetail || '');
     const right = judgeBlocks([{ f, cluster: c }]);
@@ -1138,29 +1410,38 @@ function currentDrawer() {
     const pk = 'ev|' + k.join('|');
     if (!pending.has(pk)) { pending.add(pk); evidenceOf(k[0], k[1]).then(() => { pending.delete(pk); renderDrawer(); }, () => { pending.delete(pk); evCache.set(k[0] + '|' + k[1], { missing: true }); renderDrawer(); }); }
   }
-  if (m === 'analyze') { const c = ((curRunView() && curRunView().analysis && curRunView().analysis.clusters) || []).find((x) => x.id === sel.id); return evidenceDrawer(ev || null, (c ? c.id + ' · ' + c.title : sel.id)); }
   const cmp = curCmp(), fr = cmp.compare.frictions[sel.i];
   const extra = '<div class="lab" style="margin-top:12px">Compare</div>' + kvHtml([['状態', STATUS[stOf(fr)].label], ['A', (fr.a ? fr.a.id + ' · ' + fr.a.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'a')], ['B', (fr.b ? fr.b.id + ' · ' + fr.b.title + ' · ' : '一覧に無い · ') + sideTxt(fr, 'b')], ['起きた割合の変化', changeText(fr)]]);
-  return evidenceDrawer(ev || null, STATUS[stOf(fr)].label + ' · ' + rowTitle(fr), extra);
+  return evidenceDrawer(ev || null, STATUS[stOf(fr)].label + ' · ' + rowTitle(fr), state.tab, extra);
 }
 
+const TABS = [['screen', 'Screen'], ['detail', 'Detail'], ['log', 'JSONL']];
 function renderDrawer() {
   const m = state.mode;
-  const d = state.open[m] ? currentDrawer() : null;
   const open = !!(state.open[m] && state.sel[m]);
-  $('app').classList.toggle('drawer-open', open);
+  const app = $('app'), was = app.classList.contains('drawer-open');
+  app.classList.toggle('drawer-open', open);
   $('btnInspector').setAttribute('aria-pressed', String(open));
-  if (!open) return;
-  const isDef = !!(d && d.def);
-  document.querySelectorAll('#drTabs button').forEach((b) => {
-    b.hidden = isDef && b.dataset.tab !== 'log';
-    b.setAttribute('aria-selected', String(isDef ? b.dataset.tab === 'log' : b.dataset.tab === state.tab));
-  });
-  $('drTabLog').textContent = isDef ? 'YAML' : 'JSONL';
-  const jumpable = !isDef && (m === 'analyze' || m === 'compare');
-  $('btnJump').hidden = !jumpable;
-  $('drTitle').textContent = d ? d.title : '';
-  $('drTitle').title = d ? d.title : '';
+  if (!open) { drawnIssue = ''; return; }
+  const own = state.sel[m].kind === 'def' ? null : drawerIssue();
+  $('drawer').classList.toggle('is', !!own);
+  if (!was && own) $('drawer').classList.add('in');
+  const d = own ? null : currentDrawer(), isDef = !!(d && d.def);
+  const shots = own && own.is.cluster && own.is.evidence && own.is.evidence.type !== 'screen' && (evCache.get(own.rv.id + '|' + own.is.cluster) || {}).shots;
+  const tabs = isDef ? [['log', 'YAML']] : own ? [['ev', '根拠'], ...(own.is.asks.length ? [['next', '聞くこと']] : []), ...TABS.slice(shots && shots.length ? 0 : 1)] : TABS;
+  const cur = isDef ? 'log' : own ? state.issueTab : state.tab, sig = tabs.flat().join('|');
+  if ($('drTabs').dataset.sig !== sig) {
+    $('drTabs').dataset.sig = sig;
+    $('drTabs').innerHTML = tabs.map(([t, name]) => '<button type="button" role="tab" data-tab="' + t + '"' + (t === 'next' ? ' class="only-s"' : '') + '>' + name + '</button>').join('');
+  }
+  document.querySelectorAll('#drTabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === cur)));
+  $('btnJump').hidden = isDef || !(own ? own.is.refs.length : m === 'compare');
+  const title = own ? own.is.title : d ? d.title : '';
+  $('drTitle').innerHTML = (own ? kindIcon(own.is.kind) : '') + '<span class="tt">' + esc(title) + '</span>';
+  $('drTitle').title = title;
+  if (own) { renderIssue(own); return; }
+  drawnIssue = '';
+  delete $('drBody').dataset.show;
   $('drBody').innerHTML = d ? d.html : '<div class="pane"><div class="tl-note">読み込み中…</div></div>';
 }
 
@@ -1180,8 +1461,9 @@ function renderAll() {
 /* ================= 操作 ================= */
 function setMode(m) {
   if (m !== 'studio') setPlaying(false);
-  state.mode = m;
+  state.mode = m; state.fresh = true;
   if (m === 'compare') pickCompareDefaults();
+  if (m === 'analyze') openFirstIssue();
   renderAll();
 }
 
@@ -1233,7 +1515,7 @@ async function openClip(runId, trial, key) {
     const e = runEntry(runId);
     if (e && e.world) state.world = e.world;
     if (e && e.scenario) state.scenario = e.scenario;
-    state.runId = runId; state.trial = n; state.mode = 'studio'; state.err = null; state.anSpec = null; state.sel.analyze = null;
+    state.runId = runId; state.trial = n; state.mode = 'studio'; state.err = null; state.sel.analyze = null;
     const c = clipByKey(tm, key) || nearestClip(tm);
     state.sel.studio = c ? { kind: 'clip', run: runId, trial: n, key: c.key } : null;
     state.open.studio = !!c;
@@ -1289,7 +1571,7 @@ function toggleInspector() {
   else {
     if (!state.sel[m]) {
       if (m === 'studio') { const tm = curTrial(); const c = tm && nearestClip(tm); if (c) state.sel.studio = { kind: 'clip', run: state.runId, trial: state.trial, key: c.key }; }
-      else if (m === 'analyze') { const rv = curRunView(); const c = rv && rv.analysis && rv.analysis.clusters[0]; if (c) state.sel.analyze = { kind: 'cluster', id: c.id }; }
+      else if (m === 'analyze') { const is = issueView(curRunView()).issues[0]; if (is) state.sel.analyze = { kind: 'issue', id: is.id }; }
       else { const r = cmpRows().filter((x) => state.chip === 'all' || x.st === state.chip)[0]; if (r) state.sel.compare = { kind: 'friction', i: r.i }; }
     }
     if (state.sel[m]) state.open[m] = true;
@@ -1315,10 +1597,12 @@ async function openRun(id, mode) {
   if (e && e.world) state.world = e.world;
   if (e && e.scenario) state.scenario = e.scenario;
   state.sel.studio = null; state.sel.analyze = null; state.open.studio = false; state.open.analyze = false; state.trace = null;
-  state.mode = mode || (state.mode === 'compare' ? 'studio' : state.mode);
-  state.anSpec = null;
+  state.mode = mode || (state.mode === 'compare' ? (e && e.analyzed ? 'analyze' : 'studio') : state.mode);
+  state.clause = null; state.issueTab = 'ev'; state.fresh = true;
+ 
   try {
     const rv = await loadRun(id);
+    if (state.mode === 'analyze') openFirstIssue();
     const tm = await loadTrial(id, rv.trials.length ? rv.trials[0].trial : 1);
     state.t = tm.start;
     $('tlScroll').scrollLeft = 0;
@@ -1339,18 +1623,20 @@ async function jumpTo(ev) {
   let clip = ev.step != null ? tm.clips.find((c) => c.key === 's' + ev.step) : null;
   if (!clip) clip = nearestClip(tm);
   state.sel.studio = clip ? { kind: 'clip', run: ev.runId, trial: ev.trial, key: clip.key } : null;
-  state.open.studio = !!clip;
-  state.tab = 'screen'; state.shotIdx = 0;
+  // 課題から開いた時は、1 日の全体を先に見せる。手の中身は、手を押すと出る
+  state.open.studio = !!clip && !ev.issue;
+  state.tab = 'screen'; state.shotIdx = 0; state.fresh = true;
   // 関わる手: 評価役が挙げた手と、根拠に挙げた事実の手。開いた時に選ぶ手は今と同じ
   const nos = new Set([...(ev.finding.steps || []), ...(ev.facts || []).map((f) => f.o.step)]);
   const keys = tm.clips.filter((c) => c.kind === 'step' && nos.has(c.step)).map((c) => c.key);
   const at = tm.clips.filter((c) => keys.includes(c.key)).map((c) => c.t);
   const span = at.length > 1 ? (at[at.length - 1] - at[0]) / 60000 : 0;
   const oldPpm = curTrace() ? state.trace.ppm : state.ppm;
-  state.trace = { run: ev.runId, trial: ev.trial, cluster: ev.cluster, title: ev.cluster.title, sev: clusterSev(ev.cluster), keys: keys.length ? keys : clip ? [clip.key] : [], ppm: oldPpm };
+  const of = ev.issue || ev.cluster;
+  state.trace = { run: ev.runId, trial: ev.trial, cluster: ev.cluster, issue: ev.issue, title: of.title, icon: ev.issue ? kindIcon(of.kind) : sevIcon(clusterSev(of)), facts: new Set((ev.facts || []).map((f) => f.o.id)), keys: keys.length ? keys : clip ? [clip.key] : [], ppm: oldPpm };
   // 関わる手が見分けられる大きさまで広げる（× で元の大きさに戻す）
   if (clip) state.t = clip.t;
-  if (span) state.ppm = Math.max(curPpm(tm), clamp((Math.max(document.querySelector('.main').clientWidth - HEADS_W - 36, 440) * 0.7) / span, PPM_MIN, PPM_MAX));
+  if (span && !ev.issue) state.ppm = Math.max(curPpm(tm), clamp((Math.max(document.querySelector('.main').clientWidth - HEADS_W - 36, 440) * 0.7) / span, PPM_MIN, PPM_MAX));
   renderAll();
   if (clip) { const el = $('tlBody').querySelector('.clip[data-clip="' + CSS.escape(clip.key) + '"]'); if (el) { ensureVisible(el.offsetLeft); const sc = $('tlScroll'), d = el.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom + 6; if (d > 0) sc.scrollTop += d; } }
 }
@@ -1464,16 +1750,15 @@ function openExport() {
   renderExport(); $('veil').classList.add('on'); $('btnCopy').focus();
 }
 function closeExport() { $('veil').classList.remove('on'); $('btnExport').focus(); }
-async function copyExport() {
-  const text = $('exBody').textContent;
+async function copyText(text, icon, label) {
   try { await navigator.clipboard.writeText(text); } catch (_) {
     const ta = document.createElement('textarea');
     ta.value = text; document.body.appendChild(ta); ta.select();
     try { document.execCommand('copy'); } catch (__) { /* だめなら何もしない */ }
     ta.remove();
   }
-  $('copyUse').setAttribute('href', '#i-check'); $('copyLabel').textContent = 'Copied';
-  setTimeout(() => { $('copyUse').setAttribute('href', '#i-copy'); $('copyLabel').textContent = 'Copy'; }, 1200);
+  icon.setAttribute('href', '#i-check'); label.textContent = 'Copied';
+  setTimeout(() => { icon.setAttribute('href', '#i-copy'); label.textContent = 'Copy'; }, 1200);
 }
 
 /* ================= 拡大表示 ================= */
@@ -1484,7 +1769,7 @@ function openLightbox() {
   $('lbBody').innerHTML = '<img src="' + esc(lastShot.url) + '" alt="' + esc(lastShot.title) + '">';
   $('lbVeil').classList.add('on');
 }
-function closeLightbox() { $('lbVeil').classList.remove('on'); $('lbBody').innerHTML = ''; }
+function closeLightbox() { $('lbVeil').classList.remove('on', 'doc'); $('lbBody').innerHTML = ''; }
 
 /* ================= events ================= */
 $('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
@@ -1514,7 +1799,7 @@ $('trace').addEventListener('click', (e) => {
   const dir = Number(b.dataset.trace), tr = curTrace();
   if (!dir) { state.ppm = tr ? tr.ppm : state.ppm; state.trace = null; renderTransport(); renderStudio(); ensureVisible(((state.t - curTrial().start) / 60000) * curPpm(curTrial())); return; }
   const key = tr && traceTarget(tr, dir);
-  if (key) { selectClip(key, true, true); const nb = $('trace').querySelector('[data-trace="' + dir + '"]'); if (nb) nb.focus(); }
+  if (key) { selectClip(key, state.open.studio, true); const nb = $('trace').querySelector('[data-trace="' + dir + '"]'); if (nb) nb.focus(); }
 });
 $('tlBody').addEventListener('click', (e) => {
   const c = e.target.closest('.clip,.mk-n'); if (!c) return;
@@ -1538,9 +1823,12 @@ $('btnZoomOut').addEventListener('click', () => { const tm = curTrial(); if (tm)
 $('btnZoomFit').addEventListener('click', () => { const tm = curTrial(); if (!tm) return; state.ppm = clamp(fitPpm(tm), PPM_MIN, PPM_MAX); renderStudio(); $('tlScroll').scrollLeft = 0; });
 window.addEventListener('resize', () => { if (state.mode === 'studio' && state.ppm == null && curTrial()) renderStudio(); });
 
-$('selA').addEventListener('change', (e) => { state.cmpA = e.target.value; state.sel.compare = null; state.open.compare = false; renderAll(); });
-$('selB').addEventListener('change', (e) => { state.cmpB = e.target.value; state.sel.compare = null; state.open.compare = false; renderAll(); });
+$('selA').addEventListener('change', (e) => { state.cmpA = e.target.value; state.fresh = true; state.sel.compare = null; state.open.compare = false; renderAll(); });
+$('selB').addEventListener('change', (e) => { state.cmpB = e.target.value; state.fresh = true; state.sel.compare = null; state.open.compare = false; renderAll(); });
 $('cmpBody').addEventListener('click', (e) => {
+  if (e.target.closest('[data-act="recheck"]')) { startJob('/compare', { a: state.cmpA, b: state.cmpB, match: 'llm' }); return; }
+  const wh = e.target.closest('[data-who]');
+  if (wh) { state.cmpWho = wh.dataset.who; renderCompare(); $('cmpBody').querySelector('[data-who="' + CSS.escape(state.cmpWho) + '"]').focus(); return; }
   const ch = e.target.closest('[data-chip]');
   if (ch) { state.chip = ch.dataset.chip; renderCompare(); return; }
   const jb = e.target.closest('[data-jump-fr]');
@@ -1550,18 +1838,31 @@ $('cmpBody').addEventListener('click', (e) => {
 });
 $('anBody').addEventListener('click', (e) => {
   if (e.target.closest('[data-act="analyze"]')) { startJob('/analyze', { run: state.runId, specs: 'none' }); return; }
-  if (e.target.closest('[data-act="recheck"]')) { startJob('/compare', { a: state.cmpA, b: state.cmpB, match: 'llm' }); return; }
-  const sp = e.target.closest('[data-spec]');
-  if (sp) { state.anSpec = sp.dataset.spec; renderAnalyze(); return; }
-  const jb = e.target.closest('[data-jump-cl]');
-  if (jb) { e.stopPropagation(); evidenceOf(state.runId, jb.dataset.jumpCl).then(jumpTo); return; }
-  const r = e.target.closest('[data-cl]');
-  if (r) { state.sel.analyze = { kind: 'cluster', id: r.dataset.cl }; state.open.analyze = true; state.shotIdx = 0; state.tab = 'screen'; renderAnalyze(); renderDrawer(); }
+  const cp = e.target.closest('[data-act="copy-asks"]');
+  if (cp) { copyText(asksText(curRunView()), cp.querySelector('use'), cp.querySelector('span')); return; }
+  const kd = e.target.closest('[data-kind]');
+  if (kd) { state.kind = kd.dataset.kind; renderAnalyze(); $('anBody').querySelector('[data-kind="' + state.kind + '"]').focus(); return; }
+  const pn = e.target.closest('[data-pane]');
+  if (pn) { state.pane = pn.dataset.pane; renderAnalyze(); $('anBody').querySelector('[data-pane="' + state.pane + '"]').focus(); return; }
+  const jb = e.target.closest('[data-jump-is]');
+  if (jb) { issueEvidence(state.runId, jb.dataset.jumpIs).then(jumpTo); return; }
+  const r = e.target.closest('[data-is]');
+  if (r) pickIssue(r.dataset.is);
 });
+/** 行の上で: Enter・Space で開き、上下の矢印で隣の行を開く */
 function onRowKey(e) {
-  if (e.key !== 'Enter') return;
-  const r = e.target.closest('[data-cl],[data-fr]');
-  if (r && e.target === r) { e.preventDefault(); r.click(); }
+  const r = e.target.closest('[data-is],[data-fr]');
+  if (!r || e.target !== r) return;
+  const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+  if (step) {
+    e.preventDefault();
+    const rows = [...e.currentTarget.querySelectorAll('[data-is],[data-fr]')], next = rows[rows.indexOf(r) + step];
+    if (!next) return;
+    const body = e.currentTarget, i = rows.indexOf(next);
+    next.click();
+    const el = body.querySelectorAll('[data-is],[data-fr]')[i];
+    if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
+  } else if (r.tagName !== 'BUTTON' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); }
 }
 $('anBody').addEventListener('keydown', onRowKey);
 $('cmpBody').addEventListener('keydown', onRowKey);
@@ -1581,8 +1882,14 @@ async function jumpFromFriction(i) {
   jumpTo(ev);
 }
 
-$('drTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; state.tab = b.dataset.tab; renderDrawer(); });
+$('drTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; if (drawerIssue() && state.sel[state.mode].kind !== 'def') state.issueTab = b.dataset.tab; else state.tab = b.dataset.tab; renderDrawer(); });
 $('drBody').addEventListener('click', (e) => {
+  const own = drawerIssue();
+  if (own && e.target.closest('[data-act="again"]')) { renderIssue(own, true); return; }
+  const cl = e.target.closest('[data-clause]');
+  if (cl) { state.clause = cl.dataset.clause; renderDrawer(); const b = $('drBody').querySelector('[data-clause="' + CSS.escape(state.clause) + '"]'); if (b) b.focus(); return; }
+  const dc = e.target.closest('[data-doc]');
+  if (dc && own) { openDoc(docsOf(own.is.evidence)[Number(dc.dataset.doc)]); return; }
   if (e.target.closest('[data-act="zoom"]')) { openLightbox(); return; }
   const o = e.target.closest('[data-open-run]');
   if (o) { openClip(o.dataset.openRun, o.dataset.openTrial ? Number(o.dataset.openTrial) : 1, o.dataset.openKey); return; }
@@ -1592,6 +1899,8 @@ $('drBody').addEventListener('click', (e) => {
   if (s) { state.shotIdx = Number(s.dataset.shot); renderDrawer(); }
 });
 $('btnJump').addEventListener('click', () => {
+  const own = drawerIssue();
+  if (own) { issueEvidence(own.rv.id, own.is.id).then(jumpTo); return; }
   const k = selEvidenceKey(); if (!k) return;
   const ev = evCache.get(k[0] + '|' + k[1]);
   if (ev) jumpTo(ev); else evidenceOf(k[0], k[1]).then(jumpTo);
@@ -1613,13 +1922,13 @@ $('trialSeg').addEventListener('click', (e) => {
     if (tm) { state.t = clamp(state.t, tm.start, tm.end); updatePlayhead(false); }
   };
   // 困りごとをたどっている間は、起きた回を押すとその回で起きた所を開く。所が分からなければ、回を切り替えるだけ
-  if (tr && n !== state.trial && outcomeOf(tr.cluster, n) === 'occurred') evidenceIn(state.runId, tr.cluster, n).then((ev) => (ev ? jumpTo(ev) : open()), open);
+  if (tr && n !== state.trial && outcomeOf(tr.cluster, n) === 'occurred') (tr.issue ? issueEvidence(state.runId, tr.issue.id, n) : evidenceIn(state.runId, tr.cluster, n)).then((ev) => (ev && !ev.missing ? jumpTo(ev) : open()), open);
   else open();
 });
 $('btnInspector').addEventListener('click', toggleInspector);
 
 $('exTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-ex]'); if (!b) return; state.exTab = b.dataset.ex; renderExport(); });
-$('btnCopy').addEventListener('click', copyExport);
+$('btnCopy').addEventListener('click', () => copyText($('exBody').textContent, $('copyUse'), $('copyLabel')));
 $('btnExClose').addEventListener('click', closeExport);
 $('btnLbClose').addEventListener('click', closeLightbox);
 $('veil').addEventListener('click', (e) => { if (e.target === $('veil')) closeExport(); });
@@ -1631,7 +1940,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if ($('lbVeil').classList.contains('on')) { closeLightbox(); return; }
     if ($('veil').classList.contains('on')) { closeExport(); return; }
-    if (state.open[state.mode]) { state.open[state.mode] = false; renderDrawer(); }
+    if (state.open[state.mode]) toggleInspector();
     return;
   }
   if ($('veil').classList.contains('on') || $('lbVeil').classList.contains('on') || state.mode !== 'studio') return;
@@ -1654,6 +1963,7 @@ async function init() {
     const pick = (want && runs.find((r) => r.id === want)) || runs.find((r) => r.analyzed && r.kind === 'run') || runs[0] || null;
     const mode = Q.get('mode');
     if (mode === 'analyze' || mode === 'compare' || mode === 'studio') state.mode = mode;
+    else if (pick && pick.analyzed && pick.kind === 'run') state.mode = 'analyze';
     const runningJob = (ix.jobs || []).find((j) => j.status === 'running' && j.kind !== 'compare');
     if (runningJob) { state.job = runningJob; pollJob(runningJob.id); }
     if (state.mode === 'compare') pickCompareDefaults();

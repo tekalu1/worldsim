@@ -1,13 +1,15 @@
 // worldsim studio（src/studio.ts）の API の試験。Docker・LLM は使わない。
 // 本物の Run は走らせず、test/studio-fixture.ts の小さな runs/ を読ませる。compare だけは CLI（題の一致・LLM なし）を子のプロセスで走らせる。
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
+import { deflateRawSync } from "node:zlib";
 import { serveStudio, type StudioServer } from "../src/studio.ts";
-import { FIXTURE_TITLE_SHARED, makeFixture, type Fixture } from "./studio-fixture.ts";
+import { FIXTURE_TITLE_SHARED, makeFixture, writeMini, type Fixture } from "./studio-fixture.ts";
 
 const TOKEN = "test-token-0123456789";
 let fx: Fixture;
@@ -133,6 +135,51 @@ describe("読む API", () => {
     assert.match(d.yaml, /name: fx_world/);
     assert.equal((await get("/api/def/scenario/nope")).status, 404);
     assert.equal((await get("/api/def/other/fx_world")).status, 404);
+  });
+});
+
+describe("人から人への連絡", () => {
+  test("相手が見た時刻を付け、見ていない連絡は null、言えない連絡は出さない", async () => {
+    const run = path.join(fx.runsDir, "fx-mail"), dir = path.join(run, "trial-01"), nine = 9 * 3600_000;
+    const body = "椅子を 12 脚お願いします", seen = `差出人: tanaka
+
+${body}`;
+    // 見えた文は、中身の指紋を名前にして置いてある（records.ts の RunLog.blob と同じ形）
+    const blob = (text: string) => {
+      const name = createHash("sha256").update(text).digest("hex");
+      fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "blobs", name), deflateRawSync(text).toString("base64"));
+      return name;
+    };
+    const mail = (id: string, t: number, to: string[]) => ({ id: "f-" + id, t, type: "mail_sent", actor: "tanaka", from: "tanaka", to, subject: "件名 " + id, body, mail_id: id });
+    writeMini(dir, {
+      runId: "fx-mail-t01",
+      actors: [{ id: "tanaka", name: "田中", role: "営業" }, { id: "sato", name: "佐藤", role: "総務" }],
+      facts: [
+        mail("m1", nine, ["sato"]), mail("m2", nine + 300_000, ["sato"]), mail("m3", nine + 300_000, ["sato", "tanaka"]),
+        { t: nine + 120_000, type: "action_result", actor: "sato", step: 1, action: "read_mail", ok: true },
+        { t: nine + 180_000, type: "action_result", actor: "sato", step: 2, action: "finish", ok: true },
+        { t: nine + 460_000, type: "action_result", actor: "sato", step: 3, action: "finish", ok: true },
+        { t: nine + 600_000, type: "run_finished", stop_reason: "quiescent" },
+      ],
+      steps: [
+        { step: 1, t: nine + 120_000, began: nine + 60_000, actor: "sato", observation: { blob: blob("新着 1 件") }, action: { type: "read_mail", id: "m1" }, result: seen },
+        { step: 2, t: nine + 180_000, began: nine + 120_000, actor: "sato", observation: { blob: blob(seen), resultOf: 1, result: [0, seen.length] }, action: { type: "finish", reason: "済んだ" }, result: "" },
+        { step: 3, t: nine + 460_000, began: nine + 400_000, actor: "sato", observation: { blob: blob("新着 1 件") }, action: { type: "finish", reason: "済んだ" }, result: "" },
+      ],
+      meta: { trial: 1 },
+    });
+    try {
+      const t = await json(await get("/api/run/fx-mail/trial/1"));
+      assert.deepEqual(t.messages.map((m: any) => [m.from, m.to, m.at, m.seen, m.text, m.facts]), [
+        ["tanaka", "sato", nine, nine + 120_000, "件名 m1", ["f-m1"]],
+        ["tanaka", "sato", nine + 300_000, null, "件名 m2", ["f-m2"]],
+      ]);
+      const r = await json(await get("/api/run/fx-mail"));
+      assert.deepEqual(r.people, [{ id: "tanaka", name: "田中", role: "営業" }, { id: "sato", name: "佐藤", role: "総務" }]);
+    } finally {
+      fs.rmSync(run, { recursive: true, force: true });
+    }
   });
 });
 
