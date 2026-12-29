@@ -40,6 +40,7 @@ const state = {
   cmpA: null, cmpB: null, chip: 'all', exTab: 'digest',
   kind: 'all', pane: 'list', clause: null, issueTab: 'ev', cmpWho: null, fresh: true,
   job: null, jobMsg: null, err: null,
+  starting: false, busy: false, swapAt: -Infinity, shown: null, head: false, // head: 時刻の線を、流している記録の先頭に付いていかせる
 };
 const runCache = new Map();    // runId -> /api/run/<id>
 const trialCache = new Map();  // runId#n -> モデル
@@ -47,6 +48,7 @@ const evCache = new Map();     // run|cluster・run|課題|回 -> 根拠
 const cmpCache = new Map();    // a|b -> /api/compare
 const pending = new Set();
 let timer = null, pollTimer = null, lastShot = null;
+const small = () => window.innerWidth <= 719;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const STATUS = {
@@ -182,10 +184,12 @@ function buildTrial(v, run) {
   const stepsL = parseJsonl(v.actors);
   const meta = v.run_meta || {};
   const ts = facts.map((f) => f.o.t).concat(stepsL.map((s) => s.o.t)).filter(Number.isFinite);
-  let start = Number.isFinite(meta.virtual_start_ms) ? meta.virtual_start_ms : (ts.length ? Math.min(...ts) : 0);
+  let start = Number.isFinite(meta.virtual_start_ms) ? meta.virtual_start_ms : (ts.length ? Math.min(...ts) : parseTc(v.scenario && v.scenario.start) || 0);
   const maxT = ts.length ? Math.max(...ts) : start;
   let end = Number.isFinite(meta.virtual_end_ms) ? Math.max(meta.virtual_end_ms, maxT) : maxT;
-  end = Math.max(end + 60000, start + 5 * 60000);
+  // 流している途中・途中で止めた試行は、予定の終わりまで枠を描く。記録があるのは last まで
+  const cut = !meta.stop_reason || meta.stop_reason === 'aborted', last = end;
+  end = Math.max(end + 60000, start + 5 * 60000, cut ? parseTc(v.scenario && v.scenario.stop && v.scenario.stop.at) || 0 : 0);
 
   // 行: Environment と Actor（World の定義順 → 記録に出た順）
   const wActors = (v.world && v.world.actors) || [];
@@ -317,7 +321,7 @@ function buildTrial(v, run) {
   }).filter(Boolean);
 
   return {
-    run: v.run, trial: v.trial, start, end, rows, clips, groups, groupOf, facts, stepMap, factById: new Map(facts.map((f) => [f.o.id, f])),
+    run: v.run, trial: v.trial, start, end, last: cut ? last : end, cut, rows, clips, groups, groupOf, facts, stepMap, factById: new Map(facts.map((f) => [f.o.id, f])),
     paced: stepsL.some((s) => s.o.began < s.o.t), findings, clusterOf, shots, meta, scenario: v.scenario, steps: stepsL, tdir: v.trial,
     messages: v.messages || [], branch, restoreCheck: v.restore_check || null, checkpoints: meta.checkpoints || [], desktopOps: dops,
   };
@@ -363,17 +367,43 @@ function renderMode() {
   const st = state.mode === 'studio';
   $('btGroupL').style.visibility = st ? '' : 'hidden';
   $('btGroupC').style.visibility = st ? '' : 'hidden';
+}
+
+const jobRunning = () => !!(state.job && state.job.status === 'running');
+const runBusy = () => state.starting || (jobRunning() && state.job.kind === 'run');
+/** 選んだ条件で前にかかった実時間（ミリ秒）の真ん中の値。最後まで流れた、同じ World・LLM・試行回数の Run から出す。同じ Scenario の Run があれば、それだけを見る。無ければ null */
+function usualWall() {
+  const ix = state.index, name = (list, id) => (list.find((d) => d.id === id) || {}).name;
+  const world = name(ix.worlds, state.world), scenario = name(ix.scenarios, state.scenario);
+  const like = ix.runs.filter((r) => r.wall_ms && !r.branch && r.world === world && r.llm === state.llm && r.n === state.n), same = like.filter((r) => r.scenario === scenario);
+  const ms = (same.length ? same : like).map((r) => r.wall_ms).sort((a, b) => a - b), mid = ms.length >> 1;
+  return ms.length ? (ms.length % 2 ? ms[mid] : (ms[mid - 1] + ms[mid]) / 2) : null;
+}
+/** 次の Run のまとまり。流している間、Run は同じ場所で「止める」になる */
+function renderNext() {
+  const st = state.mode === 'studio', busy = runBusy(), ix = state.index || { worlds: [], scenarios: [] };
+  const can = !busy && !jobRunning() && (st ? state.world && state.scenario : ix.worlds.length && ix.scenarios.length);
+  if (busy !== state.busy) { state.busy = busy; state.swapAt = performance.now(); }
   // 結果を見るタブでは、次の Run の設定を出さない（見ている結果の条件と読まれる）。設定は Run を押して開く窓に出す
   document.querySelectorAll('.next-run>:not(#btnRun)').forEach((e) => { e.hidden = !st; });
-  const run = $('btnRun');
-  run.title = st ? '選択中の World × Scenario を N 回実行' : '次の Run の設定を開く';
-  if (st) run.removeAttribute('aria-haspopup'); else run.setAttribute('aria-haspopup', 'dialog');
+  const est = $('runEst'), ms = st && can ? usualWall() : null;
+  est.hidden = ms == null;
+  if (ms != null) est.innerHTML = si('i-wait', '', '目安の時間') + '約 ' + (ms < MIN ? Math.max(1, Math.round(ms / 1000)) + ' 秒' : small() ? Math.round(ms / MIN) + ' 分' : minTxt(ms / MIN));
+  const b = $('btnRun');
+  b.className = busy ? 'btn' : 'btn-primary';
+  b.disabled = !busy && !can;
+  // 止まるのを待つ間もフォーカスを失わないように、disabled にはしない
+  b.setAttribute('aria-disabled', String(b.disabled || state.starting || !!(busy && state.job.stopping)));
+  b.title = busy ? '' : st ? '選択中の World × Scenario を N 回実行' : '次の Run の設定を開く';
+  if (st || busy) b.removeAttribute('aria-haspopup'); else b.setAttribute('aria-haspopup', 'dialog');
+  b.querySelector('use').setAttribute('href', busy ? '#i-stop' : '#i-play');
+  $('runLabel').textContent = busy ? '止める' : 'Run';
 }
 
 function jobProgressText(j) {
   if (!j) return '';
   const tr = (j.progress && j.progress.trials) || [];
-  if (j.kind === 'run') return (j.run_id || '') + ' · ' + (tr.length ? tr.map((t) => '#' + t.trial + ' ' + t.steps + '手' + (t.done ? ' 完了' : '')).join(' · ') : '立ち上げ中');
+  if (j.kind === 'run') return (j.run_id || '') + ' · ' + (tr.length ? tr.map((t) => '#' + t.trial + ' ' + t.steps + '手' + (t.done && t.stop_reason !== 'aborted' ? ' 完了' : '')).join(' · ') : '立ち上げ中');
   return j.label || '';
 }
 
@@ -395,6 +425,7 @@ function renderCtx() {
 
 function runMeta(r) {
   if (r.running) return '<span class="meta">' + si('i-runs', 'c-keep', '実行中') + '</span>';
+  if (r.stopped) return '<span class="meta">N=' + r.n + si('i-stop', '', '途中で止めた') + '</span>';
   if (r.clusters == null) return '<span class="meta"></span>';
   const ic = r.clusters_high > 0 ? si('i-err', 'c-over', '再現率 2/3 以上の摩擦あり') : r.clusters > 0 ? si('i-warn', 'c-hot', '摩擦あり') : '';
   return '<span class="meta">' + ic + '</span>';
@@ -614,10 +645,10 @@ const FIG = {
 };
 
 /* ================= render: studio ================= */
-const HEADS_W = 198;
+const headsW = () => (small() ? 112 : 198); // studio.css の .tl-heads の幅
 
 function fitPpm(tm) {
-  const w = $('tlScroll').clientWidth - HEADS_W - 36;
+  const w = $('tlScroll').clientWidth - headsW() - 36;
   const min = Math.max(1, (tm.end - tm.start) / 60000);
   return w / min;
 }
@@ -627,7 +658,7 @@ const PPM_MIN = 0.4, PPM_MAX = 600;
 const DAY_W = 760, HOUR_W = 190;
 function curPpm(tm) {
   if (state.ppm != null) return state.ppm;
-  const day = window.innerWidth <= 719 ? Math.min(HOUR_W / 60, DAY_W / ((tm.end - tm.start) / MIN)) : 0;
+  const day = small() ? Math.min(HOUR_W / 60, DAY_W / ((tm.end - tm.start) / MIN)) : 0;
   return clamp(Math.max(fitPpm(tm), day), PPM_MIN, PPM_MAX);
 }
 
@@ -837,7 +868,7 @@ function marksHtml(tm, tr, pxOf) {
 function updatePlayhead(follow) {
   const tm = curTrial();
   if (!tm) return;
-  state.t = clamp(state.t, tm.start, tm.end);
+  state.t = clamp(state.t, tm.start, tm.last);
   const ph = $('tlBody').querySelector('.playhead');
   const x = ((state.t - tm.start) / 60000) * curPpm(tm);
   if (ph) ph.style.left = x + 'px';
@@ -847,7 +878,7 @@ function updatePlayhead(follow) {
 function ensureVisible(x) {
   const sc = $('tlScroll');
   const abs = $('tlBody').offsetLeft + x;
-  if (abs > sc.scrollLeft + sc.clientWidth - 60 || abs < sc.scrollLeft + HEADS_W + 12) sc.scrollLeft = Math.max(0, abs - HEADS_W - Math.min(120, (sc.clientWidth - HEADS_W) / 3));
+  if (abs > sc.scrollLeft + sc.clientWidth - 60 || abs < sc.scrollLeft + headsW() + 12) sc.scrollLeft = Math.max(0, abs - headsW() - Math.min(120, (sc.clientWidth - headsW()) / 3));
 }
 
 function renderTransport() {
@@ -865,6 +896,7 @@ function renderTransport() {
   $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
   document.querySelectorAll('[data-set="n"]').forEach((b) => { b.textContent = 'N=' + state.n; });
   document.querySelectorAll('[data-set="llm"]').forEach((b) => { b.textContent = state.llm; });
+  renderNext();
 }
 
 /* ================= render: analyze ================= */
@@ -900,7 +932,7 @@ function pickIssue(id) {
 }
 /** 広い画面では、一覧を開いた時に一番上の課題の根拠まで見せる */
 function openFirstIssue() {
-  if (window.innerWidth <= 719 || state.sel.analyze) return;
+  if (small() || state.sel.analyze) return;
   const first = issueView(curRunView()).issues[0];
   if (first) { state.sel.analyze = { kind: 'issue', id: first.id }; state.open.analyze = true; state.clause = null; }
 }
@@ -924,13 +956,14 @@ function renderAnalyze() {
   const rv = curRunView();
   if (!rv) { el.innerHTML = '<div class="tl-note">' + (state.err ? esc('読めなかった: ' + state.err) : '読み込み中…') + '</div>'; return; }
   const entry = runEntry(state.runId);
+  if (entry && entry.stopped) { el.innerHTML = '<div class="empty"><div class="t">途中で止めた Run</div></div>'; return; }
   const an = rv.analysis;
   const failed = (rv.judge?.trials || []).filter(t => t.status === 'failed' || t.llm?.error);
   const groupingFailed = rv.judge?.llm?.error;
   const head = (tools) => '<div class="cmp-head an"><span class="fr-title">Analyze</span><span class="meta">' + esc(state.runId) + (entry && entry.world ? ' · ' + esc(entry.world + ' / ' + entry.scenario) : '') + '</span><span class="sp"></span>' + tools + '</div>';
   if (groupingFailed || failed.length || !an || !an.issues) {
     const isTrial = entry && entry.kind === 'trial';
-    const busy = state.job && state.job.status === 'running';
+    const busy = jobRunning();
     el.innerHTML = head('') + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '判定できなかった（試行のまとめ・割合の見直し）' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : an ? 'この分析には課題が入っていない' : 'この Run はまだ分析していない') + '</div>' +
       '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>' +
       (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>';
@@ -1097,7 +1130,7 @@ function renderCompare() {
       '<div class="d">' + ic + '<span>' + (d == null ? '—' : sgn(d) + (def.unit === '%' ? 'pt' : def.unit)) + '</span><span>A ' + esc(def.fmt(m.a)) + def.unit + '</span></div></div>';
   }).join('');
   const rows = cmpRows();
-  const busy = state.job && state.job.status === 'running';
+  const busy = jobRunning();
   // 直った・新しく起きたの判定は、全部の試行の見直し（LLM）をしてから出す
   const recheck = (cm.recheck && !cm.recheck.unknown) || !rows.length ? '' : '<div class="sec"><div class="row"><button type="button" class="btn" data-act="recheck"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>課題を見直して判定する（AI の費用がかかる）</button></div></div>';
   const counts = { all: rows.length };
@@ -1515,8 +1548,6 @@ function renderAll() {
   else if (state.mode === 'analyze') renderAnalyze();
   else { renderCompare(); }
   renderDrawer();
-  $('btnRun').setAttribute('aria-busy', String(!!(state.job && state.job.status === 'running')));
-  $('runLabel').textContent = state.job && state.job.status === 'running' ? 'Running' : 'Run';
   ensureLoaded();
   if (state.mode === 'compare') ensureCompare();
 }
@@ -1549,11 +1580,12 @@ function setPlaying(p) {
   clearInterval(timer); timer = null;
   const tm = curTrial();
   if (p && tm) {
-    if (state.t >= tm.end) state.t = tm.start;
+    state.head = false;
+    if (state.t >= tm.last) state.t = tm.start;
     timer = setInterval(() => {
-      state.t = Math.min(tm.end, state.t + state.speed * 6000);
+      state.t = Math.min(tm.last, state.t + state.speed * 6000);
       updatePlayhead(true);
-      if (state.t >= tm.end) setPlaying(false);
+      if (state.t >= tm.last) { setPlaying(false); state.head = true; }
     }, 100);
   }
   $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
@@ -1580,7 +1612,7 @@ async function openClip(runId, trial, key) {
     const c = clipByKey(tm, key) || nearestClip(tm);
     state.sel.studio = c ? { kind: 'clip', run: runId, trial: n, key: c.key } : null;
     state.open.studio = !!c;
-    state.t = c ? c.t : tm.start; state.shotIdx = 0;
+    state.t = c ? c.t : tm.start; state.head = false; state.shotIdx = 0;
     if (c) autoTab(c);
     renderAll();
     if (c) { const el = $('tlBody').querySelector('[data-clip="' + CSS.escape(c.key) + '"]'); if (el) ensureVisible(el.offsetLeft); }
@@ -1593,7 +1625,7 @@ function selectClip(key, openDrawer, follow) {
   const c = clipByKey(tm, key);
   if (!c) return;
   state.sel.studio = { kind: 'clip', run: state.runId, trial: state.trial, key };
-  state.t = c.t;
+  state.t = c.t; state.head = false;
   state.shotIdx = 0;
   autoTab(c);
   if (openDrawer) state.open.studio = true;
@@ -1654,6 +1686,7 @@ async function openDef(type, id) {
 /** 開いた Run の World と Scenario を選ぶ。一覧に無ければ、どれも選ばない（関係の無いものを、見ている結果の条件に見せない） */
 function pickDefsOf(id) {
   const e = runEntry(id) || {}, ix = state.index || { worlds: [], scenarios: [] };
+  if (e.running && !e.world) return; // 流し始めたばかりで、まだ記録に無い。選んで流したままにする
   const inList = (list, x) => (list.some((d) => d.id === x) ? x : null);
   state.world = inList(ix.worlds, e.world);
   state.scenario = inList(ix.scenarios, e.scenario);
@@ -1671,10 +1704,34 @@ async function openRun(id, mode) {
     const rv = await loadRun(id);
     if (state.mode === 'analyze') openFirstIssue();
     const tm = await loadTrial(id, rv.trials.length ? rv.trials[0].trial : 1);
-    state.t = tm.start;
+    state.head = tm.cut;
+    state.t = tm.cut ? tm.last : tm.start;
     $('tlScroll').scrollLeft = 0;
   } catch (er) { state.err = String(er.message || er); }
   renderAll();
+  if (state.mode === 'studio') updatePlayhead(true);
+}
+
+/** 描き直しでフォーカスのある物が作り直されたら、同じ物へ戻す */
+function keepFocus(draw) {
+  const a = document.activeElement, k = ['run', 'world', 'scenario', 'clip', 'trial'].find((x) => a && a.dataset && a.dataset[x]);
+  draw();
+  if (k && !a.isConnected) { const el = document.querySelector('[data-' + k + '="' + CSS.escape(a.dataset[k]) + '"]'); if (el) el.focus({ preventScroll: true }); }
+}
+
+/** 流している Run を見ている間、増えた記録を描き足す。時刻の線が先頭にあれば、先頭に付いていく */
+async function followRun(id) {
+  const n = state.trial, old = curTrial();
+  const [rv, v] = await Promise.all([api('/run/' + enc(id)), api('/run/' + enc(id) + '/trial/' + n)]);
+  const tm = buildTrial(v, rv);
+  runCache.set(id, rv); trialCache.set(tkey(id, n), tm);
+  if (state.runId !== id || state.trial !== n) return;
+  if (state.head) state.t = tm.last;
+  if (state.mode !== 'studio') return;
+  renderTransport();
+  if (old && old.facts.length === tm.facts.length && old.cut === tm.cut) return;
+  renderStudio();
+  if (state.head) updatePlayhead(true);
 }
 
 async function jumpTo(ev) {
@@ -1684,7 +1741,7 @@ async function jumpTo(ev) {
   pickDefsOf(ev.runId);
   state.mode = 'studio';
   const tm = await loadTrial(ev.runId, ev.trial);
-  state.t = ev.t != null ? ev.t : tm.start;
+  state.t = ev.t != null ? ev.t : tm.start; state.head = false;
   let clip = ev.step != null ? tm.clips.find((c) => c.key === 's' + ev.step) : null;
   if (!clip) clip = nearestClip(tm);
   state.sel.studio = clip ? { kind: 'clip', run: ev.runId, trial: ev.trial, key: clip.key } : null;
@@ -1701,7 +1758,7 @@ async function jumpTo(ev) {
   state.trace = { run: ev.runId, trial: ev.trial, cluster: ev.cluster, issue: ev.issue, title: of.title, icon: ev.issue ? kindIcon(of.kind) : sevIcon(clusterSev(of)), facts: new Set((ev.facts || []).map((f) => f.o.id)), keys: keys.length ? keys : clip ? [clip.key] : [], ppm: oldPpm };
   // 関わる手が見分けられる大きさまで広げる（× で元の大きさに戻す）
   if (clip) state.t = clip.t;
-  if (span && !ev.issue) state.ppm = Math.max(curPpm(tm), clamp((Math.max(document.querySelector('.main').clientWidth - HEADS_W - 36, 440) * 0.7) / span, PPM_MIN, PPM_MAX));
+  if (span && !ev.issue) state.ppm = Math.max(curPpm(tm), clamp((Math.max(document.querySelector('.main').clientWidth - headsW() - 36, 440) * 0.7) / span, PPM_MIN, PPM_MAX));
   renderAll();
   if (clip) { const el = $('tlBody').querySelector('.clip[data-clip="' + CSS.escape(clip.key) + '"]'); if (el) { ensureVisible(el.offsetLeft); const sc = $('tlScroll'), d = el.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom + 6; if (d > 0) sc.scrollTop += d; } }
 }
@@ -1712,12 +1769,10 @@ async function startJob(path, body) {
   try {
     const j = await api(path, body);
     state.job = j;
-    renderAll();
     pollJob(j.id);
-  } catch (e) {
-    state.jobMsg = { text: String(e.message || e) };
-    renderAll();
-  }
+  } catch (e) { state.jobMsg = { text: String(e.message || e) }; }
+  state.starting = false;
+  renderAll();
 }
 
 function pollJob(id) {
@@ -1725,27 +1780,25 @@ function pollJob(id) {
   const tick = async () => {
     try {
       const j = await api('/job/' + enc(id));
+      await loadIndex();
       state.job = j;
-      if (j.run_id) runCache.delete(j.run_id);
+      const run = j.kind === 'run' && runEntry(j.run_id) ? j.run_id : null;
       if (j.status === 'running') {
-        await loadIndex();
-        renderCtx(); renderBrowser();
-        if (j.run_id && state.runId === j.run_id) { trialCache.forEach((_, k) => { if (k.startsWith(j.run_id + '#')) trialCache.delete(k); }); }
+        // 記録ができ始めたら 1 回だけ開き、見ている間は描き足す
+        if (run && state.shown !== run) { state.shown = run; await openRun(run, 'studio'); } else {
+          if (run && run === state.runId) await followRun(run);
+          keepFocus(() => { renderNext(); renderCtx(); renderBrowser(); });
+        }
         pollTimer = setTimeout(tick, 1500);
         return;
       }
-      await loadIndex();
-      if (j.run_id) { trialCache.forEach((_, k) => { if (k.startsWith(j.run_id + '#')) trialCache.delete(k); }); evCache.clear(); }
-      if (j.status === 'ok') {
-        state.jobMsg = null;
-        if (j.kind === 'run' && j.run_id) { state.job = null; await openRun(j.run_id, 'studio'); return; }
-        if (j.kind === 'analyze') { state.job = null; renderAll(); return; }
-        if (j.kind === 'compare') { cmpCache.clear(); state.sel.compare = null; }
-      } else {
-        state.jobMsg = { text: (j.label || j.kind) + ' が失敗した（exit ' + j.exit_code + '）: ' + (j.log_tail || []).slice(-1)[0], title: (j.log_tail || []).join('\n') };
-      }
       state.job = null;
-      renderAll();
+      if (j.run_id) { const at = j.run_id + '#'; runCache.delete(j.run_id); trialCache.forEach((_, k) => { if (k.startsWith(at) && k !== tkey(state.runId, state.trial)) trialCache.delete(k); }); evCache.clear(); }
+      if (j.status === 'error') state.jobMsg = { text: (j.label || j.kind) + ' が失敗した（exit ' + j.exit_code + '）: ' + (j.log_tail || []).slice(-1)[0], title: (j.log_tail || []).join('\n') };
+      else if (run && state.shown !== run) { state.shown = run; await openRun(run, 'studio'); return; }
+      else if (j.kind === 'compare') { cmpCache.clear(); state.sel.compare = null; }
+      if (j.run_id && j.run_id === state.runId) await followRun(j.run_id);
+      keepFocus(renderAll);
     } catch (e) {
       state.jobMsg = { text: String(e.message || e) };
       state.job = null;
@@ -1755,14 +1808,26 @@ function pollJob(id) {
   tick();
 }
 
-const jobRunning = () => !!(state.job && state.job.status === 'running');
 /** 流し始めたら true */
 function doRun() {
-  if (jobRunning()) return false;
-  if (!state.world || !state.scenario) { state.jobMsg = { text: 'World と Scenario を左で選ぶ' }; renderAll(); return false; }
-  if (state.llm === 'claude' && !window.confirm('実際の LLM（claude）で ' + state.n + ' 試行を走らせる。費用がかかる。続ける？')) return false;
+  if (state.starting || jobRunning() || !state.world || !state.scenario) return false;
+  state.starting = true;
+  renderNext();
   startJob('/run', { world: state.world, scenario: state.scenario, n: state.n, llm: state.llm });
   return true;
+}
+
+/** 流している処理を止める。片付けが済むと、見張り（pollJob）が Run に戻す */
+async function stopRun() {
+  const j = state.job;
+  if (state.starting || j.stopping) return;
+  j.stopping = true;
+  renderNext();
+  try { await api('/job/' + enc(j.id) + '/stop', {}); } catch (e) {
+    j.stopping = false;
+    state.jobMsg = { text: String(e.message || e) };
+    renderAll();
+  }
 }
 
 /* --- 次の Run の窓。結果を見るタブから流すとき、何を流すかを見せてから流す --- */
@@ -1773,10 +1838,9 @@ function renderRunWin() {
     $(id).innerHTML = (cur ? '' : '<option value="">選ぶ</option>') + list.map((x) => '<option value="' + esc(x.id) + '">' + esc(x.id) + '</option>').join('');
     $(id).value = cur || '';
   }
-  $('btnRunGo').disabled = !state.world || !state.scenario;
+  $('btnRunGo').disabled = jobRunning() || !state.world || !state.scenario;
 }
 function openRunWin() {
-  if (jobRunning()) return;
   renderRunWin(); $('runVeil').classList.add('on'); $('app').inert = true;
   (state.world ? state.scenario ? $('btnRunGo') : $('rwScenario') : $('rwWorld')).focus();
 }
@@ -1789,8 +1853,8 @@ function setPpm(v, anchorPx) {
   const sc = $('tlScroll');
   const old = curPpm(tm);
   const next = clamp(v, PPM_MIN, PPM_MAX);
-  const rel = anchorPx == null ? (sc.clientWidth - HEADS_W) / 2 : anchorPx;
-  const tAtAnchor = (sc.scrollLeft + rel - $('tlBody').offsetLeft + HEADS_W * 0) / old; // 分（先頭から）
+  const rel = anchorPx == null ? (sc.clientWidth - headsW()) / 2 : anchorPx;
+  const tAtAnchor = (sc.scrollLeft + rel - $('tlBody').offsetLeft) / old; // 分（先頭から）
   state.ppm = next;
   renderStudio();
   sc.scrollLeft = Math.max(0, tAtAnchor * next - rel + $('tlBody').offsetLeft * 0);
@@ -1800,7 +1864,8 @@ function seekFromPointer(e, ruler) {
   const tm = curTrial();
   if (!tm) return;
   const r = ruler.getBoundingClientRect();
-  state.t = clamp(tm.start + ((e.clientX - r.left) / curPpm(tm)) * 60000, tm.start, tm.end);
+  state.t = tm.start + ((e.clientX - r.left) / curPpm(tm)) * 60000;
+  state.head = state.t >= tm.last;
   updatePlayhead(false);
 }
 
@@ -1860,7 +1925,10 @@ function closeLightbox() { $('lbVeil').classList.remove('on', 'doc'); $('lbBody'
 $('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
 document.querySelectorAll('[data-set="n"]').forEach((b) => b.addEventListener('click', () => { const seq = [1, 2, 3, 5]; state.n = seq[(seq.indexOf(state.n) + 1) % seq.length]; renderTransport(); }));
 document.querySelectorAll('[data-set="llm"]').forEach((b) => b.addEventListener('click', () => { state.llm = state.llm === 'scripted' ? 'claude' : 'scripted'; renderTransport(); }));
-$('btnRun').addEventListener('click', () => { if (state.mode === 'studio') doRun(); else openRunWin(); });
+// Run と「止める」が入れ替わった直後の押しは、入れ替わる前の物への続き（二度押し）なので効かせない
+const SWAP_MS = 600;
+$('btnRun').addEventListener('click', () => { if (performance.now() - state.swapAt < SWAP_MS) return; if (runBusy()) stopRun(); else if (state.mode === 'studio') doRun(); else openRunWin(); });
+$('btnRun').addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }); // 押したままで、続けて効かせない
 $('btnRunGo').addEventListener('click', () => { if (doRun()) closeRunWin(); });
 $('btnRunClose').addEventListener('click', closeRunWin);
 $('runVeil').addEventListener('click', (e) => { if (e.target === $('runVeil')) closeRunWin(); });
@@ -1877,7 +1945,7 @@ $('railFilters').addEventListener('click', (e) => {
 });
 $('browser').addEventListener('click', (e) => {
   const b = e.target.closest('.item'); if (!b) return;
-  if (window.innerWidth <= 719) state.browserOpen = false;
+  if (small()) state.browserOpen = false;
   if (b.dataset.world) openDef('world', b.dataset.world);
   else if (b.dataset.scenario) openDef('scenario', b.dataset.scenario);
   else if (b.dataset.run) openRun(b.dataset.run);
@@ -1911,7 +1979,7 @@ $('tlScroll').addEventListener('wheel', (e) => {
 $('btnZoomIn').addEventListener('click', () => { const tm = curTrial(); if (tm) setPpm(curPpm(tm) * 1.4); });
 $('btnZoomOut').addEventListener('click', () => { const tm = curTrial(); if (tm) setPpm(curPpm(tm) / 1.4); });
 $('btnZoomFit').addEventListener('click', () => { const tm = curTrial(); if (!tm) return; state.ppm = clamp(fitPpm(tm), PPM_MIN, PPM_MAX); renderStudio(); $('tlScroll').scrollLeft = 0; });
-window.addEventListener('resize', () => { if (state.mode === 'studio' && state.ppm == null && curTrial()) renderStudio(); });
+window.addEventListener('resize', () => { renderNext(); if (state.mode === 'studio' && state.ppm == null && curTrial()) renderStudio(); });
 
 $('selA').addEventListener('change', (e) => { state.cmpA = e.target.value; state.fresh = true; state.sel.compare = null; state.open.compare = false; renderAll(); });
 $('selB').addEventListener('change', (e) => { state.cmpB = e.target.value; state.fresh = true; state.sel.compare = null; state.open.compare = false; renderAll(); });
@@ -2012,7 +2080,7 @@ $('trialSeg').addEventListener('click', (e) => {
     state.sel.studio = null;
     renderAll();
     const tm = curTrial();
-    if (tm) { state.t = clamp(state.t, tm.start, tm.end); updatePlayhead(false); }
+    if (tm) updatePlayhead(false);
   };
   // 困りごとをたどっている間は、起きた回を押すとその回で起きた所を開く。所が分からなければ、回を切り替えるだけ
   if (tr && n !== state.trial && outcomeOf(tr.cluster, n) === 'occurred') (tr.issue ? issueEvidence(state.runId, tr.issue.id, n) : evidenceIn(state.runId, tr.cluster, n)).then((ev) => (ev && !ev.missing ? jumpTo(ev) : open()), open);
@@ -2038,7 +2106,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if ($('veil').classList.contains('on') || $('lbVeil').classList.contains('on') || state.mode !== 'studio') return;
-  if (e.key === ' ') { if (e.target.id === 'btnPlay') return; e.preventDefault(); setPlaying(!state.playing); }
+  if (e.key === ' ') { if (e.target.id === 'btnPlay' || e.target.id === 'btnRun') return; e.preventDefault(); setPlaying(!state.playing); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); stepClip(-1); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); stepClip(1); }
 });
@@ -2054,12 +2122,12 @@ async function init() {
     state.scenario = (ix.scenarios.find((s) => s.id === 'first_task') || ix.scenarios[0] || {}).id || null;
     const want = Q.get('run');
     const runs = ix.runs;
-    const pick = (want && runs.find((r) => r.id === want)) || runs.find((r) => r.analyzed && r.kind === 'run') || runs[0] || null;
+    const runningJob = (ix.jobs || []).find((j) => j.status === 'running' && j.kind !== 'compare');
+    const pick = (want && runs.find((r) => r.id === want)) || runs.find((r) => r.running) || runs.find((r) => r.analyzed && r.kind === 'run') || runs[0] || null;
     const mode = Q.get('mode');
     if (mode === 'analyze' || mode === 'compare' || mode === 'studio') state.mode = mode;
     else if (pick && pick.analyzed && pick.kind === 'run') state.mode = 'analyze';
-    const runningJob = (ix.jobs || []).find((j) => j.status === 'running' && j.kind !== 'compare');
-    if (runningJob) { state.job = runningJob; pollJob(runningJob.id); }
+    if (runningJob) { if (runEntry(runningJob.run_id)) state.shown = runningJob.run_id; state.job = runningJob; pollJob(runningJob.id); }
     if (state.mode === 'compare') pickCompareDefaults();
     if (pick) { await openRun(pick.id, state.mode); if (Q.get('trial')) { state.trial = Number(Q.get('trial')) || 1; renderAll(); } }
     else renderAll();

@@ -398,7 +398,7 @@ export class ActorRuntime implements EngineActor {
       if (attempt === 0) observation = built.observation;
       ctx.counters.llmCalls++;
       this.llmCalls++;
-      const r = await ctx.llm.complete({ actorId: this.id, system: this.system, prompt: built.prompt });
+      const r = await ctx.llm.complete({ actorId: this.id, system: this.system, prompt: built.prompt, signal: ctx.signal });
       usage.calls++;
       usage.wall += r.wallMs;
       usage.api += r.apiMs ?? 0;
@@ -410,6 +410,7 @@ export class ActorRuntime implements EngineActor {
       ctx.counters.costUsd += r.costUsd;
       ctx.counters.llmWallMs += r.wallMs;
       this.llmWallMs += r.wallMs;
+      if (ctx.signal?.aborted) break;
       if (r.error) {
         blocked = "llm_error";
         blockedMsg = r.error;

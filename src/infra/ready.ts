@@ -43,6 +43,8 @@ export interface WaitScreenOptions {
   /** 立たないときに添える情報（アプリのログ）。 */
   details?: () => Promise<string>;
   pauseMs?: number;
+  /** 中止の合図。 */
+  signal?: AbortSignal;
 }
 
 /** 端末のブラウザーで url を開き、条件がそろうまで待つ。そろわなければ直し方を添えて投げる。人物のブラウザーの状態は変えない。 */
@@ -52,6 +54,7 @@ export async function waitScreen(ws: WorkstationPort, service: string, url: stri
   for (;;) {
     const remaining = Math.max(1, Math.min(60_000, deadline - Date.now()));
     const r = await ws.call(o.httpOnly ? "sys.http" : "sys.probe_screen", { url, timeoutMs: remaining }, remaining);
+    o.signal?.throwIfAborted();
     problem = r.ok ? screenProblem(r.result as ScreenProbe, expect, o.httpOnly) : `確かめられない（${mask(r.error?.message ?? "端末が返さない")}）`;
     if (!problem) return;
     const left = deadline - Date.now();

@@ -89,8 +89,8 @@ svg.si{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-wid
 .btn-primary{height:28px;padding:0 var(--space-3) 0 10px;display:inline-flex;align-items:center;gap:6px;border-radius:var(--radius-s);background:var(--fill-primary);color:var(--ink-on-fill);font-size:var(--fs-small);font-weight:var(--fw-semibold);transition:background-color var(--dur-fast) var(--ease-out)}
 .btn-primary:hover{background:var(--fill-primary-hover)}
 .btn-primary svg.i{width:16px;height:16px}
-.btn-primary[aria-busy="true"]{cursor:progress}
-.btn-primary:disabled{opacity:.45;cursor:default}
+.btn-primary:disabled,.btn:disabled,.btn[aria-disabled="true"]{opacity:.45;cursor:default}
+.btn-primary:disabled:hover{background:var(--fill-primary)}
 .btn{height:28px;padding:0 var(--space-3) 0 10px;display:inline-flex;align-items:center;gap:6px;border-radius:var(--radius-s);background:var(--surface-3);color:var(--ink-strong);font-size:var(--fs-small);font-weight:var(--fw-medium);transition:background-color var(--dur-fast) var(--ease-out)}
 .btn:hover{background:var(--surface-clip)}
 .btn svg.i{width:16px;height:16px}
@@ -376,10 +376,19 @@ body{font-family:var(--font)}
 /* 次の Run の設定を、Run と 1 つのまとまりにする */
 .next-run{display:flex;align-items:center;gap:var(--space-1);padding:0 0 0 10px;background:var(--surface-1);border-radius:var(--radius-s)}
 .nr-l{font-size:var(--fs-caption);color:var(--ink-body);white-space:nowrap;margin-right:var(--space-1)}
-.next-run .btn-primary{margin-left:var(--space-1)}
+/* 選んだ条件で前にかかった時間 */
+.nr-e{display:flex;align-items:center;gap:4px;padding:0 var(--space-1);font-size:var(--fs-small);color:var(--ink-body);white-space:nowrap;font-feature-settings:"tnum"}
+/* Run と「止める」は、同じ場所・同じ幅で入れ替わる */
+#btnRun{width:84px;justify-content:center;padding:0;white-space:nowrap;margin-left:var(--space-1)}
 /* 結果を見るタブでは、設定を隠して Run だけにする */
 .next-run:has(.nr-l[hidden]){padding:0;background:transparent}
-.next-run .nr-l[hidden] ~ .btn-primary{margin-left:0}
+.next-run .nr-l[hidden] ~ #btnRun{margin-left:0}
+@media (max-width: 719px){
+  .next-run{padding-left:4px}
+  .nr-l{display:none}
+  .nr-e{padding:0 4px 0 0}
+  #btnRun{width:74px}
+}
 .ctx .ctx-t{min-width:0}
 .ctx .ctx-n{flex:none}
 .ctx{gap:var(--space-1)}
@@ -454,6 +463,13 @@ body{font-family:var(--font)}
 #cmpBody .kv{column-gap:28px}
 #cmpBody .kv .ct{display:inline-block}
 #cmpBody .kv .si{margin:0 4px 0 -20px;vertical-align:-3px}
+/* 狭い画面では、名前の列を細くして時間の側を広く残す */
+@media (max-width: 719px){
+  .tl-heads{width:112px;padding-left:var(--space-2);padding-right:4px}
+  #viewStudio .th{padding:0 var(--space-2);gap:6px}
+  #viewStudio .th svg.ti{width:18px;height:18px}
+  #viewStudio .th .nm{font-size:var(--fs-small)}
+}
 @media (max-width: 719px){
   #cmpBody .kv{grid-template-columns:minmax(0,1fr);row-gap:0}
   #cmpBody .kv .v{margin-bottom:var(--space-2)}

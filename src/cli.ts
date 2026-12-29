@@ -347,7 +347,11 @@ async function main(): Promise<number> {
     }
     const error = await startupError({ ...values, containers: needsContainers(world) });
     if (error) return (console.error(error), 2);
+    // Studio の「止める」。Windows では signal が届かないので、起こした側とは IPC で話す
+    const stop = new AbortController();
+    process.on("message", (m) => m === "stop" && stop.abort());
     const common = {
+      signal: stop.signal,
       world,
       baseDir,
       scenario,

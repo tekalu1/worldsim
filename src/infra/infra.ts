@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedWorld } from "../load.ts";
 import { appServiceName, appVolumeKey, containerName, generateCompose, projectName, type ComposeApp } from "./compose.ts";
-import { docker, dockerOk, exec } from "./docker.ts";
+import { docker, dockerOk, exec, removeProject, type ExecOptions } from "./docker.ts";
 import { connectWorkstation, type RpcClient } from "./rpc.ts";
 import { waitScreen } from "./ready.ts";
 import { SEED_SCRIPT, seedCopy } from "./seed.ts";
@@ -119,6 +119,8 @@ export class Infra {
     readonly runId: string,
     outDir: string,
     private root = findRoot(),
+    /** 中止の合図。立ち上げと準備の手を途中でやめる（片付けはやめない）。 */
+    private signal?: AbortSignal,
   ) {
     if (!rw.resolved.apps) throw new Error("この記録の resolved_world.json は前の版の形で、世界を立て直せない。実走し直して記録を作る");
     this.outDir = path.resolve(outDir); // compose の bind mount は絶対パスが要る
@@ -154,12 +156,21 @@ export class Infra {
   async pleiadConfig(input: { login: boolean; work_folder?: string; first_message?: string }): Promise<any> {
     const r = await exec("docker", ["exec", "-i", this.container(this.pleiadId), "node", `/app/${SETUP_FILE}`], {
       timeoutMs: 180_000,
+      signal: this.signal,
       input: JSON.stringify({ ...input, token: this.token }),
     });
     if (r.code !== 0) throw new Error(`Pleiad の事前設定が失敗: ${(r.stderr || r.stdout).slice(-600)}`);
     return JSON.parse(r.stdout.trim().split("\n").pop() ?? "{}");
   }
   container = (svc: string) => containerName(this.runId, svc);
+
+  /** 中止の合図で終わらせてよい docker の手。中止された後は何も始めない。 */
+  private async step(args: string[], opts: ExecOptions = {}, run = docker) {
+    this.signal?.throwIfAborted();
+    const r = await run(args, { ...opts, signal: this.signal });
+    this.signal?.throwIfAborted();
+    return r;
+  }
 
   private tag(appId: string, name: string, c: ContainerSpec): string {
     const recipe = c.build?.recipe;
@@ -222,11 +233,11 @@ export class Infra {
   }
 
   private async exists(image: string): Promise<boolean> {
-    return (await docker(["image", "inspect", image])).code === 0;
+    return (await this.step(["image", "inspect", image])).code === 0;
   }
 
   private async readImageVolumes(tag: string): Promise<void> {
-    const r = await dockerOk(["image", "inspect", "--format", "{{json .Config.Volumes}}", tag]);
+    const r = await this.step(["image", "inspect", "--format", "{{json .Config.Volumes}}", tag], {}, dockerOk);
     this.imageVolumes.set(tag, Object.keys(JSON.parse(r.stdout.trim()) ?? {}));
   }
 
@@ -248,7 +259,7 @@ export class Infra {
       this.timings.workstation_build_cached = true;
     } else {
       log(`Workstation イメージをビルド: ${this.workstationImage}`);
-      const r = await dockerOk(["build", "-t", this.workstationImage, wsDir], { timeoutMs: 900_000 });
+      const r = await this.step(["build", "-t", this.workstationImage, wsDir], { timeoutMs: 900_000 }, dockerOk);
       this.timings.workstation_build_ms = r.ms;
     }
     if (this.hasDesktopWorkstation()) {
@@ -256,7 +267,7 @@ export class Infra {
         this.timings.desktop_workstation_build_cached = true;
       } else {
         log(`desktop Workstation イメージをビルド: ${this.desktopWorkstationImage}`);
-        const r = await dockerOk(["build", "--build-arg", `BASE_IMAGE=${this.workstationImage}`, "-f", path.join(wsDir, "Dockerfile.desktop"), "-t", this.desktopWorkstationImage, wsDir], { timeoutMs: 1_800_000 });
+        const r = await this.step(["build", "--build-arg", `BASE_IMAGE=${this.workstationImage}`, "-f", path.join(wsDir, "Dockerfile.desktop"), "-t", this.desktopWorkstationImage, wsDir], { timeoutMs: 1_800_000 }, dockerOk);
         this.timings.desktop_workstation_build_ms = r.ms;
       }
     }
@@ -271,7 +282,7 @@ export class Infra {
         cached = false;
         if (!b) {
           log(`イメージを取得: ${tag}`);
-          await dockerOk(["pull", "-q", tag], { timeoutMs: 1_800_000 });
+          await this.step(["pull", "-q", tag], { timeoutMs: 1_800_000 }, dockerOk);
         } else await this.build(b, tag, log);
       }
       await this.readImageVolumes(tag);
@@ -289,7 +300,7 @@ export class Infra {
       fs.rmSync(context, { recursive: true, force: true });
       fs.mkdirSync(context, { recursive: true });
       log(`git archive ${b.ref.slice(0, 12)} → ${context}`);
-      await gitArchiveExtract(b.context, b.ref, context, b.paths ?? []);
+      await gitArchiveExtract(b.context, b.ref, context, b.paths ?? [], this.signal);
       if (b.stand_in) {
         const applied = applyStandIn(context, b.stand_in);
         fs.writeFileSync(path.join(context, "WORLDSIM_STAND_IN.json"), JSON.stringify({ stand_in: b.stand_in, applied }, null, 2));
@@ -299,7 +310,7 @@ export class Infra {
     const dockerfile = b.recipe ? path.join(this.root, "docker", `${b.recipe}.Dockerfile`) : path.resolve(context, b.dockerfile);
     log(`イメージをビルド: ${tag}`);
     const args = Object.entries(b.args).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
-    await dockerOk(["build", "-f", dockerfile, ...args, ...(b.target ? ["--target", b.target] : []), "-t", tag, context], { timeoutMs: 1_800_000 });
+    await this.step(["build", "-f", dockerfile, ...args, ...(b.target ? ["--target", b.target] : []), "-t", tag, context], { timeoutMs: 1_800_000 }, dockerOk);
   }
 
   /** 始めの中身（共有フォルダーとアプリの seed）を置くか。分岐では控えの中身を使うので置かない。 */
@@ -317,7 +328,8 @@ export class Infra {
     ];
     const plan = seeds.map(({ appId, s }, i) => seedCopy(s, `/seed/${i}`, `/vol/${appVolumeKey(appId, s.volume)}`));
     log(`アプリの始めの中身を置く（${seeds.length} 件）`);
-    await dockerOk(["run", "--rm", "--user", "0", "--network", "none", "--entrypoint", "node", ...args, this.workstationImage, "-e", SEED_SCRIPT, JSON.stringify(plan)], { timeoutMs: 600_000 });
+    // 中止されても終わりを待つ（docker run を外から終わらせると、コンテナだけが残る）
+    await dockerOk(["run", "--rm", "--label", `com.docker.compose.project=${this.project}`, "--user", "0", "--network", "none", "--entrypoint", "node", ...args, this.workstationImage, "-e", SEED_SCRIPT, JSON.stringify(plan)], { timeoutMs: 600_000 });
   }
 
   /** いまの版のアプリを、compose に渡す形にする。 */
@@ -399,8 +411,8 @@ export class Infra {
     fs.writeFileSync(this.composeFile, yaml);
   }
 
-  private compose(args: string[], timeoutMs = 300_000) {
-    return docker(["compose", "-p", this.project, "-f", this.composeFile, ...args], { timeoutMs });
+  private compose(args: string[]): string[] {
+    return ["compose", "-p", this.project, "-f", this.composeFile, ...args];
   }
 
   /** compose の名前付きボリュームの docker 上の名前（<project>_<key>）。 */
@@ -408,7 +420,7 @@ export class Infra {
 
   /** コンテナ・ネットワーク・ボリュームを作るだけで起動しない（Checkpoint の中身をボリュームへ書いてから up する）。 */
   async create(): Promise<void> {
-    const r = await this.compose(["create"]);
+    const r = await this.step(this.compose(["create"]), { timeoutMs: 300_000 });
     if (r.code !== 0) throw new Error(`compose create が失敗: ${(r.stderr || r.stdout).slice(-1200)}`);
   }
 
@@ -430,7 +442,7 @@ export class Infra {
 
   private async composeUp(args: string[]): Promise<void> {
     const wait = this.waitSeconds();
-    const r = await this.compose(["up", "-d", "--wait", "--wait-timeout", String(wait), ...args], (wait + 120) * 1000);
+    const r = await this.step(this.compose(["up", "-d", "--wait", "--wait-timeout", String(wait), ...args]), { timeoutMs: (wait + 120) * 1000 });
     if (r.code !== 0) throw new Error(`compose up が失敗: ${(r.stderr || r.stdout).slice(-1200)}${await this.appLogs()}`);
   }
 
@@ -451,6 +463,7 @@ export class Infra {
     for (const id of Object.keys(this.rw.world.infrastructure.workstations)) {
       const c = this.rpc(id);
       const ready = await c.call("sys.ready", {}, 30_000);
+      this.signal?.throwIfAborted();
       if (!ready.ok) throw new Error(`Workstation ${id} の RPC が返らない: ${ready.error?.message}`);
     }
     if (this.clockMs !== undefined) await this.setClock(this.clockMs);
@@ -479,7 +492,7 @@ export class Infra {
     const { ready, path } = this.apps[appId].web;
     const expect = p === ready.path ? ready : { timeout: ready.timeout };
     const ws = this.rpc(Object.keys(this.rw.world.infrastructure.workstations)[0]);
-    await waitScreen(ws, appId, this.appUrl(appId, p), expect, { httpOnly: p !== path, details: () => this.appLogs() });
+    await waitScreen(ws, appId, this.appUrl(appId, p), expect, { httpOnly: p !== path, details: () => this.appLogs(), signal: this.signal });
   }
 
   /** 準備・権限の手を順に流す。失敗したらそこで止める。vars は {{…}} に入れる値。 */
@@ -490,11 +503,12 @@ export class Infra {
     const deep = (v: unknown): unknown => (typeof v === "string" ? fill(v) : Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v);
     const out: StepResult[] = [];
     for (const s of steps) {
+      this.signal?.throwIfAborted();
       let result: StepResult;
       if ("exec" in s) {
         const svc = appServiceName(appId, s.in ?? app.web.container, app.web.container);
         const argv = s.exec.map((a) => fill(a));
-        const r = await exec("docker", ["exec", ...(s.user ? ["-u", s.user] : []), this.container(svc), ...argv], { timeoutMs: 300_000 });
+        const r = await exec("docker", ["exec", ...(s.user ? ["-u", s.user] : []), this.container(svc), ...argv], { timeoutMs: 300_000, signal: this.signal });
         result = { step: `${svc}: ${s.exec.join(" ")}`.slice(0, 200), ok: r.code === 0, detail: tail(r.code === 0 ? r.stdout : r.stderr || r.stdout) };
       } else {
         const h = s.http;
@@ -561,7 +575,7 @@ export class Infra {
     if (this.tokens[appId]) return this.tokens[appId];
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      const r = await docker(["logs", this.container(appId)]);
+      const r = await this.step(["logs", this.container(appId)]);
       const m = new RegExp(pattern).exec(r.stdout + r.stderr);
       if (m) return m[1];
       await sleep(500);
@@ -589,13 +603,9 @@ export class Infra {
   async down(volumes: boolean): Promise<number> {
     await this.closeRpcs();
     const t0 = Date.now();
-    await this.compose(["down", ...(volumes ? ["-v"] : []), "--remove-orphans", "-t", "2"], 180_000);
-    if (volumes) {
-      // 入れ替えた版が使わなくなったボリュームも消す
-      const left = await docker(["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${this.project}`]);
-      const names = left.stdout.split(/\s+/).filter(Boolean);
-      if (names.length) await docker(["volume", "rm", ...names]);
-    }
+    await docker(this.compose(["down", ...(volumes ? ["-v"] : []), "--remove-orphans", "-t", "2"]), { timeoutMs: 180_000 });
+    // 入れ替えた版が使わなくなったボリュームと、立ち上げの途中で止めたときの残りも消す
+    if (volumes) await removeProject(this.project);
     return Date.now() - t0;
   }
 
@@ -626,15 +636,15 @@ export class Infra {
 }
 
 /** 版から取り出す。版に無いパスは飛ばす。全体は取り出さない指定ができる（リンクを含むフォルダーは Windows で展開に失敗する）。 */
-function gitArchiveExtract(repo: string, commit: string, dir: string, wanted: string[]): Promise<void> {
+function gitArchiveExtract(repo: string, commit: string, dir: string, wanted: string[], signal?: AbortSignal): Promise<void> {
   const top = spawnSync("git", ["-C", repo, "ls-tree", "--name-only", commit], { encoding: "utf8", windowsHide: true });
   if (top.status !== 0) return Promise.reject(new Error(`git ls-tree が失敗: ${top.stderr.slice(0, 400)}`));
   const present = new Set(top.stdout.split("\n"));
   const paths = wanted.filter((p) => present.has(p));
   return new Promise((resolve, reject) => {
-    const g = spawn("git", ["-C", repo, "archive", "--format=tar", commit, ...paths], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const g = spawn("git", ["-C", repo, "archive", "--format=tar", commit, ...paths], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal });
     // tar には展開先を引数で渡さない（Git Bash の GNU tar は Windows のパスを読めない）
-    const t = spawn("tar", ["-x"], { cwd: dir, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const t = spawn("tar", ["-x"], { cwd: dir, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, signal });
     let err = "";
     g.stderr.on("data", (d) => (err += d));
     t.stderr.on("data", (d) => (err += d));

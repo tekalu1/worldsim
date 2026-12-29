@@ -27,6 +27,8 @@ export interface RunsSummary {
   concurrency: number;
   concurrency_reason: string;
   wall_ms: number;
+  /** 途中で止めた。始めていなかった試行は trials に入らない。 */
+  stopped?: true;
   /** 並べずに 1 本ずつ走らせたときの見込み（各試行の実時間の和）。 */
   serial_wall_ms_estimate: number;
   /** まとまりの費用の上限（指定したとき）。analyze はこの続きから評価役の分を数える。 */
@@ -69,7 +71,14 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const bad = unsupportedEvents(o.scenario, { eventKinds: containers ? DOCKER_EVENT_KINDS : new Set() });
   if (bad.length) throw new Error(`${containers ? "コンテナ" : "コンテナなし"}の実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
   // イメージは 1 回だけ用意する（並べた試行でビルドを重ねない）
-  if (containers) await new Infra(rw, `${id}-prep`, path.join(outDir, ".prep")).prepareImages((m) => say(`[infra] ${m}`));
+  const aborted = () => Boolean(o.signal?.aborted);
+  if (containers) {
+    try {
+      await new Infra(rw, `${id}-prep`, path.join(outDir, ".prep"), undefined, o.signal).prepareImages((m) => say(`[infra] ${m}`));
+    } catch (e) {
+      if (!aborted()) throw e;
+    }
+  }
 
   // メモリの見張り（ホストの空き・この Run のコンテナの和）
   const mem = { min: freeStart, peak: null as number | null, samples: 0 };
@@ -101,7 +110,8 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const worker = async () => {
     for (;;) {
       const k = ++next;
-      if (k > o.runs) return;
+      // 中止された後は次を始めない。1 本目だけは、始める前に中止されても記録を残す（Run として開けるように）
+      if (k > o.runs || (k > 1 && aborted())) return;
       const name = `trial-${String(k).padStart(2, "0")}`;
       const tdir = path.join(outDir, name);
       const runId = `${id}-t${String(k).padStart(2, "0")}`;
@@ -128,7 +138,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const workers: Promise<void>[] = [];
   for (let i = 0; i < conc.n; i++) {
     workers.push(worker());
-    if (containers) await sleep(4000);
+    for (let ms = 0; containers && ms < 4000 && !aborted(); ms += 200) await sleep(200);
   }
   await Promise.all(workers);
   watching = false;
@@ -162,6 +172,7 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
     concurrency: conc.n,
     concurrency_reason: conc.reason,
     wall_ms: Date.now() - t0,
+    ...(aborted() && (results.length < o.runs || results.some((t) => t.stop_reason === "aborted")) ? { stopped: true as const } : {}),
     serial_wall_ms_estimate: results.reduce((x, t) => x + t.wall_ms, 0),
     ...(o.budget ? { budget: { limit_usd: o.budget.limitUsd, spent_usd: Math.round(o.budget.spentUsd * 1e5) / 1e5 } } : {}),
     memory: { host_total_mb: Math.round(os.totalmem() / 2 ** 20), host_free_start_mb: Math.round(freeStart), host_free_min_mb: Math.round(mem.min), containers_peak_mb: mem.peak === null ? null : Math.round(mem.peak), samples: mem.samples },

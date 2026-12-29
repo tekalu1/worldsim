@@ -38,6 +38,8 @@ export interface DockerEnvironmentOptions {
   /** AI の代役の返事を作る AI。null なら決まった返事（canned）。 */
   relayLlm: LlmProvider | null;
   imagesReady?: boolean;
+  /** 中止の合図。infra にも同じものを渡しておく。 */
+  signal?: AbortSignal;
   /** true なら終わっても片付けない。 */
   keep?: boolean;
   checkpoints?: { plan: CheckpointPlan; stopWhenDone: boolean };
@@ -118,6 +120,9 @@ export class DockerEnvironment implements Environment {
       run.say(`[restore ${run.runId}] ボリュームを戻した: ${rr.ms} ms・${rr.bytes} bytes・観測 ${obs.ms} ms`);
     }
     this.infraOk = true;
+    // 立ち上げの間に中止されたら、端末の返事を待たない
+    const hangUp = () => void infra.closeRpcs();
+    this.o.signal?.addEventListener("abort", hangUp, { once: true });
     await infra.up((m) => run.say(`[infra ${run.runId}] ${m}`));
     await this.checkClocks(run);
     // 分岐では準備は流さない（中身は控えに入っている）
@@ -126,6 +131,8 @@ export class DockerEnvironment implements Environment {
     for (const [id, app] of Object.entries(infra.apps)) {
       if (app.web.path !== app.web.ready.path || (!restore && app.setup.length)) await infra.checkScreen(id);
     }
+    this.o.signal?.throwIfAborted();
+    this.o.signal?.removeEventListener("abort", hangUp);
     this.sharedStart = restore ? (restore.state.shared_start ?? {}) : Object.fromEntries((await this.sharedDigests()).map((f) => [f.path, f.sha256]));
     run.log.fact(run.startMs, "infra_ready", { ...infra.timings });
     run.say(`[infra ${run.runId}] ready: up→ready ${infra.timings.up_to_ready_ms} ms`);
@@ -159,6 +166,7 @@ export class DockerEnvironment implements Environment {
       // 事前設定の会話の返事が終わってから進む
       await this.relay?.settle();
     } catch (err) {
+      this.o.signal?.throwIfAborted();
       res = { error: String((err as Error).message ?? err).slice(0, 400) };
     }
     const ok = !res.error && (res.steps ?? []).every((s: { ok: boolean }) => s.ok);
@@ -178,6 +186,7 @@ export class DockerEnvironment implements Environment {
       }
       return { ok: r.setup.every((s) => s.ok), service: a.service, from: r.from, to: r.to, ms: r.ms, ...(r.setup.length ? { steps: r.setup } : {}) };
     } catch (err) {
+      this.o.signal?.throwIfAborted();
       return { ok: false, service: a.service, to: a.ref, error: String((err as Error).message ?? err).slice(0, 1200) };
     }
   }
@@ -240,7 +249,7 @@ export class DockerEnvironment implements Environment {
       } else if (run.counters.costUsd >= run.limits.max_cost_usd) {
         text = FALLBACK;
       } else {
-        const r = await this.o.relayLlm.complete({ actorId: "ai-stand-in", system: relaySystem(si, req.cwd, run.scenario.date, at), prompt: relayPrompt(req) });
+        const r = await this.o.relayLlm.complete({ actorId: "ai-stand-in", system: relaySystem(si, req.cwd, run.scenario.date, at), prompt: relayPrompt(req), signal: this.o.signal });
         ai.calls++;
         ai.cost_usd += r.costUsd;
         ai.input_tokens += r.usage.inputTokens;
