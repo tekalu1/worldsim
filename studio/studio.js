@@ -33,7 +33,7 @@ const shotUrl = (run, trial, name) => '/api/run/' + enc(run) + '/trial/' + trial
 
 /* ================= state ================= */
 const state = {
-  mode: 'studio', index: null, world: null, scenario: null, runId: null, trial: 1,
+  mode: 'studio', main: 'run', intake: null, index: null, world: null, // main: Studio の主な面。run か intake（資料から作る職場） scenario: null, runId: null, trial: 1,
   t: 0, playing: false, speed: 1, ppm: null, filter: null, browserOpen: window.innerWidth > 719,
   sel: { studio: null, analyze: null, compare: null }, open: { studio: false, analyze: false, compare: false },
   tab: 'screen', shotIdx: 0, n: 1, llm: 'scripted',
@@ -337,6 +337,8 @@ async function loadTrial(runId, n) {
 }
 
 /* ================= 現在の対象 ================= */
+/** 資料を入れる → 読み取り → 職場 → 直す（studio/intake.js） */
+let intake = null;
 const curRunView = () => (state.runId ? runCache.get(state.runId) || null : null);
 const curTrial = () => (state.runId ? trialCache.get(tkey(state.runId, state.trial)) || null : null);
 const trialNumbers = () => { const r = curRunView(); return r && r.trials.length ? r.trials.map((t) => t.trial) : [1]; };
@@ -361,28 +363,47 @@ function ensureLoaded() {
 /* ================= render: chrome ================= */
 function renderMode() {
   document.querySelectorAll('#modeSeg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === state.mode)));
-  $('viewStudio').classList.toggle('on', state.mode === 'studio');
+  const making = intake.on();
+  $('viewStudio').classList.toggle('on', state.mode === 'studio' && !making);
+  $('viewIntake').classList.toggle('on', making);
   $('viewAnalyze').classList.toggle('on', state.mode === 'analyze');
   $('viewCompare').classList.toggle('on', state.mode === 'compare');
-  const st = state.mode === 'studio';
+  const st = state.mode === 'studio' && !making;
   $('btGroupL').style.visibility = st ? '' : 'hidden';
   $('btGroupC').style.visibility = st ? '' : 'hidden';
+  $('btnInspector').disabled = making && !intake.canInspect();
 }
 
 const jobRunning = () => !!(state.job && state.job.status === 'running');
 const runBusy = () => state.starting || (jobRunning() && state.job.kind === 'run');
+/** 流せる World と Scenario。worlds/・scenarios/ にある物と、資料から作った職場（id は intake:<名前>、1 日は intake:<名前>:<番号>） */
+function runDefs() {
+  const ix = state.index || { worlds: [], scenarios: [], intakes: [] }, made = ix.intakes.filter((x) => x.days.length);
+  return {
+    worlds: [...made.map((x) => ({ id: intake.idOf(x.name), label: intake.titleOf(x), name: x.title, intake: x.name })), ...ix.worlds],
+    scenarios: [...made.flatMap((x) => x.days.map((d, i) => ({ id: intake.idOf(x.name, i + 1), label: d.name, name: d.name, intake: x.name, day: i + 1 }))), ...ix.scenarios],
+  };
+}
+/** その World と組にできる Scenario。資料から作った 1 日は、その職場の人が居る前提なので、ほかの World とは組まない */
+const scenariosFor = (world) => { const { worlds, scenarios } = runDefs(), of = (worlds.find((w) => w.id === world) || {}).intake; return scenarios.filter((s) => s.intake === of); };
+/** World を選ぶ。前の Scenario と組にできなければ、資料から作った職場では 1 日目を、ほかでは無しにする */
+function pickWorld(id) {
+  state.world = id || null;
+  const fit = scenariosFor(state.world);
+  if (!fit.some((s) => s.id === state.scenario)) state.scenario = fit.length && fit[0].intake ? fit[0].id : null;
+}
 /** 選んだ条件で前にかかった実時間（ミリ秒）の真ん中の値。最後まで流れた、同じ World・LLM・試行回数の Run から出す。同じ Scenario の Run があれば、それだけを見る。無ければ null */
 function usualWall() {
-  const ix = state.index, name = (list, id) => (list.find((d) => d.id === id) || {}).name;
-  const world = name(ix.worlds, state.world), scenario = name(ix.scenarios, state.scenario);
-  const like = ix.runs.filter((r) => r.wall_ms && !r.branch && r.world === world && r.llm === state.llm && r.n === state.n), same = like.filter((r) => r.scenario === scenario);
+  const ix = state.index, defs = runDefs(), w = defs.worlds.find((d) => d.id === state.world) || {};
+  const world = w.name, scenario = (defs.scenarios.find((d) => d.id === state.scenario) || {}).name;
+  const like = ix.runs.filter((r) => r.wall_ms && !r.branch && (r.intake || null) === (w.intake || null) && r.world === world && r.llm === state.llm && r.n === state.n), same = like.filter((r) => r.scenario === scenario);
   const ms = (same.length ? same : like).map((r) => r.wall_ms).sort((a, b) => a - b), mid = ms.length >> 1;
   return ms.length ? (ms.length % 2 ? ms[mid] : (ms[mid - 1] + ms[mid]) / 2) : null;
 }
 /** 次の Run のまとまり。流している間、Run は同じ場所で「止める」になる */
 function renderNext() {
-  const st = state.mode === 'studio', busy = runBusy(), ix = state.index || { worlds: [], scenarios: [] };
-  const can = !busy && !jobRunning() && (st ? state.world && state.scenario : ix.worlds.length && ix.scenarios.length);
+  const st = state.mode === 'studio', busy = runBusy(), defs = runDefs();
+  const can = !busy && !jobRunning() && (st ? state.world && state.scenario : defs.worlds.length && defs.scenarios.length);
   if (busy !== state.busy) { state.busy = busy; state.swapAt = performance.now(); }
   // 結果を見るタブでは、次の Run の設定を出さない（見ている結果の条件と読まれる）。設定は Run を押して開く窓に出す
   document.querySelectorAll('.next-run>:not(#btnRun)').forEach((e) => { e.hidden = !st; });
@@ -404,15 +425,17 @@ function jobProgressText(j) {
   if (!j) return '';
   const tr = (j.progress && j.progress.trials) || [];
   if (j.kind === 'run') return (j.run_id || '') + ' · ' + (tr.length ? tr.map((t) => '#' + t.trial + ' ' + t.steps + '手' + (t.done && t.stop_reason !== 'aborted' ? ' 完了' : '')).join(' · ') : '立ち上げ中');
+  if (j.kind === 'intake') { const x = state.index && state.index.intakes.find((y) => y.name === j.intake); return x ? intake.titleOf(x) + ' · ' + x.read + ' / ' + x.total : ''; }
   return j.label || '';
 }
 
 function renderCtx() {
   const el = $('ctxName');
   const j = state.job;
-  if (j && j.status === 'running') { el.innerHTML = si('i-runs', 'c-keep') + '<span class="ctx-t">' + esc(jobProgressText(j)) + '</span>'; el.title = (j.log_tail || []).join('\n'); return; }
+  if (j && j.status === 'running' && !(j.kind === 'intake' && intake.on() && j.intake === state.intake)) { el.innerHTML = si('i-runs', 'c-keep') + '<span class="ctx-t">' + esc(jobProgressText(j)) + '</span>'; el.title = (j.log_tail || []).join('\n'); return; }
   if (state.jobMsg) { el.innerHTML = si('i-err', 'c-over') + '<span class="ctx-t">' + esc(state.jobMsg.text) + '</span>'; el.title = state.jobMsg.title || ''; return; }
   el.title = '';
+  if (intake.on()) { el.innerHTML = intake.title() ? '<span class="ctx-t">' + esc(intake.title()) + '</span>' : ''; return; }
   // 見ている記録を何回流したものかは、記録の名前のすぐ後に出す
   const nOf = (id) => { const r = runEntry(id); return r && r.n ? '（' + r.n + ' 回）' : ''; };
   if (state.mode === 'compare') el.innerHTML = [state.cmpA, state.cmpB].map((id) => '<span class="ctx-t">' + esc(id || '—') + '</span><span class="ctx-n">' + nOf(id) + '</span>').join('<span class="ctx-n">/</span>');
@@ -432,18 +455,24 @@ function runMeta(r) {
 }
 
 function renderBrowser() {
-  const ix = state.index || { worlds: [], scenarios: [], runs: [] };
+  const ix = state.index || { worlds: [], scenarios: [], runs: [], intakes: [] }, making = intake.on();
   [['worlds', 'grpWorlds'], ['scenarios', 'grpScenarios'], ['runs', 'grpRuns']].forEach(([f, id]) => { $(id).hidden = state.filter !== null && state.filter !== f; });
   document.querySelectorAll('#railFilters [data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === state.filter)));
   $('app').classList.toggle('no-browser', !state.browserOpen);
   $('btnBrowser').setAttribute('aria-pressed', String(state.browserOpen));
-  $('cntWorlds').textContent = ix.worlds.length;
-  $('cntScenarios').textContent = ix.scenarios.length;
+  const days = state.world || !state.intake ? scenariosFor(state.world).filter((s) => s.intake) : [];
+  $('btnNew').hidden = intake.isNew();
+  $('cntWorlds').textContent = ix.intakes.length + ix.worlds.length;
+  $('cntScenarios').textContent = days.length + ix.scenarios.length;
   $('cntRuns').textContent = ix.runs.length;
   const defSel = state.sel[state.mode] && state.sel[state.mode].kind === 'def' ? state.sel[state.mode] : null;
-  $('listWorlds').innerHTML = ix.worlds.map((w) =>
+  $('listWorlds').innerHTML = ix.intakes.map((x) => {
+    const id = intake.idOf(x.name), part = ['running', 'stopped', 'failed'].includes(x.state) && x.read < x.total;
+    return '<button type="button" class="item" data-world="' + esc(id) + '" aria-current="' + (making ? x.name === state.intake : id === state.world) + '" title="' + esc(intake.titleOf(x)) + '"><span class="nm">' + esc(intake.titleOf(x)) + '</span>' + (part ? '<span class="meta"><span class="bar" role="img" aria-label="' + x.read + ' / ' + x.total + '"><i style="transform:scaleX(' + (x.read / x.total).toFixed(3) + ')"></i></span></span>' : '') + '</button>';
+  }).join('') + ix.worlds.map((w) =>
     '<button type="button" class="item" data-world="' + esc(w.id) + '" aria-current="' + (w.id === state.world) + '" title="' + esc(w.name + (w.description ? ' — ' + w.description : '')) + '"><span class="nm">' + esc(w.id) + '</span></button>').join('') || '<div class="grp-empty">worlds/ に無い</div>';
-  $('listScenarios').innerHTML = ix.scenarios.map((s) =>
+  $('listScenarios').innerHTML = days.map((s) =>
+    '<button type="button" class="item" data-scenario="' + esc(s.id) + '" aria-current="' + (s.id === state.scenario) + '" title="' + esc(s.label) + '"><span class="nm">' + esc(s.label) + '</span></button>').join('') + ix.scenarios.map((s) =>
     '<button type="button" class="item" data-scenario="' + esc(s.id) + '" aria-current="' + (s.id === state.scenario) + '" title="' + esc(s.name + (s.description ? ' — ' + s.description : '')) + '"><span class="nm">' + esc(s.id) + '</span></button>').join('') || '<div class="grp-empty">scenarios/ に無い</div>';
   $('listRuns').innerHTML = runOrder(ix.runs).map(({ r, depth }) => {
     const b = r.branch;
@@ -715,13 +744,9 @@ function tickPlan(ppm) {
 }
 
 function renderStudio() {
+  if (intake.on()) { intake.render(); return; }
   const tl = $('tlBody'), heads = $('tlHeads');
   renderTrace();
-  if (!state.runId) {
-    heads.innerHTML = ''; tl.style.width = '';
-    tl.innerHTML = '<div class="empty"><div class="t">Run がまだ無い</div><div>左の World と Scenario を選んで、上の Run を押す。</div></div>';
-    return;
-  }
   const tm = curTrial();
   if (!tm) {
     heads.innerHTML = '';
@@ -1518,6 +1543,7 @@ function renderDrawer() {
   const app = $('app'), was = app.classList.contains('drawer-open');
   app.classList.toggle('drawer-open', open);
   $('btnInspector').setAttribute('aria-pressed', String(open));
+  if (intake.renderDrawer()) return;
   if (!open) { drawnIssue = ''; return; }
   const own = state.sel[m].kind === 'def' ? null : drawerIssue();
   $('drawer').classList.toggle('is', !!own);
@@ -1660,6 +1686,7 @@ function stepClip(dir) {
 
 function toggleInspector() {
   const m = state.mode;
+  if (intake.on() && (!state.sel.studio || state.sel.studio.kind !== 'def')) { intake.toggle(); return; }
   if (state.open[m]) state.open[m] = false;
   else {
     if (!state.sel[m]) {
@@ -1674,7 +1701,10 @@ function toggleInspector() {
 }
 
 async function openDef(type, id) {
-  if (type === 'world') state.world = id; else state.scenario = id;
+  const own = runDefs()[type + 's'].find((d) => d.id === id) || {};
+  if (own.intake || id.startsWith('intake:')) { await intake.open(own.intake || id.slice(7), { day: (own.day || 1) - 1 }); return; }
+  state.main = 'run'; state.intake = null;
+  if (type === 'world') pickWorld(id); else { state.scenario = id; if (!scenariosFor(state.world).some((s) => s.id === id)) state.world = null; }
   try {
     const d = await api('/def/' + type + '/' + enc(id));
     state.sel[state.mode] = { kind: 'def', type, id, path: d.path, yaml: d.yaml };
@@ -1687,6 +1717,8 @@ async function openDef(type, id) {
 function pickDefsOf(id) {
   const e = runEntry(id) || {}, ix = state.index || { worlds: [], scenarios: [] };
   if (e.running && !e.world) return; // 流し始めたばかりで、まだ記録に無い。選んで流したままにする
+  const made = ix.intakes && ix.intakes.find((x) => x.name === e.intake && x.days.length);
+  if (made) { state.world = intake.idOf(made.name); state.scenario = intake.idOf(made.name, Math.max(0, made.days.findIndex((d) => d.name === e.scenario)) + 1); return; }
   const inList = (list, x) => (list.some((d) => d.id === x) ? x : null);
   state.world = inList(ix.worlds, e.world);
   state.scenario = inList(ix.scenarios, e.scenario);
@@ -1694,7 +1726,7 @@ function pickDefsOf(id) {
 
 async function openRun(id, mode) {
   setPlaying(false);
-  state.runId = id; state.trial = 1; state.err = null;
+  state.runId = id; state.trial = 1; state.err = null; state.main = 'run';
   const e = runEntry(id);
   pickDefsOf(id);
   state.sel.studio = null; state.sel.analyze = null; state.open.studio = false; state.open.analyze = false; state.trace = null;
@@ -1714,7 +1746,7 @@ async function openRun(id, mode) {
 
 /** 描き直しでフォーカスのある物が作り直されたら、同じ物へ戻す */
 function keepFocus(draw) {
-  const a = document.activeElement, k = ['run', 'world', 'scenario', 'clip', 'trial'].find((x) => a && a.dataset && a.dataset[x]);
+  const a = document.activeElement, k = ['k', 'run', 'world', 'scenario', 'clip', 'trial'].find((x) => a && a.dataset && a.dataset[x]);
   draw();
   if (k && !a.isConnected) { const el = document.querySelector('[data-' + k + '="' + CSS.escape(a.dataset[k]) + '"]'); if (el) el.focus({ preventScroll: true }); }
 }
@@ -1737,7 +1769,7 @@ async function followRun(id) {
 async function jumpTo(ev) {
   if (!ev || ev.missing) return;
   setPlaying(false);
-  state.runId = ev.runId; state.trial = ev.trial;
+  state.runId = ev.runId; state.trial = ev.trial; state.main = 'run';
   pickDefsOf(ev.runId);
   state.mode = 'studio';
   const tm = await loadTrial(ev.runId, ev.trial);
@@ -1782,14 +1814,15 @@ function pollJob(id) {
       const j = await api('/job/' + enc(id));
       await loadIndex();
       state.job = j;
-      const run = j.kind === 'run' && runEntry(j.run_id) ? j.run_id : null;
+      const run = j.kind === 'run' && runEntry(j.run_id) ? j.run_id : null, reading = j.kind === 'intake';
       if (j.status === 'running') {
         // 記録ができ始めたら 1 回だけ開き、見ている間は描き足す
         if (run && state.shown !== run) { state.shown = run; await openRun(run, 'studio'); } else {
           if (run && run === state.runId) await followRun(run);
-          keepFocus(() => { renderNext(); renderCtx(); renderBrowser(); });
+          if (reading) await intake.follow(j);
+          keepFocus(() => { renderNext(); renderCtx(); renderBrowser(); if (reading && intake.on()) intake.render(); });
         }
-        pollTimer = setTimeout(tick, 1500);
+        pollTimer = setTimeout(tick, reading ? 1000 : 1500);
         return;
       }
       state.job = null;
@@ -1797,6 +1830,7 @@ function pollJob(id) {
       if (j.status === 'error') state.jobMsg = { text: (j.label || j.kind) + ' が失敗した（exit ' + j.exit_code + '）: ' + (j.log_tail || []).slice(-1)[0], title: (j.log_tail || []).join('\n') };
       else if (run && state.shown !== run) { state.shown = run; await openRun(run, 'studio'); return; }
       else if (j.kind === 'compare') { cmpCache.clear(); state.sel.compare = null; }
+      if (reading) await intake.follow(j);
       if (j.run_id && j.run_id === state.runId) await followRun(j.run_id);
       keepFocus(renderAll);
     } catch (e) {
@@ -1813,7 +1847,8 @@ function doRun() {
   if (state.starting || jobRunning() || !state.world || !state.scenario) return false;
   state.starting = true;
   renderNext();
-  startJob('/run', { world: state.world, scenario: state.scenario, n: state.n, llm: state.llm });
+  const day = runDefs().scenarios.find((s) => s.id === state.scenario);
+  startJob('/run', { ...(day.intake ? { intake: day.intake, day: day.day } : { world: state.world, scenario: state.scenario }), n: state.n, llm: state.llm });
   return true;
 }
 
@@ -1822,7 +1857,7 @@ async function stopRun() {
   const j = state.job;
   if (state.starting || j.stopping) return;
   j.stopping = true;
-  renderNext();
+  keepFocus(() => { renderNext(); if (intake.on()) intake.render(); });
   try { await api('/job/' + enc(j.id) + '/stop', {}); } catch (e) {
     j.stopping = false;
     state.jobMsg = { text: String(e.message || e) };
@@ -1833,9 +1868,8 @@ async function stopRun() {
 /* --- 次の Run の窓。結果を見るタブから流すとき、何を流すかを見せてから流す --- */
 const runOpen = () => $('runVeil').classList.contains('on');
 function renderRunWin() {
-  const ix = state.index || { worlds: [], scenarios: [] };
-  for (const [id, list, cur] of [['rwWorld', ix.worlds, state.world], ['rwScenario', ix.scenarios, state.scenario]]) {
-    $(id).innerHTML = (cur ? '' : '<option value="">選ぶ</option>') + list.map((x) => '<option value="' + esc(x.id) + '">' + esc(x.id) + '</option>').join('');
+  for (const [id, list, cur] of [['rwWorld', runDefs().worlds, state.world], ['rwScenario', scenariosFor(state.world), state.scenario]]) {
+    $(id).innerHTML = (cur ? '' : '<option value="">選ぶ</option>') + list.map((x) => '<option value="' + esc(x.id) + '">' + esc(x.label || x.id) + '</option>').join('');
     $(id).value = cur || '';
   }
   $('btnRunGo').disabled = jobRunning() || !state.world || !state.scenario;
@@ -1932,7 +1966,7 @@ $('btnRun').addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Ent
 $('btnRunGo').addEventListener('click', () => { if (doRun()) closeRunWin(); });
 $('btnRunClose').addEventListener('click', closeRunWin);
 $('runVeil').addEventListener('click', (e) => { if (e.target === $('runVeil')) closeRunWin(); });
-$('rwWorld').addEventListener('change', (e) => { state.world = e.target.value; renderBrowser(); renderRunWin(); });
+$('rwWorld').addEventListener('change', (e) => { pickWorld(e.target.value); renderBrowser(); renderRunWin(); });
 $('rwScenario').addEventListener('change', (e) => { state.scenario = e.target.value; renderBrowser(); renderRunWin(); });
 $('btnExport').addEventListener('click', openExport);
 $('btnTheme').addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'));
@@ -1979,7 +2013,7 @@ $('tlScroll').addEventListener('wheel', (e) => {
 $('btnZoomIn').addEventListener('click', () => { const tm = curTrial(); if (tm) setPpm(curPpm(tm) * 1.4); });
 $('btnZoomOut').addEventListener('click', () => { const tm = curTrial(); if (tm) setPpm(curPpm(tm) / 1.4); });
 $('btnZoomFit').addEventListener('click', () => { const tm = curTrial(); if (!tm) return; state.ppm = clamp(fitPpm(tm), PPM_MIN, PPM_MAX); renderStudio(); $('tlScroll').scrollLeft = 0; });
-window.addEventListener('resize', () => { renderNext(); if (state.mode === 'studio' && state.ppm == null && curTrial()) renderStudio(); });
+window.addEventListener('resize', () => { renderNext(); if (state.mode === 'studio' && (intake.on() || (state.ppm == null && curTrial()))) renderStudio(); });
 
 $('selA').addEventListener('change', (e) => { state.cmpA = e.target.value; state.fresh = true; state.sel.compare = null; state.open.compare = false; renderAll(); });
 $('selB').addEventListener('change', (e) => { state.cmpB = e.target.value; state.fresh = true; state.sel.compare = null; state.open.compare = false; renderAll(); });
@@ -2043,7 +2077,7 @@ async function jumpFromFriction(i) {
   jumpTo(ev);
 }
 
-$('drTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; if (drawerIssue() && state.sel[state.mode].kind !== 'def') state.issueTab = b.dataset.tab; else state.tab = b.dataset.tab; renderDrawer(); });
+$('drTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (!b || intake.tab(b.dataset.tab)) return; if (drawerIssue() && state.sel[state.mode].kind !== 'def') state.issueTab = b.dataset.tab; else state.tab = b.dataset.tab; renderDrawer(); });
 $('drBody').addEventListener('click', (e) => {
   const own = drawerIssue();
   if (own && e.target.closest('[data-act="again"]')) { renderIssue(own, true); return; }
@@ -2096,7 +2130,8 @@ $('veil').addEventListener('click', (e) => { if (e.target === $('veil')) closeEx
 $('lbVeil').addEventListener('click', (e) => { if (e.target === $('lbVeil')) closeLightbox(); });
 
 document.addEventListener('keydown', (e) => {
-  const tag = e.target && e.target.tagName;
+  const tag = e.target && e.target.tagName, modal = $('lbVeil').classList.contains('on') || $('veil').classList.contains('on') || runOpen();
+  if (e.key === 'Escape' && !modal && intake.on() && state.open.studio) { if (state.sel.studio.kind === 'intake') intake.close(); else toggleInspector(); return; }
   if (runOpen()) { if (e.key === 'Escape') closeRunWin(); return; }
   if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
   if (e.key === 'Escape') {
@@ -2105,13 +2140,14 @@ document.addEventListener('keydown', (e) => {
     if (state.open[state.mode]) toggleInspector();
     return;
   }
-  if ($('veil').classList.contains('on') || $('lbVeil').classList.contains('on') || state.mode !== 'studio') return;
+  if ($('veil').classList.contains('on') || $('lbVeil').classList.contains('on') || state.mode !== 'studio' || intake.on()) return;
   if (e.key === ' ') { if (e.target.id === 'btnPlay' || e.target.id === 'btnRun') return; e.preventDefault(); setPlaying(!state.playing); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); stepClip(-1); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); stepClip(1); }
 });
 
 /* ================= init ================= */
+intake = window.studioIntake({ $, esc, si, api, state, small, parseTc, fmtM, hlYaml, headsW, gridHtml, rulerHtml, loadIndex, startJob, stopJob: stopRun, TOKEN, stopPlaying: () => setPlaying(false), redraw: () => keepFocus(renderAll) });
 async function init() {
   let th = Q.get('theme');
   if (th !== 'light' && th !== 'dark') { try { th = localStorage.getItem('worldsim-theme'); } catch (_) { th = null; } }
@@ -2129,7 +2165,12 @@ async function init() {
     else if (pick && pick.analyzed && pick.kind === 'run') state.mode = 'analyze';
     if (runningJob) { if (runEntry(runningJob.run_id)) state.shown = runningJob.run_id; state.job = runningJob; pollJob(runningJob.id); }
     if (state.mode === 'compare') pickCompareDefaults();
-    if (pick) { await openRun(pick.id, state.mode); if (Q.get('trial')) { state.trial = Number(Q.get('trial')) || 1; renderAll(); } }
+    // 読み取りの途中か、最後にしていたのが資料から作る方なら、そこから続ける
+    const last = ix.intakes[0], making = runningJob ? runningJob.intake : last && !want && !mode && (!pick || last.updated > pick.mtime) ? last.name : null;
+    if (making) {
+      if (pick) { state.runId = pick.id; await loadRun(pick.id); }
+      await intake.open(making);
+    } else if (pick) { await openRun(pick.id, state.mode); if (Q.get('trial')) { state.trial = Number(Q.get('trial')) || 1; renderAll(); } }
     else renderAll();
   } catch (e) {
     $('tlBody').innerHTML = '<div class="empty"><div class="t">つながらない</div><div>' + esc(String(e.message || e)) + '</div><div>worldsim studio が出した URL（?token= 付き）から開く。</div></div>';

@@ -87,10 +87,11 @@ for (const r of rules(stripped)) {
   }
 }
 
-// studio.js が組み立てる style も同じ規則（インラインの border・gradient・rgba の色）
+// studio.js・intake.js が組み立てる style も同じ規則（インラインの border・gradient・rgba の色）
 const js = fs.readFileSync(path.join(path.dirname(file), "studio.js"), "utf8");
+const intake = fs.readFileSync(path.join(path.dirname(file), "intake.js"), "utf8");
 const html = fs.readFileSync(path.join(path.dirname(file), "index.html"), "utf8");
-for (const [name, text] of [["studio.js", js], ["index.html", html]]) {
+for (const [name, text] of [["studio.js", js], ["intake.js", intake], ["index.html", html]]) {
   text.split("\n").forEach((l, i) => {
     if (/(linear|radial|conic)-gradient\(/i.test(l)) problems.push(`${name}:${i + 1}  グラデーション`);
     if (/style\s*=\s*["'][^"']*border\s*:/i.test(l) || /\.style\.border/i.test(l)) problems.push(`${name}:${i + 1}  インラインの border`);
