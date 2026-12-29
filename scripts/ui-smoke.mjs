@@ -754,6 +754,7 @@ async function passIntake(theme) {
     await page.click("#listWorlds .item");
     await page.waitForSelector("#wPlace .clip");
     eq("一覧から、直した職場へ戻れる", await time.inputValue(), now);
+    eq("資料から作った職場は、台本ではなく claude で動かす", await text("#btnLlm"), "claude");
 
     // ---------- 失敗 ----------
     await page.click("#btnNew");
