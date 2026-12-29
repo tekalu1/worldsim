@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import type { DoubtReport } from "../src/core/doubts.ts";
 import { readTrial, type TrialRecord } from "../src/core/issue-finds.ts";
-import { buildIssues, order, rulesOf, type Issue, type Weighed } from "../src/core/issues.ts";
+import { buildIssues, order, rulesOf, type Issue, type Size, type Weighed } from "../src/core/issues.ts";
 import type { RunJudgement } from "../src/core/judge.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
@@ -135,6 +135,22 @@ test("休まない長さと遅い時刻は、半分より多くの回で起き�
   assert.equal(find([day, evening]).some((i) => i.size.of === "late"), false);
 });
 
+test("締め切りは、同じ時刻でも仕事の数で数える。間に合う量なら出さない", async () => {
+  const dues = (times: number) => trial([1, 2, 3].map((n) => ({ at: "09:00", to: "sato", subject: `報告 ${n}`, body: `報告 ${n} を、11:00 までに書いてください。` })), {
+    sato: [1, 2, 3].flatMap((n) => [{ mail: `報告 ${n}` }, write(`報告 ${n}`, "倉庫の棚を数えて足りない物を書き出す。".repeat(times + n))]),
+  });
+  const due = (r: TrialRecord) => find([r]).filter((i) => i.size.of === "due").map((i) => [i.title, i.size.value]);
+  assert.deepEqual(due(await dues(110)), [["11:00 の締め切りが 3 つ重なる", 3]]);
+  assert.deepEqual(due(await dues(5)), []);
+});
+
+test("1 つの用件で 3 人に確かめたら課題にし、2 人なら出さない", async () => {
+  const day = (to: string[]) => trial([ORDER], { sato: [{ mail: "備品の申請" }, ...to.map((id) => send(id, `椅子の置き場（${id}）`, "椅子はどこに置きますか。教えてください。"))] });
+  const many = (r: TrialRecord) => find([r]).filter((i) => i.size.of === "asked").map((i) => [i.kind, i.title, i.work, i.size.value]);
+  assert.deepEqual(many(await day(["takahashi", "ito", "kato"])), [["gap", "1 つの用件を進めるのに、佐藤が 3 人に確かめている", "備品の申請", 3]]);
+  assert.deepEqual(many(await day(["takahashi", "ito"])), []);
+});
+
 test("人ごとの 1 日の線は、手の時間を途切れなく並べ、疲れは休まないほど上がる", async () => {
   const { days } = buildIssues([await waiting("11:00"), await busy("09:00", 2)], NONE);
   const sato = days.find((d) => d.trial === 1 && d.actor === "sato")!;
@@ -159,6 +175,13 @@ test("評価役のまとまりと記録の課題は、根拠の手か連絡が�
   const asks = [{ to: "sato", text: "発注の前に、誰に確かめていますか" }];
   const other = find([r], judged({ steps: [1], facts: [], kind: "miscommunication", asks }));
   assert.equal(other.length, 2);
+  // 大きさは、何に使った時間かで言う。待った手を挙げた属人化は、聞いた回数ではなく待った時間
+  const sizes = (kind: string, steps: number[]) => find([r], judged({ steps, facts: [], kind })).find((i) => i.cluster)!.size;
+  const wait = r.steps.find((s) => s.actor === "sato" && (s.action as { type: string }).type === "wait" && s.t > parseClock("09:10"))!.step;
+  assert.deepEqual([sizes("person_dependency", [wait]).of, sizes("person_dependency", [1])], ["wait", { of: "blocked", value: 1, unit: "times" }]);
+  // @ts-expect-error 1 つの記号の単位は 1 つ
+  const mixed: Size = { of: "asked", value: 3, unit: "min" };
+  assert.ok(mixed);
   assert.deepEqual(other.find((i) => i.cluster)!.asks, asks);
   // 模擬の都合で起きたと評価役が見たものは、記録からも出さない
   assert.deepEqual(find([r], judged({ steps: own.refs[0].steps, facts: [], cause: "simulation_artifact" })), []);

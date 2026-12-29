@@ -2,7 +2,7 @@
 // どの仕事にも出る読み書き・返事・忙しさは課題と呼ばない。下の線を越えたものだけを拾う。
 import type { Action } from "./actions.ts";
 import { dayAsRecorded, readWork, hasPace, type Work } from "./burden.ts";
-import type { DayView, Doc, Issue, Message } from "./issues.ts";
+import type { DayView, Doc, Issue, Message, Size } from "./issues.ts";
 import { noPace, paceMs, type Pace } from "./pace.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import { formatClock } from "./schema.ts";
@@ -28,7 +28,7 @@ const LATE_MIN = 30;
 /** 締め切りに追われたと呼ぶ、残りの時間を仕事が埋めた割合。 */
 const PRESSED = 0.8;
 
-/** 1 つの試行で見つけた出来事。key が同じなら、別の試行でも同じ課題。 */
+/** 1 つの試行で見つけた出来事。key が同じなら、別の試行でも同じ課題（物の名前は回ごとに変わるので、頼まれた用件で見分ける）。 */
 export interface Found extends Pick<Issue, "kind" | "title" | "actor" | "work" | "size" | "evidence" | "asks"> {
   key: string;
   trial: number;
@@ -204,7 +204,7 @@ function copies(r: TrialRecord, all: Written[]): Found[] {
       if (spare < WORTH_MIN) continue;
       const from = source ? { title: r.title(source.place), place: placeOf(source.place), fields: fieldsOf(source.text, shared) } : { title: r.title(first.place), place: placeOf(first.place), fields: fieldsOf(first.text, shared) };
       out.push({
-        key: `copy\n${id}\n${from.title}`, trial: r.trial, kind: "effort", actor: id, work: caseTitle(r, same[0].case),
+        key: `copy\n${id}\n${caseTitle(r, same[0].case) ?? from.title}`, trial: r.trial, kind: "effort", actor: id, work: caseTitle(r, same[0].case),
         title: outputs.length === 1 ? `「${from.title}」と同じ内容を、「${r.title(outputs[0].w.place)}」にも書いている` : `「${from.title}」の内容を ${outputs.length} か所に書き写している`,
         size: { of: "copy", value: round(sum(mins)), unit: "min_per_day" }, loss: spare,
         evidence: { type: "docs", trial: r.trial, actor: id, sources: [from], outputs: outputs.map(({ w, min }) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(w.text, shared) }, min: round(min), act: "copy" })), times: 1 },
@@ -281,7 +281,7 @@ function scratch(r: TrialRecord, all: Written[]): Found[] {
       if (group.length < AGAIN || min < WORTH_MIN) continue;
       const title = r.title(first.place);
       out.push({
-        key: `scratch\n${id}\n${title}`, trial: r.trial, kind: "effort", actor: id, work: caseTitle(r, first.case),
+        key: `scratch\n${id}\n${caseTitle(r, first.case) ?? title}`, trial: r.trial, kind: "effort", actor: id, work: caseTitle(r, first.case),
         title: `「${title}」と同じ形の物を、${group.length} 回はじめから書いている`,
         size: { of: "type", value: round(sum(group.map((w) => w.min))), unit: "min" }, loss: min,
         evidence: { type: "docs", trial: r.trial, actor: id, sources: [], outputs: group.map((w) => ({ doc: { title: r.title(w.place), place: placeOf(w.place), fields: fieldsOf(w.text) }, min: round(w.min), act: "type" })), times: group.length },
@@ -332,7 +332,7 @@ function strains(r: TrialRecord): Found[] {
     const out: Found[] = [];
     const [from, to] = [day.slots[0].from, day.slots.at(-1)!.to];
     const extra = (...fs: (keyof (typeof day.moments)[number]["up"])[]) => sum(day.moments.map((m) => sum(fs.map((f) => m.up[f])))) / MIN;
-    const add = (key: string, title: string, size: Issue["size"], span: { from: number; to: number }, ask: string, loss: number) =>
+    const add = (key: string, title: string, size: Size, span: { from: number; to: number }, ask: string, loss: number) =>
       out.push({
         key: `${key}\n${id}`, trial: r.trial, kind: "strain", actor: id, work: null, title, size, loss, asks: [{ to: id, text: ask }],
         evidence: { type: "day", trial: r.trial, actor: id, from, to, span },
@@ -354,9 +354,11 @@ function strains(r: TrialRecord): Found[] {
     const lateMin = sum(late.map((m) => m.ms)) / MIN;
     if (lateMin >= LATE_MIN) add("late", `18:00 を過ぎてから ${length(lateMin)}働いている`, { of: "late", value: round(lateMin), unit: "min" }, { from: late[0].t, to: late.at(-1)!.t + late.at(-1)!.ms }, "18:00 を過ぎて働く日は、月に何日ありますか", extra("late"));
 
-    if (day.dues.length >= 2 && day.moments.some((m) => m.press >= PRESSED)) {
+    const due = [...new Set(day.slots.map((x) => x.case))].filter((k) => work.cases.get(k)?.due !== undefined).length;
+    const pressed = day.moments.find((m) => m.press >= PRESSED);
+    if (due >= 2 && pressed) {
       const [a, b] = [day.dues[0], day.dues.at(-1)!];
-      add("due", `締め切りが ${hhmm(a)} から ${hhmm(b)} までに ${day.dues.length} つある`, { of: "due", value: day.dues.length, unit: "times" }, { from: a, to: b }, `${day.dues.map(hhmm).join("・")} の締め切りは、それぞれ誰が決めていますか`, extra("deadline"));
+      add("due", a === b ? `${hhmm(a)} の締め切りが ${due} つ重なる` : `締め切りが ${hhmm(a)} から ${hhmm(b)} までに ${due} つある`, { of: "due", value: due, unit: "times" }, { from: Math.min(pressed.t, a), to: b }, `${day.dues.map(hhmm).join("・")} の締め切りは、それぞれ誰が決めていますか`, extra("deadline"));
     }
     return out;
   });
@@ -423,12 +425,29 @@ function gaps(r: TrialRecord): Found[] {
     const p = production(m.id);
     const back = m.reply && production(m.reply.id);
     out.push({
-      key: `wait\n${m.from}\n${to}\n${caseOf(p)}`, trial: r.trial, kind: "gap", actor: m.from, work: caseOf(p),
+      key: `wait\n${m.from}\n${to}`, trial: r.trial, kind: "gap", actor: m.from, work: caseOf(p),
       title: m.reply ? `${name(to)}の返事が来るまで、${name(m.from)}の仕事が止まる` : `${name(to)}の返事が無く、${name(m.from)}の仕事が止まったまま終わる`,
       size: { of: "wait", value: round(waited), unit: "min" }, loss: waited,
       evidence: { type: "messages", trial: r.trial, people: [m.from, to], list: [messageOf(r, p), ...(back ? [messageOf(r, back)] : []), ...own(m.from, end, trace.until)], wait_min: round(waited) },
       asks: [{ to, text: `「${about(m)}」のような連絡には、いつ気づきますか` }, { to: m.from, text: "返事を待つ間、ほかにどの仕事を進めていますか" }],
       steps: [p, ...(back ? [back] : [])].flatMap((x) => x.source.step ?? []), facts: [...p.source.facts, ...(back?.source.facts ?? [])],
+    });
+  }
+
+  // 1 つの用件を進めるのに、何人にも確かめた
+  for (const seg of trace.segments) {
+    const ms = flow.messages.filter((m) => m.asks && m.to.length === 1 && m.from === seg.actor && m.to[0] !== m.from && seg.steps.includes(production(m.id).source.step!));
+    const to = [...new Set(ms.map((m) => m.to[0]))];
+    if (to.length < AGAIN) continue;
+    const ps = ms.map((m) => production(m.id));
+    const work = caseTitle(r, seg.case);
+    out.push({
+      key: `many\n${seg.actor}\n${work}`, trial: r.trial, kind: "gap", actor: seg.actor, work,
+      title: `1 つの用件を進めるのに、${name(seg.actor)}が ${to.length} 人に確かめている`,
+      size: { of: "asked", value: ms.length, unit: "times" }, loss: (to.length - 1) * WORTH_MIN,
+      evidence: { type: "messages", trial: r.trial, people: [seg.actor, ...to.map(r.who)], list: ps.map((p) => messageOf(r, p)) },
+      asks: [{ to: seg.actor, text: `「${work ?? about(ms[0])}」で、確かめる相手と順番は、どこに書いてありますか` }, { to: r.who(to[0]), text: `「${about(ms[0])}」のような確認は、週に何回来ますか` }],
+      steps: ps.flatMap((p) => p.source.step ?? []), facts: ps.flatMap((p) => p.source.facts),
     });
   }
 
@@ -492,6 +511,14 @@ function waitsOf(r: TrialRecord, actor: string): { from: number; to: number; ste
     const pending = r.flow.messages.some((m) => m.from === actor && m.asks && m.t <= s.t && (!m.reply || m.t + m.reply.after_min * MIN > s.t));
     return pending && to > s.t ? [{ from: s.t, to, step: s.step }] : [];
   });
+}
+
+/** 挙げられた手と連絡で、待った・打った・読んだ時間（分）。 */
+export function spentOn(r: TrialRecord, steps: number[], facts: string[]): { wait: number; type: number; read: number } {
+  const mine = r.steps.filter((s) => steps.includes(s.step));
+  const asked = r.flow.messages.filter((m) => m.asks && (facts.includes(m.id) || steps.includes(r.trace.productions.find((p) => p.source.facts.includes(m.id))?.source.step ?? -1)));
+  const waits = r.trace.people.flatMap(({ id }) => waitsOf(r, id).filter((w) => steps.includes(w.step) || asked.some((m) => m.from === id && w.from >= m.t && (!m.reply || w.from < m.t + m.reply.after_min * MIN))));
+  return { wait: sum(waits.map((w) => w.to - w.from)) / MIN, type: sum(mine.map((s) => s.pace?.type ?? 0)) / MIN, read: sum(mine.map((s) => s.pace?.read ?? 0)) / MIN };
 }
 
 export function daysOf(r: TrialRecord): DayView[] {
