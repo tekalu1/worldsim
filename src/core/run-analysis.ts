@@ -216,8 +216,8 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   /** 記録から測ったことを 1 行にする。 */
   const measured = (e: Issue["evidence"]): string => {
     if (e?.type === "docs") return `${e.sources.map((d) => `「${d.title}」`).join("")}${e.sources.length ? " → " : ""}${e.outputs.map((o) => `「${o.doc.title}」${o.min} 分`).join("、")}（trial ${e.trial}）`;
-    if (e?.type === "messages") return `${e.list.map((m) => ("own" in m ? `${hhmm(m.at)} ${name(m.own)} ${oneLine(m.text)}` : `${hhmm(m.at)} ${name(m.from)}→${name(m.to)}「${clip(oneLine(m.text))}」（${m.seen === null ? "見ていない" : `${hhmm(m.seen)} に見た`}）`)).join(" / ")}（trial ${e.trial}）`;
-    if (e?.type === "day") return `${hhmm(e.span.from)}〜${hhmm(e.span.to)}（trial ${e.trial}）`;
+    if (e?.type === "messages") return `${e.list.map((m) => ("own" in m ? `${hhmm(m.at)} ${name(m.own)} ${oneLine(m.text)}` : `${hhmm(m.at)} ${name(m.from)}→${name(m.to)}「${clip(oneLine(m.text))}」${m.seen === undefined ? "" : m.seen === null ? "（開いていない）" : `（${hhmm(m.seen)} に見た）`}`)).join(" / ")}（trial ${e.trial}）`;
+    if (e?.type === "day") return `${hhmm(e.span.from)}〜${hhmm(e.span.to)}${(e.span.cases ?? []).map((x) => `「${x}」`).join("")}（trial ${e.trial}）`;
     if (e?.type === "rule") return `${e.doc}「${clip(oneLine(rules.find((r) => r.doc === e.doc)?.clauses.find((c) => c.id === e.clause)?.text ?? ""))}」`;
     return "";
   };

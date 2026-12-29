@@ -24,8 +24,26 @@ export function personOf(people: Named[], who: string): Named | undefined {
 
 /** 名前の引けないアドレスは、文の中ではこう書く。 */
 const nameIn = (people: Named[], x: string) => personOf(people, x)?.name ?? (x.includes("@") ? "アドレス" : x);
-/** 文の中の id とアドレスを名前に替える。英語の文の中の語は、id と同じ綴りでも替えない。 */
-export const withNames = (people: Named[], text: string) =>
-  text.replace(/(?<![\w@./<-]|[a-z] )[a-z][\w.+-]*(?:@[\w-]+(?:\.[\w-]+)*)?(?![\w@/-]| [a-z])/gi, (x) => nameIn(people, x));
+/** 文の中の id かアドレスの形をした語。ファイル名とパスの一部・英語の文の中の語は、id と同じ綴りでも拾わない。 */
+const WORD = /(?<![\w@./\\<+-]|[a-z] )[a-z][\w+-]*(?:\.[\w+-]+)*(?:@[\w-]+(?:\.[\w-]+)*)?(?![\w@/\\+-]|\.\w| [a-z])/gi;
+/** 文の中の id とアドレスを名前に替える。 */
+export const withNames = (people: Named[], text: string) => text.replace(WORD, (x) => nameIn(people, x));
+/** 文の中の id だけを名前に替える。アドレスは、文が言っている中身のことがあるので残す。名前の後に添えた id は、同じ人を 2 度言うだけなので消す。 */
+export function withoutIds(people: Named[], text: string): string {
+  const named = text.replace(WORD, (x) => (x.includes("@") ? x : nameIn(people, x)));
+  return named === text ? text : people.reduce((s, { name }) => s.replaceAll(`${name}（${name}）`, name).replaceAll(`${name}(${name})`, name), named);
+}
+/** 予定の連絡に出てくる、模擬で動かさない人を足す。id はアドレス。 */
+export function withOutsiders(people: Named[], scenario: unknown): Named[] {
+  const all = [...people];
+  const collect = (v: unknown): void => {
+    if (!v || typeof v !== "object") return;
+    const { from, from_name } = v as Record<string, unknown>;
+    if (typeof from === "string" && typeof from_name === "string" && !personOf(all, from)) all.push({ id: from, name: from_name, outside: true });
+    Object.values(v).forEach(collect);
+  };
+  collect(scenario);
+  return all;
+}
 /** 記録から引いた文は、アドレスだけを名前に替える。id と同じ綴りの語は、書いた人の言葉かもしれない。 */
 export const withoutMail = (people: Named[], text: string) => text.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, (x) => nameIn(people, x));
