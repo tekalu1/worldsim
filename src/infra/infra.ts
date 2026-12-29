@@ -211,7 +211,7 @@ export class Infra {
   private workstationTags(): string {
     const wsDir = path.join(this.root, "workstation");
     const h = createHash("sha256");
-    for (const f of ["Dockerfile", "package.json", "agent.mjs", "clock.c", "refs.mjs", "screen.mjs"]) h.update(fs.readFileSync(path.join(wsDir, f)));
+    for (const f of ["Dockerfile", "package.json", "agent.mjs", "clock.c", "picker.mjs", "refs.mjs", "screen.mjs"]) h.update(fs.readFileSync(path.join(wsDir, f)));
     const baseTag = h.digest("hex").slice(0, 12);
     this.workstationImage = `worldsim/workstation:${baseTag}`;
     const dh = createHash("sha256").update(baseTag);

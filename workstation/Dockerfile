@@ -11,7 +11,7 @@ WORKDIR /opt/ws
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 COPY --from=clock /clock.so /opt/ws/
-COPY agent.mjs refs.mjs screen.mjs ./
+COPY agent.mjs picker.mjs refs.mjs screen.mjs ./
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     LANG=ja_JP.UTF-8 \

@@ -11,6 +11,10 @@ export const ActionSchema = z.discriminatedUnion("type", [
   /** 選択の一覧から項目を選ぶ（option は項目の文字。複数選べる一覧は配列）。 */
   z.object({ type: z.literal("select"), ref: z.string().min(1), option: z.union([z.string(), z.array(z.string()).min(1)]) }),
   z.object({ type: z.literal("press"), key: z.string().min(1) }),
+  /** ブラウザーの「ファイルを選ぶ窓」で選んで決める（フォルダーを選ぶ窓なら、フォルダーを 1 つ）。 */
+  z.object({ type: z.literal("pick_files"), paths: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]) }),
+  /** その窓を、何も選ばずに閉じる。 */
+  z.object({ type: z.literal("cancel_pick") }),
   z.object({ type: z.literal("look") }),
   // デスクトップ付き Workstation の GUI（LibreOffice など）。ref は gui_look の出力の番号。
   z.object({ type: z.literal("gui_open"), target: z.string().min(1) }),
@@ -133,7 +137,7 @@ function parseAppCall(def: CustomAction, raw: unknown): { ok: true; call: AppCal
   return { ok: true, call: { type: "app", name: def.name, args, ...(seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? { seconds } : {}) } };
 }
 
-export const isBrowserAction = (a: Action): boolean => ["goto", "click", "fill", "select", "press", "look"].includes(a.type);
+export const isBrowserAction = (a: Action): boolean => ["goto", "click", "fill", "select", "press", "pick_files", "cancel_pick", "look"].includes(a.type);
 export const isGuiAction = (a: Action): boolean => a.type.startsWith("gui_");
 
 /** 返事の文字列から最初の JSON オブジェクトを取り出す（コードフェンスや前置きを許す）。 */

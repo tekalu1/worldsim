@@ -4,8 +4,8 @@ import test from "node:test";
 import { buildWorkTrace } from "../src/core/trace.ts";
 import { edited } from "../src/core/trace-input.ts";
 import { buildWorkFlow, hasExchange, renderWorkFlow } from "../src/core/work-flow.ts";
-import { readBlob, RunLog } from "../src/core/records.ts";
-import { judgeTrial } from "../src/core/judge.ts";
+import { readBlob, RunLog, type ActorStepRecord, type FactBase } from "../src/core/records.ts";
+import { buildTimeline, judgeTrial } from "../src/core/judge.ts";
 import { readRunMeta } from "../src/core/analyze.ts";
 import { CostBudget, withBudget } from "../src/core/budget.ts";
 import { zeroUsage, type LlmProvider } from "../src/core/llm.ts";
@@ -486,4 +486,38 @@ test("転記は別の物に書いたときだけ。数字だけの一致、同�
   assert.equal(trace.links.filter(l => l.kind === "reread").length, 1);
   assert.equal(trace.exposures.filter(e => e.place.kind === "file").length, 2);
   assert.ok(renderWorkFlow(buildWorkFlow(trace)).includes("転記"));
+});
+
+test("ファイルを選ぶ窓で選んだ物が、手・事実・評価役の時系列に残る。選び間違いはアプリの失敗にしない", async () => {
+  const w = world();
+  const scenario = parseScenario({ name: "picker", start: "09:00", events: [], goals: [], stop: { at: "10:00" } }, w, parts);
+  const store = new MemoryStore();
+  const asked: [string, Record<string, unknown>][] = [];
+  const env = new MemoryEnvironment(w, { screen: async (_id, op, args) => {
+    asked.push([op, args]);
+    if (op === "browser.pick_files" && String(args.paths).includes("無い")) return { ok: false, error: { code: "PICK_NOT_FOUND", message: "見つかりません" } };
+    if (op === "browser.pick_files" && [args.paths].flat().length > 1) return { ok: false, error: { code: "PICK_ONLY_ONE", message: "1 つだけです" } };
+    return { ok: true, result: { title: "取り込み", url: "http://office/import", omitted: [], snapshot: '- button "取り込む" [ref=e1]' + "\n- text: " + asked.length, action_note: op === "browser.pick_files" ? "ファイル「名簿.csv」を選びました。" : "" } };
+  } });
+  const pick = (paths: string | string[]) => step({ type: "pick_files", paths });
+  await runWorld({ world: w, scenario, env, store, runId: "picker", llm: new ScriptedProvider({
+    aoki: [step({ type: "goto", url: "http://office/import" }), step({ type: "click", ref: "e1" }), pick("/mnt/shared/無い.csv"), pick(["/mnt/shared/a.csv", "/mnt/shared/b.csv"]), pick("/mnt/shared/名簿.csv"),
+      step({ type: "cancel_pick" }), step({ type: "finish" })],
+    baba: [step({ type: "finish" })],
+  }) });
+  assert.deepEqual(asked.filter(([op]) => op.includes("pick")).map(([op, a]) => [op, a.paths]), [
+    ["browser.pick_files", "/mnt/shared/無い.csv"], ["browser.pick_files", ["/mnt/shared/a.csv", "/mnt/shared/b.csv"]], ["browser.pick_files", "/mnt/shared/名簿.csv"], ["browser.cancel_pick", undefined]]);
+  const facts = readJsonl<FactBase>(store, "facts.jsonl"), all = readJsonl<ActorStepRecord>(store, "actors.jsonl");
+  const steps = all.filter((s) => (s.action as { type?: string } | null)?.type === "pick_files");
+  const results = facts.filter((f) => f.type === "action_result" && f.action === "pick_files");
+  assert.deepEqual(results.map((f) => [f.desc, f.ok, f.error_code]), [
+    ["pick_files /mnt/shared/無い.csv", false, "PICK_NOT_FOUND"],
+    ["pick_files /mnt/shared/a.csv、/mnt/shared/b.csv", false, "PICK_ONLY_ONE"],
+    ["pick_files /mnt/shared/名簿.csv", true, undefined],
+  ]);
+  assert.deepEqual(steps.map((s) => s.blocked), ["invalid_action", undefined, undefined]);
+  assert.ok(steps.at(-1)!.pace!.operate > 0);
+  const timeline = buildTimeline(facts, all);
+  assert.match(timeline, /"type":"pick_files","paths":"\/mnt\/shared\/名簿\.csv"/);
+  assert.match(timeline, /ファイル「名簿\.csv」を選びました。/);
 });

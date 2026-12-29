@@ -180,7 +180,7 @@ JSON Lines。要求 `{id, op, args}` → 応答 `{id, ok, result | error{code, m
 
 | op | 内容 |
 |---|---|
-| `browser.goto / click / fill / select / press / snapshot` | 観察は `page.ariaSnapshot({mode:"ai", boxes:true})` から座標を除き、450 行 / 9000 文字に収める。長い画面は手前の窓や一覧、表示範囲、残りの順に優先し、元の並びで省略箇所にスクロールの案内を入れる。操作は snapshot の ref（`eN`）を指す。`fill` は日付・時刻・数の欄に人の書き方を欄の形にして入れる |
+| `browser.goto / click / fill / select / press / pick_files / cancel_pick / snapshot` | 観察は `page.ariaSnapshot({mode:"ai", boxes:true})` から座標を除き、450 行 / 9000 文字に収める。長い画面は手前の窓や一覧、表示範囲、残りの順に優先し、元の並びで省略箇所にスクロールの案内を入れる。操作は snapshot の ref（`eN`）を指す。`fill` は日付・時刻・数の欄に人の書き方を欄の形にして入れる |
 | `fs.ls / read / write / copy / move` | home と `/mnt/shared` |
 | `mail.list / read / send` | Mailpit（Actor は自分の宛先だけ見える） |
 | `sys.*` | ホスト専用（Actor は使えない）: メール投入（Scenario のイベント）、メール・ファイルの問い合わせ（StopCondition）、ready 確認 |
@@ -214,6 +214,15 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 - 成功のときは `action_note`（「「送信」を押しました。」「「メッセージ」の欄に入れました。」「「メッセージ」の欄で Enter を押しました。」）。デスクトップは押した所・キーが届いた窓の題を書く。
 - これらのコードはアプリの現実なので、`actor_blocked` には数えない。
 
+#### ファイルを選ぶ窓（`workstation/picker.mjs`）
+
+アプリの取り込み・添付のボタンが開く窓は OS が出すので、snapshot にも画面の写真にも写らない。開いたら、押した手の `action_note` に「ファイルを 1 つ選ぶ窓が開きました。」と足し、閉じるまで snapshot の先頭に `［…選ぶ窓が手前に開いています。後ろの画面は押したり入力したりできません］` を出す。窓の種類（いくつでも・1 つだけ・フォルダー）は、アプリの欄の `multiple`・`webkitdirectory` で決まる。
+
+- `pick_files {paths}` で選んで決め、`cancel_pick`（Escape も同じ）で何も選ばずに閉じる。取り消しは、アプリには `cancel` の出来事として伝わる。ページを移って欄が無くなれば、窓も閉じる。
+- 選べるのは home と共有フォルダーの中だけ。リンクは指す先で確かめる。home の直下の `.` で始まる物（ブラウザーのプロフィールなど）と、home の全体は選べない。
+- 断るときは窓を開いたままにして、理由を返す。窓の決まりに合わない（`PICK_ONLY_ONE`・`PICK_WRONG_KIND`）は、アプリの現実なので `actor_blocked` に数えない。窓が無いのに選ぶ（`NO_PICKER`）・開いたまま後ろの画面を触る（`PICKER_OPEN`）・見つからない（`PICK_NOT_FOUND`）・窓から見えない場所（`PICK_OUT_OF_REACH`）は、操作の選び間違いとして `invalid_action` に数える。
+- 画面へのドラッグと、File System Access API（`showOpenFilePicker` など）の窓は扱わない。
+
 デスクトップ（`atspi_dump.py`）も同じ考え方にする。`STATE_MODAL` の窓があれば先頭に `［「題」の窓が手前に開いています。同じアプリの後ろの窓は、押したり入力したりできません］` と書き、手前の窓 → ほかのアプリの窓 → `［ここから後ろの窓…］` の順に出す。後ろの窓の部品には番号を付けない（押せないので）。値の無い、入力できる欄（`text`・`entry`・`password text` で `STATE_EDITABLE`）には、ブラウザーと同じ言葉で ` （空）` / ` （空。薄い字で「…」と表示）` を付ける（薄い字は GTK の属性 `placeholder-text`。出さないツールキットでは「（空）」だけ）。パスワードの欄は、中身を名前の代わりに出さない。
 
 ### Actor の 1 手（`actor.ts`）
@@ -221,7 +230,7 @@ aria-ref は「その瞬間の DOM 要素」の番号。アプリが画面を作
 - 人物の設定と操作一覧の末尾に、世界の日付を基に今週と来週の暦を付ける。月曜始まりで、週が変わるまで同じ内容を使う。
 - 毎回の観察には新着メール、聞こえた発言、直前の結果、ブラウザー操作直後の画面、自分のメモ、本人が読んだメールとファイルの控えが入る。
 - 履歴には直近 12 手の操作・結果と考え（80 字まで）を載せ、同じ日の 2 手目以降は時刻だけを書く。それ以前の送信・発言・ファイルの書き込み・画面操作などは、途中保存した履歴からも合計 240 字以内で抜粋する。新着や最後に読んだメールの差出人への送信を優先する。画面では押したボタンや新たに出た知らせを残し、登録が済んだかどうかは本人が判断する。
-- 選べる手（`actions.ts`）: `goto click fill select press look ls read_file write_file copy_file move_file inbox read_mail send_mail say note wait finish`。
+- 選べる手（`actions.ts`）: `goto click fill select press pick_files cancel_pick look ls read_file write_file copy_file move_file inbox read_mail send_mail say note wait finish`。
 - ブラウザーの手の後の snapshot は `snapshots/NNN-<actor>.txt` に残す（spec を書くときの画面の手がかり）。
 - `actor_blocked`（Driver / LLM 側の詰まり。アプリの摩擦ではない）: `llm_error` / `llm_parse` / `invalid_action` / `bad_ref` / `driver_error`（RPC_TIMEOUT / RPC_CLOSED）。6 手続けて詰まったら、その Actor は止める。
 - 摩擦の事実（規則）: `no_visible_change`、`same_screen_dwell`（5/8/12 手）、`repeated_action`（3/5/8 回）、`screenshot`（手ごと）など。

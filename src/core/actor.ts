@@ -72,6 +72,11 @@ export function describeAction(a: Action): string {
     case "fill": return `fill ${a.ref} 「${a.text.slice(0, 60)}${a.text.length > 60 ? "…" : ""}」`;
     case "select": return `select ${a.ref} 「${[a.option].flat().join("、").slice(0, 60)}」`;
     case "press": return `press ${a.key}`;
+    case "pick_files": {
+      const paths = [a.paths].flat();
+      return `pick_files ${paths.slice(0, 5).join("、")}${paths.length > 5 ? ` ほか ${paths.length - 5} 件` : ""}`;
+    }
+    case "cancel_pick": return "cancel_pick";
     case "look": return "look";
     case "ls": return `ls ${a.path}`;
     case "read_file": return `read_file ${a.path}`;
@@ -775,6 +780,8 @@ export class ActorRuntime implements EngineActor {
       case "fill": op = "browser.fill"; args = { ref: a.ref, text: a.text }; break;
       case "select": op = "browser.select"; args = { ref: a.ref, option: a.option }; break;
       case "press": op = "browser.press"; args = { key: a.key }; break;
+      case "pick_files": op = "browser.pick_files"; args = { paths: a.paths }; break;
+      case "cancel_pick": op = "browser.cancel_pick"; break;
       default: op = "browser.snapshot";
     }
     // ref が今の画面の一覧に無いなら、ブラウザーには渡さない（Actor が番号を取り違えている）
@@ -782,14 +789,14 @@ export class ActorRuntime implements EngineActor {
       return { ok: false, kind: "browser", errorCode: "BAD_REF", blocked: "bad_ref", text: `ref「${a.ref}」は今の画面にありません。画面にある [ref=…] の番号で指定してください。` };
     }
     const r: WorkstationResponse = await this.rpc.call(op, args, 45_000);
-    if (a.type === "click" || a.type === "press" || a.type === "select") ctx.noteBrowserAction?.();
+    if (a.type === "click" || a.type === "press" || a.type === "select" || a.type === "pick_files") ctx.noteBrowserAction?.();
     this.recordEvents(r.events, step, now);
     const base = { kind: "browser" as const, rpcMs: r.ms, rtt: r.rtt };
     if (!r.ok) {
       const code = r.error?.code ?? "ERROR";
       const driverSide = code === "RPC_TIMEOUT" || code === "RPC_CLOSED" || code === "BAD_REF";
-      // NOT_A_LIST は、一覧でない要素に select を使った（アプリの困りごとではなく、操作の選び間違い）
-      const blocked = code === "NOT_A_LIST" ? "invalid_action" : driverSide ? (code === "BAD_REF" ? "bad_ref" : "driver_error") : undefined;
+      // 一覧でない要素に select を使った・無いファイルを選ぼうとした、など（アプリの困りごとではなく、操作の選び間違い）
+      const blocked = ["NOT_A_LIST", "NO_PICKER", "PICKER_OPEN", "PICK_NOT_FOUND", "PICK_OUT_OF_REACH"].includes(code) ? "invalid_action" : driverSide ? (code === "BAD_REF" ? "bad_ref" : "driver_error") : undefined;
       return { ...base, ok: false, errorCode: code, errorDetail: r.error?.detail, blocked, text: `うまくいきませんでした: ${r.error?.message ?? code}` };
     }
     // action_note: Workstation が確かめた、その 1 手の結果（「「メッセージ」の欄に入れました。」など）。無ければ一般の言葉

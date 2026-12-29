@@ -1,7 +1,7 @@
 // 人の時間。手と中身の量から、かかる時間を「読む・打つ・考える・操作する・話す」の内訳つきで出す。
 // 値は公表された測定から取り、出どころと幅を一緒に持つ。World の pace（全員）と actors[].pace（その人だけ）で上書きできる。
 import { createHash } from "node:crypto";
-import type { Action } from "./actions.ts";
+import { isBrowserAction, type Action } from "./actions.ts";
 
 export type Level = "low" | "mid" | "high";
 type ByLevel = Record<Level, number>;
@@ -185,7 +185,7 @@ type Tool = "browser" | "files" | "mail";
 export type Surface = Tool | "desktop" | "app";
 
 export function surfaceOf(a: Action): Surface | null {
-  if (["goto", "click", "fill", "select", "press", "look"].includes(a.type)) return "browser";
+  if (isBrowserAction(a)) return "browser";
   if (a.type.startsWith("gui_")) return "desktop";
   if (["inbox", "read_mail", "send_mail"].includes(a.type)) return "mail";
   if (["ls", "read_file", "write_file", "copy_file", "move_file", "note"].includes(a.type)) return "files";
@@ -298,6 +298,9 @@ export class Pacer {
         type(changedPart(fieldValue(desk.screen, a.ref), a.text), a.paste);
         break;
       case "select": p.operate += press * (1 + [a.option].flat().length); break;
+      // 置き場を開く・1 つずつ選ぶ・決める
+      case "pick_files": p.operate += press * (2 + [a.paths].flat().length); break;
+      case "cancel_pick": p.operate += press; break;
       case "press": case "gui_key": p.operate += s("key", a.key.split("+").length); break;
       case "gui_type": p.operate += hands; type(a.text, a.paste); break;
       case "gui_save": p.operate += s("key", 2); break;

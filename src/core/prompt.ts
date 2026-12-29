@@ -62,6 +62,8 @@ export function buildSystem(actor: Actor, world: World, o: SystemOptions = {}): 
 - {"type":"fill","ref":"e12","text":"..."} 入力欄の文字を置き換える。札や添付画像などの部品が入った編集欄では末尾に書き足すので、追加する文字だけを渡す。
 - {"type":"select","ref":"e12","option":"項目の文字"} 選択の一覧（下に option が並んでいる欄）から項目を選ぶ（複数選べる一覧は ["A","B"]）
 - {"type":"press","key":"Enter"} キーを押す（キーの名前は Enter, Tab, Escape, ArrowDown など。同時に押すときは + でつなぐ）
+- {"type":"pick_files","paths":["/mnt/shared/..."]} ファイルやフォルダーを選ぶ窓が開いたときに、選んで決める（自分のホームか共有フォルダーの中の物。フォルダーを選ぶ窓では、フォルダーを 1 つ）
+- {"type":"cancel_pick"} その窓を、何も選ばずに閉じる
 - {"type":"look"} ブラウザーの画面をもう一度見る`
     : "";
   lines.push(`

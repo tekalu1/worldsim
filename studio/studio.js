@@ -107,7 +107,7 @@ function findingSev(f) { return f.severity === 'high' && f.cause !== 'simulation
 const KIND_ICON = {
   inbox: 'i-mail', read_mail: 'i-mail', send_mail: 'i-mail', reply: 'i-mail',
   ls: 'i-file', read_file: 'i-file', write_file: 'i-file',
-  goto: 'i-click', click: 'i-click', press: 'i-click', select: 'i-click', scroll: 'i-click', hover: 'i-click',
+  goto: 'i-click', click: 'i-click', press: 'i-click', select: 'i-click', pick_files: 'i-file', cancel_pick: 'i-click', scroll: 'i-click', hover: 'i-click',
   fill: 'i-type', type: 'i-type', look: 'i-eye', snapshot: 'i-eye', wait: 'i-wait', say: 'i-say', note: 'i-doc',
   // デスクトップの手（LibreOffice など）。ブラウザーの手と同じ行・同じ見せ方で、アイコンだけで種類が分かる
   gui_open: 'i-window', gui_windows: 'i-window', gui_look: 'i-eye', gui_click: 'i-click', gui_type: 'i-type', gui_key: 'i-key', gui_save: 'i-save', gui_shot: 'i-camera',
@@ -151,6 +151,8 @@ function actText(o) {
   if (a.type === 'gui_type') return ng || !/文字を打ちました/.test(first) ? actSummary(a) : (at ? at[1] + 'で' : '') + q(a.text) + 'と打った';
   if (a.type === 'press' || a.type === 'gui_key') { const m = /(\S+) を押しました/.exec(first); return m ? (at ? at[1] + 'で ' : '') + m[1] + ' を押した' : actSummary(a); }
   if (a.type === 'goto') return trunc(a.url, 48) + (ng ? ' を開けなかった' : ' を開いた');
+  if (a.type === 'pick_files') { const p = [a.paths].flat().map(baseName); return ng ? 'ファイルを選べなかった' : q(p[0]) + (p.length > 1 ? 'など ' + p.length + ' 件' : '') + 'を選んだ'; }
+  if (a.type === 'cancel_pick') return ng ? actSummary(a) : 'ファイルを選ぶのをやめた';
   if (a.type === 'look' || a.type === 'snapshot') return '画面を見た';
   if (a.type === 'wait') return /待つことにしました/.test(first) ? first.replace(/しました。?$/, 'した') : actSummary(a);
   if (a.type === 'inbox') return '受信メールを見た';

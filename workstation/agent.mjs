@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { createPicker } from "./picker.mjs";
 import { buildRefTable, pickRecovered } from "./refs.mjs";
 import { fieldTargetWords, fieldType, fillField, focusWords, liveRegionWatcher, normalizeInput, preflight, readScreen, selectOptions, splitBoxes, trimSnapshot } from "./screen.mjs";
 
@@ -42,6 +43,7 @@ function writeTime(ms) {
   fs.writeFileSync("/run/world-clock/ms", data, { flag: "r+" });
 }
 let page = null;
+const picker = createPicker({ home: HOME, shared: "/mnt/shared" });
 
 async function ensureBrowser() {
   if (ctx && page && !page.isClosed()) return;
@@ -84,6 +86,7 @@ async function ensureBrowser() {
 
 function hookPage(p) {
   page = p;
+  picker.watch(p);
   p.on("dialog", async (d) => {
     pushEvent({ type: "js_dialog", kind: d.type(), text: d.message().slice(0, 300) });
     await d.accept().catch(() => {});
@@ -124,6 +127,12 @@ async function observePage(withShot) {
   }
   const omitted = [];
   const res = { omitted, url: page.url(), title: await page.title().catch(() => ""), snapshot: trimSnapshot(screen.text, { omitted, boxes, viewport: screen.viewport, popups: screen.popups }) };
+  // ファイルを選ぶ窓は OS が出すので、画面の一覧にも写真にも写らない
+  const pickerLine = await picker.line();
+  if (pickerLine) {
+    res.snapshot = [pickerLine, res.snapshot].join("\n");
+    for (const o of omitted) { o.start++; o.end++; }
+  }
   if (withShot) {
     const buf = await page.screenshot({ type: "jpeg", quality: 60 }).catch(() => null);
     if (buf) res.screenshot_b64 = buf.toString("base64");
@@ -170,6 +179,17 @@ async function resolveRef(ref, opts = {}) {
 async function browserOp(op, a) {
   await ensureBrowser();
   const shot = a.screenshot !== false;
+  if (op === "browser.pick_files" || op === "browser.cancel_pick" || (op === "browser.press" && normalizeKey(a.key) === "Escape" && (await picker.isOpen()))) {
+    let note;
+    try {
+      note = op === "browser.pick_files" ? await picker.pick(a.paths) : await picker.cancel();
+    } catch (e) {
+      throw classify(e);
+    }
+    await settle();
+    return { ...(await observePage(shot)), action_note: note + (await picker.opened()) };
+  }
+  if (op !== "browser.snapshot") await picker.refuseBehind();
   if (op === "browser.goto") {
     let resp = null;
     let navError;
@@ -195,7 +215,7 @@ async function browserOp(op, a) {
     }
     await settle();
     const pressed = target?.name ? `「${target.name}」` : fieldTargetWords(target);
-    return { ...(await observePage(shot)), action_note: pressed ? `${pressed}を押しました。` : "押しました。" };
+    return { ...(await observePage(shot)), action_note: (pressed ? `${pressed}を押しました。` : "押しました。") + (await picker.opened()) };
   }
   if (op === "browser.fill" || op === "browser.select") {
     let note = null;
@@ -237,7 +257,7 @@ async function browserOp(op, a) {
       throw classify(e);
     }
     await settle();
-    return { ...(await observePage(shot)), action_note: `${where}${where ? " " : ""}${key} を押しました。` };
+    return { ...(await observePage(shot)), action_note: `${where}${where ? " " : ""}${key} を押しました。${await picker.opened()}` };
   }
   if (op === "browser.snapshot") return await observePage(shot);
   throw Object.assign(new Error(`unknown op ${op}`), { code: "UNKNOWN_OP" });
@@ -248,7 +268,7 @@ function classify(e) {
   const msg = full.split("\n")[0].slice(0, 300);
   // Playwright の call log（「何に遮られたか」「何回リトライしたか」）は診断に要るので detail に残す
   const detail = full.slice(0, 2000);
-  if (["BAD_REF", "ELEMENT_GONE", "INERT", "DISABLED", "READONLY", "CLICK_INTERCEPTED", "VALUE_NOT_SET", "NOT_A_LIST", "NO_SUCH_OPTION"].includes(e.code)) return e;
+  if (["BAD_REF", "ELEMENT_GONE", "INERT", "DISABLED", "READONLY", "CLICK_INTERCEPTED", "VALUE_NOT_SET", "NOT_A_LIST", "NO_SUCH_OPTION"].includes(e.code) || /^(?:NO_PICKER|PICK(?:ER)?_[A-Z_]+)$/.test(e.code)) return e;
   // 手前に別の要素（ダイアログなど）が重なって押せない = アプリの画面の事実。Actor には見たままを返し、原因の要素は detail にだけ残す
   if (/intercepts pointer events/.test(full)) return Object.assign(new Error("押せませんでした（手前に別の要素が重なっています）"), { code: "CLICK_INTERCEPTED", detail });
   if (/Timeout/.test(msg)) return Object.assign(new Error(`要素を操作できませんでした（見つからない/隠れている/時間切れ）: ${msg}`), { code: "ELEMENT_TIMEOUT", detail });

@@ -198,6 +198,10 @@ test("Studio は、手を道具の返事の言葉で書き、読めない返事�
     [{ type: "gui_click", ref: "g1" }, "「保存」を押しました。（押した所の窓: 表計算）", "「保存」を押した"],
     [{ type: "gui_type", text: "120" }, "「表計算」の窓で文字を打ちました。", "「表計算」の窓で「120」と打った"],
     [{ type: "gui_key", key: "ctrl+s" }, "「表計算」の窓で ctrl+s を押しました。", "「表計算」の窓で ctrl+s を押した"],
+    [{ type: "pick_files", paths: "/mnt/shared/名簿.csv" }, "ファイル「名簿.csv」を選びました。", "「名簿.csv」を選んだ"],
+    [{ type: "pick_files", paths: ["/mnt/shared/a.csv", "/mnt/shared/b.csv"] }, "ファイル「a.csv」「b.csv」を選びました。", "「a.csv」など 2 件を選んだ"],
+    [{ type: "pick_files", paths: ["~/無い.csv"] }, "うまくいきませんでした: 「~/無い.csv」は見つかりません", "ファイルを選べなかった"],
+    [{ type: "cancel_pick" }, "ファイルを選ぶ窓を、何も選ばずに閉じました。", "ファイルを選ぶのをやめた"],
     [{ type: "say", text: "お願いします" }, "", "みんなに声をかけた"],
     [{ type: "click", ref: "e1" }, "押しました。", "click e1"],
   ];

@@ -144,7 +144,7 @@ test("結果: 目標ごとの割合・時系列・記録が、オブジェクト
   assert.match(notification.text, /1200 円の申請/);
   // 画面の無い世界ではブラウザーの手を出さず、自分が使える手だけを出す
   assert.match(prompts.sato, /"type":"submit_expense","amount":0,"memo":"\.\.\."/);
-  assert.doesNotMatch(prompts.sato, /"type":"approve"|"type":"goto"/);
+  assert.doesNotMatch(prompts.sato, /"type":"approve"|"type":"goto"|"type":"pick_files"/);
   assert.match(prompts.suzuki, /"type":"approve"/);
   assert.doesNotMatch(prompts.suzuki, /"type":"submit_expense"/);
   // 結果はそのまま JSON にできる

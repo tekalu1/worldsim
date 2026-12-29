@@ -18,6 +18,7 @@ export function actionMemo(a: Action, before: string, after: string, result: str
     case "copy_file":
     case "move_file": return `${a.type === "copy_file" ? "コピー" : "移動"} ${short(a.src, 30)}→${short(a.dst, 36)}`;
     case "app": return `${short(a.name, 20)} 表示「${short(result, 48)}」`;
+    case "pick_files": return "選んだファイル " + short([a.paths].flat().map(p => p.split("/").filter(Boolean).pop() ?? p).join("、"), 64);
     case "click":
     case "press": {
       const previous = before.split("\n");

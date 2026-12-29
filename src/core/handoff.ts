@@ -128,7 +128,7 @@ function stepLine(s: ActorStepRecord, trial: number): Handoff["records"]["steps"
   const a = s.action as Action | null;
   if (!a || typeof a !== "object" || a.type === "note" || s.blocked) return null;
   const action = a.type === "fill" ? `入力 「${clip(a.text, 60)}」` : a.type === "select" ? `選択 「${clip([a.option].flat().join("」「"), 60)}」` : ["click", "press", "look"].includes(a.type) ? a.type : clip(describeAction(a), 160);
-  const showResult = ["goto", "click", "fill", "select", "press", "gui_click", "gui_type", "gui_save"].includes(a.type);
+  const showResult = ["goto", "click", "fill", "select", "press", "pick_files", "cancel_pick", "gui_click", "gui_type", "gui_save"].includes(a.type);
   return { trial, step: s.step, time: timeOf(s), actor: s.actor, action, ...(showResult ? { result: clip(s.result, 160) } : {}) };
 }
 
