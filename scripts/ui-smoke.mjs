@@ -420,6 +420,13 @@ for (const a of AWAY) a.steps = [];
 const DUE = VIEW.issues.find((x) => x.size.of === "due"), JOBS = ["請求書の送付", "会議の資料", "とても長い名前の、支払いの一覧と振り込みの予定を合わせた表（17:00 まで）"];
 Object.assign(DUE.evidence.span, { cases: [`a@example.test\n${JOBS[0]}`, ...JOBS.slice(1)], dues: VIEW.days.find((d) => d.trial === 1 && d.actor === DUE.actor).dues });
 DUE.evidence.to = DUE.evidence.span.to - 15 * 60000;
+// 連絡の seen は 3 通り: 見た時刻・null（最後まで開いていない）・欄なし（見たかどうかが記録に無い）
+const SEEN3 = VIEW.issues.find((x) => x.size.of === "asked"), TOLD = SEEN3.evidence.list, UNSEEN = VIEW.issues.find((x) => x.size.of === "unseen");
+TOLD[1].seen = null;
+delete TOLD[2].seen;
+const VOICE = { ...structuredClone(UNSEEN), id: "voice", title: "高橋の声が、佐藤に届いていない" };
+VOICE.evidence.list[0].place = "voice";
+VIEW.issues.push(VOICE);
 fs.writeFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), JSON.stringify(ANALYSIS));
 {
   // 比べる相手は、同じ記録の写し。天秤の傾きは、比較の結果の burden だけを替えて見る
@@ -474,6 +481,11 @@ async function passBare() {
 async function passIssues(theme) {
   console.log(`\n[${theme} / 課題]`);
   const { ctx, page, errs } = await newPage(browser, srv3.url, { theme, run: "fx-issues", width: 1280, height: 800 });
+  // Studio の 1 日にも、同じ 3 通りの連絡を出す
+  await page.route("**/api/run/fx-issues/trial/1", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), messages: TOLD.map(({ ref, ...m }) => ({ ...m, facts: ref.facts })) } });
+  });
   const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-issues-${n}.png`), animations: "disabled" }); };
   const text = async (sel) => (await page.locator(sel).first().textContent()) ?? "";
   const ids = () => page.locator("#anBody .fr-row.is").evaluateAll((l) => l.map((e) => e.dataset.is));
@@ -529,8 +541,17 @@ async function passIssues(theme) {
       const [bar, ...ends] = [".bar", ".sent", ".end:not(.sent)"].map((s) => r.querySelector(s).getBoundingClientRect()), [l, e] = ends.sort((a, b) => a.left - b.left);
       return Math.abs(l.right - bar.left) <= 2 && Math.abs(e.left - bar.right) <= 2 && ends.every((x) => x.top < bar.top && x.bottom > bar.bottom);
     })));
-    await page.click(`#anBody [data-is="${VIEW.issues.find((x) => x.size.of === "unseen").id}"]`);
-    check("見ていない連絡は、相手の手前で止まる", await page.evaluate(() => { const b = document.querySelector("#fig .mr.miss .bar"), all = document.querySelector("#fig .mq").offsetWidth; return b.offsetLeft + b.offsetWidth < all * 0.75 - 40; }));
+    await page.click(`#anBody [data-is="${SEEN3.id}"]`);
+    await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()));
+    eq("見た・開いていない・記録に無い連絡を、印と読み上げで分ける", await page.locator("#fig .mr").evaluateAll((l) => l.map((r) => [r.querySelector(".end:not(.sent)")?.textContent ?? null, r.querySelector(".end:not(.sent) svg")?.getAttribute("aria-label") ?? null, r.classList.contains("miss"), r.getAttribute("aria-label")])), [
+      ["10:35", "見た", false, "加藤が 10:35 に送り、高橋が 10:35 に見た"], ["", "開いていない", true, "伊藤が 11:15 に送り、高橋は開いていない"], [null, null, false, "佐藤が 11:40 に高橋へ送った"]]);
+    check("見たかどうかが記録に無い連絡の線は、相手まで届く", await page.evaluate(() => { const b = [...document.querySelectorAll("#fig .mr")][2].querySelector(".bar").getBoundingClientRect(), to = [...document.querySelectorAll("#fig .life")].at(-1).getBoundingClientRect(); return Math.abs(b.right - to.left) <= 2; }));
+    await shot("seen");
+    eq("大きさの文字は、課題の題の言い方に合う", await page.locator(`#anBody [data-is="${UNSEEN.id}"] .vl, #anBody [data-is="${VOICE.id}"] .vl`).allTextContents(), ["開いていない", "届いていない"]);
+    await page.click(`#anBody [data-is="${VOICE.id}"]`);
+    eq("声の連絡は「届いていない」と読み上げる", [await page.locator("#fig .mr.miss").getAttribute("aria-label"), await page.locator("#fig .mr.miss .end:not(.sent) svg").getAttribute("aria-label")], ["高橋が 14:20 に送り、佐藤に届いていない", "届いていない"]);
+    await page.click(`#anBody [data-is="${UNSEEN.id}"]`);
+    check("開いていない連絡は、相手の手前で止まる", await page.evaluate(() => { const b = document.querySelector("#fig .mr.miss .bar"), all = document.querySelector("#fig .mq").offsetWidth; return b.offsetLeft + b.offsetWidth < all * 0.75 - 40; }));
     const doubt = VIEW.issues.find((x) => x.kind === "doubt"), clause = VIEW.rules[0].clauses.find((c) => c.ways && c.id !== doubt.evidence.clause);
     await page.click(`#anBody [data-is="${doubt.id}"]`);
     await page.click(`#fig [data-clause="${clause.id}"]`);
@@ -589,6 +610,12 @@ async function passIssues(theme) {
     eq("1 日の線がある人の行に、疲れの線・休み・割り込みと締め切りの印が出る",
       [await page.locator("#tlBody .strain").count(), await page.locator("#tlBody .rest").count(), await page.locator("#tlBody .up").count()],
       [days.length, days.flatMap((d) => d.acts.filter((a) => a.act === "rest")).length, days.flatMap((d) => [...d.interrupts, ...d.dues]).length]);
+    const flows = await page.evaluate(() => ({
+      lines: [...document.querySelectorAll("#tlBody .flow path")].map((e) => { const a = e.getPointAtLength(0), b = e.getPointAtLength(e.getTotalLength()); return { miss: e.classList.contains("miss"), dx: b.x - a.x, dy: Math.abs(b.y - a.y) }; }),
+      marks: [...document.querySelectorAll("#tlBody .fl-i.miss")].map((e) => e.title),
+    }));
+    eq("1 日の線でも、印が付くのは開いていない連絡だけ", [flows.lines.map((l) => l.miss), flows.marks], [[false, true, false], [`高橋 · 開いていない · ${TOLD[1].text}`]]);
+    check("見たかどうかが記録に無い連絡は、送った時刻のまま相手の行まで届く", Math.abs(flows.lines[2].dx) < 1 && flows.lines[2].dy > 20, JSON.stringify(flows.lines));
     const acts = days.flatMap((d) => d.acts).filter((a) => a.steps.length === 1).sort((a, b) => b.to - b.from - (a.to - a.from)), long = acts[0], hour = acts.find((a) => a.to - a.from === 3600000);
     const width = (a) => page.locator(`#tlBody [data-clip="s${a.steps[0]}"]`).evaluate((e) => e.offsetWidth + 2);
     check("手は、かかった時間の長さで描く", Math.abs((await width(long)) / (await width(hour)) - (long.to - long.from) / 3600000) < 0.1);
