@@ -150,8 +150,8 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 ```
 
 - 根拠の事実の id が記録に 1 つも無い判定は `rejected` に入れ、採らない（主観だけの判定を落とす）。
-- まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。複数試行のとき、模擬の都合を除き、初回に挙がらなかった試行を見直す。
-- `members` は初回の指摘。見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
+- まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。複数試行のとき、模擬の都合を除き、全部の課題を全部の試行で見直す。
+- `title` は数えた全部の試行で本当になる言い方。起きた試行と違えば言い直し、それでも合わない試行は `members` から外す。`members` は初回の指摘。ほかの見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
 - **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・失った時間が 10 分以上。`medium` = 挙げた手が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。失った時間は、課題の一覧に出す大きさと同じ測り（`issue-finds.ts` の `lostIn`）で、待った・書き直した・同じ中身をもう一度書いた・答えの無い所を探した時間のうち、一番長いもの。間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。
 - **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。候補の `steps` が空なら、根拠の事実が起きた手で補う。
@@ -246,7 +246,7 @@ CompareResult {
 
 - 判定の考え方は [`architecture.md`](architecture.md) の「比べ方」。
 - 照合または見直しの呼び出しに失敗した場合は比較を中止する。答えの欠けだけなら、その課題を不明として扱う。
-- `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", facts, reason}[], llm}`。
+- `recheck.json`（見直したときだけ）: 課題の key と題、A・B の試行ごとの `{trial, results: {key, result: "occurred"|"not_occurred"|"not_reached"|"unknown", differs? /* 題のうち、その記録で本当でない所 */, facts, reason}[], llm}`。
 - `metrics`: `completion_rate`（大きいほど良い）・`completion_min_median`・`app_error_rate`・`outside_target_rate`・`retries_total`・`burden`（手間と疲れの合計。分。判定は数の大小ではなく `burden.verdict` で、`p` は無い）（小さいほど良い）。
 - `scene_new` は A が未到達で B で発生し、未到達を含めると差がある場合。以前からあった問題かもしれないので、単独では入れ替え前の確認を促す。差が言えない場合も確認候補に出す。逆向きの `scene_gone` は B が未到達で、解消とは断定しない。
 - それぞれ同名の項目の `a` と `b` は不明を除き未到達を含む分母、`p` はその検定の値、`note` は確認の理由。通常の発生割合は到達した回だけで計算する。

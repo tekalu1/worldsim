@@ -30,7 +30,8 @@ export const schemas: Record<string, Schema> = {
   }, ["i", "verdict", "simulation"])) }),
   "judge-visual": object({ decision: str, reason: str, screen: str, element: str }),
   "judge-cluster": object({ clusters: array(object({ title: str, members: strings })) }),
-  recheck: object({ results: array(object({ id: str, reached: bool, occurred: bool, facts: strings, reason: str })) }),
+  recheck: object({ results: array(object({ id: str, reached: bool, differs: str, occurred: bool, facts: strings, reason: str })) }),
+  "judge-title": object({ titles: array(object({ id: str, common: str, title: str, trials: array(object({ trial: int, reason: str, holds: bool })) })) }),
   compare: object({ pairs: array(object({ a: str, b: str, reason: str })) }),
 };
 
