@@ -653,7 +653,7 @@ button.rl-l:hover{background:var(--surface-hover)}
 
 @container (max-width: 719px){
   .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,1fr) max-content 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
-  .fr-row.is>.nm{grid-column:3/6;grid-row:1}
+  .fr-row.is>.nm{grid-column:3/6;grid-row:1;-webkit-line-clamp:3}
   .fr-row.is>.ps{grid-column:3;grid-row:2}
   .fr-row.is>.cause{grid-column:4;grid-row:2;-webkit-line-clamp:1}
   .fr-row.is>.vl{grid-column:5;grid-row:2}
