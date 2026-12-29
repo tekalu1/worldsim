@@ -104,14 +104,14 @@ function gather(found: Found[], n: number, name: (id: string) => string): Weighe
   });
 }
 
-/** 失った時間を記録で測れない課題を並べる値（分）。先へ進めない・人の手を借りるのは、課題と呼ぶ手間の下限と同じ重さとし、間違えただけのものは、測れた時間より上に来ないようにする。 */
-const UNMEASURED: Record<Finding["effect"], number> = { goal_not_reached: WORTH_MIN, needed_help: WORTH_MIN, detour: 1, minor: 1, screen_only: 1 };
+/** 失った時間を記録で測れない課題を並べる値（分）。先へ進めない・人の手を借りる・間違いや抜けが直されないまま終わるのは、課題と呼ぶ手間の下限と同じ重さとし、途中で直したものと小さな引っかかりは、測れた時間より上に来ないようにする。 */
+const UNMEASURED: Record<Finding["effect"], number> = { goal_not_reached: WORTH_MIN, needed_help: WORTH_MIN, left_wrong: WORTH_MIN, detour: 1, minor: 1, screen_only: 1 };
 
 /** まとまりの大きさと、並べる値。失った時間を記録で測り、測れなければ時間を言わずに、起きた回の数か、見ていないことを言う。 */
 function weigh(kind: IssueKind, members: { trial: number; f: Finding }[], happened: number, records: Map<number, TrialRecord>): { size: Size; loss: number } {
   const lost = members.map(({ trial, f }) => lostIn(records.get(trial)!, f));
   const most = (["wait", "type", "copy", "find"] as const).map((of) => took(of, median(lost.map((x) => x[of])))).reduce((a, b) => (b.loss > a.loss ? b : a));
-  const loss = members.reduce((n, { f }) => n + UNMEASURED[f.effect], 0) / members.length; // 先へ進めなかった回の割合だけ重くする
+  const loss = members.reduce((n, { f }) => n + UNMEASURED[f.effect], 0) / members.length; // 先へ進めなかった回・間違いが残った回の割合だけ重くする
   if (most.loss >= loss) return most;
   // 挙げた回の全部で、開かれないまま終わった連絡があるときだけ
   const unseen = kind === "gap" && members.length === happened && members.every(({ trial, f }) => citedMessages(records.get(trial)!, f).some((m) => m.seen === null));

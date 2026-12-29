@@ -403,7 +403,7 @@ test("評価役の課題で失った時間は、その課題が無ければ要�
   const shown = (steps: number[], effect: string) => find([r], judged({ steps, facts: [], kind: "miscommunication", more: { effect } })).find((i) => i.cluster)!.size;
   assert.deepEqual(shown(steps, "detour"), { of: "type", value: Math.round(lost(r, steps).type), unit: "min" });
   assert.deepEqual(shown([steps[0]], "detour"), { of: "blocked", value: 1, unit: "trials" }, "測れなければ、時間を言わない");
-  // 起きた割合が同じなら、測れた時間・目的に届かなかった・間違えただけ、の順
+  // 起きた割合が同じなら、測れた時間・目的に届かなかったか間違いが残った・間違えただけ、の順
   const j = judged({ steps, facts: [], kind: "miscommunication" });
   const [cluster] = j.clusters;
   const one = (id: string, effect: string, steps: number[], kind: string) => {
@@ -411,10 +411,12 @@ test("評価役の課題で失った時間は、その課題が無ければ要�
     return { ...cluster, id, title: id, members: [{ trial: 1, index: j.trials[0].findings.length - 1 }], trials: [1] };
   };
   const read = r.steps.find((s) => s.actor === "sato")!.step;
-  j.clusters = [one("間違い", "detour", [steps[0]], "miscommunication"), one("届かない", "goal_not_reached", [read], "miscommunication"), { ...cluster, id: "書き直し", title: "書き直し" }];
+  j.clusters = [one("間違い", "detour", [steps[0]], "miscommunication"), one("届かない", "goal_not_reached", [read], "miscommunication"), one("残った", "left_wrong", [steps[0]], "miscommunication"), { ...cluster, id: "書き直し", title: "書き直し" }];
   const all = find([r], j);
-  assert.deepEqual(all.map((i) => i.cluster), ["書き直し", "届かない", "間違い"]);
-  assert.ok(Math.abs(all[2].weight! * lost(r, steps).type - 1) < 0.01, "棒の長さも、同じ値から");
+  assert.deepEqual(all.map((i) => i.cluster), ["書き直し", "届かない", "残った", "間違い"]);
+  assert.equal(all[2].weight, all[1].weight);
+  assert.deepEqual(all[2].size, { of: "blocked", value: 1, unit: "trials" }, "はじめに書いた時間は、間違いが残っても数えない");
+  assert.ok(Math.abs(all[3].weight! * lost(r, steps).type - 1) < 0.01, "棒の長さも、同じ値から");
 });
 
 test("AI が 1 日を見て挙げた負担は、測った量を大きさにして課題にする。同じ量をもう挙げていれば、説明だけ添える", async () => {
