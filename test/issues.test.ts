@@ -175,7 +175,7 @@ const clause = (n: number, text: string, quote?: string, settled: string[] = [])
   id: `r${n}`, heading: "", text, path: "docs/購入のきまり.md", line: n, source: text, rank: n, score: 1 - n / 10, look: 0, scene: 0, cases: [],
   ...(quote ? { doubt: { quote, why: "", split: { facts: "課長が外出中", reading_a: "先に発注する", reading_b: "了承を待つ" }, settled_by: settled, ask_whom: "課長", ask_what: "外出中の了承は、誰が代わりますか" } } : {}),
 });
-const REPORT = { rules: [clause(2, "急ぎのときは、課長の\n了承で発注してよい。", "課長の了承"), clause(1, "合計が大きいときは見積もりを付ける。", "合計が大きい", ["r3"]), clause(3, "5 万円から大きい合計とする。")], llm: { raters: [], writer: "w", calls: 0, cost_usd: 0 } } as unknown as DoubtReport<RuleText>;
+const REPORT = { rules: [clause(2, "- 急ぎのときは、課長の\n了承で発注してよい。", "課長の了承"), clause(1, "合計が大きいときは見積もりを付ける。", "合計が大きい", ["r3"]), clause(3, "5 万円から大きい合計とする。")], llm: { raters: [], writer: "w", calls: 0, cost_usd: 0 } } as unknown as DoubtReport<RuleText>;
 
 test("迷いは、文書の順に並べて印と読み方を付ける。答えがほかの文にあるものは、課題にしない", async () => {
   const [rules] = rulesOf(REPORT);
@@ -184,6 +184,7 @@ test("迷いは、文書の順に並べて印と読み方を付ける。答え�
   // 改行をまたぐ言葉も、元の文の位置で指す
   const { text, words } = rules.clauses[1];
   assert.equal(text.slice(...words![0]), "課長の\n了承");
+  assert.ok(text.startsWith("急ぎ"), "箇条書きの印は出さない");
   const { issues } = buildIssues([await trial([ORDER], { sato: [{ mail: "備品の申請" }] })], NONE, REPORT);
   assert.deepEqual(issues.map((i) => [i.kind, i.title, i.trials.length, i.n]), [["doubt", "「課長の了承」が、2 通りに読める", 0, 1]]);
   assert.deepEqual(issues[0].evidence, { type: "rule", doc: "購入のきまり", clause: "r2" });

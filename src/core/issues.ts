@@ -183,7 +183,7 @@ export function rulesOf(report: DoubtReport<RuleText>): RuleView[] {
   return [...docs].map(([path, rules]) => ({
     doc: docOf(path),
     clauses: rules.sort((a, b) => a.line - b.line || Number(a.id.slice(1)) - Number(b.id.slice(1))).map((r) => {
-      const text = r.text || r.heading;
+      const text = (r.text || r.heading).replace(/^\s*(?:[-*+#]+\s+|[・●■○]\s*)/, ""); // 箇条書きと見出しの印は、文の中身ではない
       const words = r.doubt && wordsAt(text, r.doubt.quote);
       return {
         id: r.id, text, level: level(r),
