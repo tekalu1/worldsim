@@ -11,7 +11,7 @@ import { Q_NUMBERS, rankTest, significant } from "./verdict.ts";
 import { buildWorkTrace, type Span } from "./trace.ts";
 import { recordsOf } from "./trace-input.ts";
 import { BREAK_MIN } from "./trace-segments.ts";
-import { amountReasons, base, median, mins, pairCases, sumPace, touchedCases } from "./burden-given.ts";
+import { alignPeople, amountReasons, base, median, mins, pairCases, sumPace, touchedCases } from "./burden-given.ts";
 
 const MIN = 60_000;
 
@@ -471,8 +471,11 @@ const clock = (ms: number) => `${Math.floor((ms / 3_600_000) % 24)}:${String(Mat
 const stopsOf = (xs: Interruption[]) => xs.reduce((n, x) => n + x.share, 0);
 const round = (n: number, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
 
-export function compareBurden(a: Work[], others: Work[]): BurdenResult {
-  const b = pairCases(a, others);
+export function compareBurden(before: Work[], after: Work[]): BurdenResult {
+  // 人と用件の両方をそろえてから比べる。この先は、どちらの側にも同じ人がいるとみなしてよい
+  const people = alignPeople([...before, ...after]);
+  const a = people.slice(0, before.length);
+  const b = pairCases(a, people.slice(before.length));
   const touched = touchedCases(a, b);
   const all = level([...a, ...b], touched);
   const [wa, wb] = [all.slice(0, a.length), all.slice(a.length)];

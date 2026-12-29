@@ -54,8 +54,10 @@ async function trial(jobs: Job[], k = 1, store: RecordStore = new MemoryStore(),
         if (ask) (opened.has(ask.id) ? answered : opened).add(ask.id);
         return said(reply);
       }
-      const next = !steps.length ? { type: "finish" } : (steps[0].at ?? "") > now ? { type: "wait", minutes: 60 } : steps.shift()!.action as { type: string; id?: string; text?: string };
-      const action = "id" in next ? { type: next.type, id: env.inbox.find((m) => m.subject === next.id && m.text.includes(next.text ?? ""))!.id } : next;
+      const find = (x: { id?: string; text?: string }) => env.inbox.find((m) => m.subject === x.id && m.text.includes(x.text ?? ""));
+      const later = (x: (typeof steps)[number]) => (x.at ?? "") > now || ("id" in x.action && !find(x.action as Parameters<typeof find>[0]));
+      const next = !steps.length ? { type: "finish" } : later(steps[0]) ? { type: "wait", minutes: 60 } : steps.shift()!.action as { type: string; id?: string; text?: string };
+      const action = "id" in next ? { type: next.type, id: find(next)!.id } : next;
       return said(action);
     },
   };
@@ -210,6 +212,26 @@ test("席を離れる仕事の決まりが違えば、増えた分と、その�
   const r = compareBurden(await side(DAY, NOISE, away(10)), await side(DAY, NOISE, away(50)));
   assert.deepEqual([r.verdict, r.reasons[0].kind], ["b", "amount"]);
   assert.match(r.reasons[0].text, /席を離れる仕事が 40 分多い（倉庫で数を数える）/);
+});
+
+test("片側にしかいない人は、その日の仕事が無い人として比べる", async () => {
+  const both = { world };
+  const wider = { world: parseWorld(office({ name: "office", people: [STAFF, { id: "helper", name: "応援", role: "総務", goal: "聞かれたことに答える", behavior: "reactive" }] }), parts) };
+  const asked = DAY.map((j, i) => (i === 0 ? { ...j, tell: { from: "helper", body: `棚ごとの控えを書き出しました。${ROWS(40)}` } } : j));
+  for (const only of ["a", "b"] as const) {
+    for (const works of [true, false]) {
+      const label = `${only} だけにいる人が${works ? "仕事をする" : "仕事をしない"}`;
+      const more = await side(works ? asked : DAY, NOISE, wider);
+      const less = await side(DAY, NOISE, both);
+      const compare = (n: number) => (only === "a" ? compareBurden(more.slice(0, n), less.slice(0, n)) : compareBurden(less.slice(0, n), more.slice(0, n)));
+      const r = compare(5);
+      assert.equal(r.verdict, works ? only : "same", label);
+      assert.deepEqual((["a", "b"] as const).map((s) => r[s].cases.some((c) => c.actor === "helper")), (["a", "b"] as const).map((s) => works && s === only), label);
+      assert.ok(r.reasons.length && r.reasons.every((x) => x.text && Number.isFinite(x.minutes)), label);
+      // 回数が足りず、まだ言えないときの集計も出せる
+      assert.deepEqual([compare(2).verdict, compare(2).reasons.length], ["unclear", 1], label);
+    }
+  }
 });
 
 test("比較の結果に、課題の分類とは別に、手間と疲れを理由と出どころつきで出す", async () => {
