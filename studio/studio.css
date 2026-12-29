@@ -512,6 +512,11 @@ button.ask-row:hover{background:var(--surface-hover)}
 .fig-top{display:flex;align-items:center;gap:var(--space-2);font-size:var(--fs-body);font-weight:var(--fw-medium);color:var(--ink-strong)}
 .fig-top .big{margin-left:auto;font-size:var(--fs-title);font-weight:var(--fw-semibold);font-feature-settings:"tnum"}
 
+.hands{display:flex;flex-direction:column;gap:var(--space-2)}
+.hand{display:grid;grid-template-columns:44px 16px minmax(0,1fr);gap:var(--space-2);align-items:baseline;font-size:var(--fs-body);line-height:1.5;color:var(--ink-strong);overflow-wrap:anywhere}
+.hand .tnum{font-size:var(--fs-small);color:var(--ink-body)}
+.hand svg{align-self:center}
+
 /* 書類から書類へ */
 .cards{display:flex;align-items:center;gap:var(--space-1);overflow-x:auto}
 .srcs{display:flex;flex-direction:column;gap:6px;flex:1 1 0;min-width:0}
@@ -646,7 +651,7 @@ button.rl-l:hover{background:var(--surface-hover)}
 .app.drawer-open .drawer.in{animation:rise var(--dur-base) var(--ease-out)}
 
 @container (max-width: 719px){
-  .fr-row.is{grid-template-columns:20px 18px max-content max-content minmax(0,1fr) 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
+  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,max-content) minmax(104px,1fr) 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
   .fr-row.is>.nm{grid-column:3/6;grid-row:1}
   .fr-row.is>.ps{grid-column:3;grid-row:2}
   .fr-row.is>.cause{grid-column:4;grid-row:2}

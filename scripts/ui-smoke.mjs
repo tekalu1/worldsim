@@ -405,6 +405,10 @@ const fx3 = makeFixture(root3);
 addIssuesFixture(fx3);
 const ANALYSIS = JSON.parse(fs.readFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), "utf8"));
 const VIEW = ANALYSIS.issues;
+// 席を離れていた間は、手の無い時間として記録に入ることがある。2 回目の試行をその形にする
+const AWAY = VIEW.days.filter((d) => d.trial === 2).flatMap((d) => d.acts.filter((a) => a.act === "away"));
+for (const a of AWAY) a.steps = [];
+fs.writeFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), JSON.stringify(ANALYSIS));
 {
   // 比べる相手は、同じ記録の写し。天秤の傾きは、比較の結果の burden だけを替えて見る
   const wj = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
@@ -420,7 +424,24 @@ const VIEW = ANALYSIS.issues;
     });
   }
 }
+// 根拠の絵の形が決まらない課題。evidence が無くても、関わった手は出す
+const BARE = VIEW.issues.find((x) => x.kind === "gap" && x.refs[0].steps.length);
+{
+  const dir = path.join(fx3.runsDir, "fx-bare");
+  fs.cpSync(path.join(fx3.runsDir, "fx-issues"), dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "analysis.json"), JSON.stringify({ ...ANALYSIS, aggregate: { ...ANALYSIS.aggregate, run_id: "fx-bare" }, issues: { ...VIEW, issues: [{ ...BARE, evidence: null }] } }));
+}
 const srv3 = await serveStudio({ port: 0, root: fx3.root });
+
+async function passBare() {
+  console.log(`\n[根拠の絵の無い課題]`);
+  const { ctx, page, errs } = await newPage(browser, srv3.url, { theme: "dark", run: "fx-bare", width: 1280, height: 800 });
+  try {
+    await page.waitForSelector("#fig .hand");
+    eq("根拠の絵が無い課題では、関わった手を並べる", await page.locator("#fig .hand").count(), new Set(BARE.refs[0].steps).size);
+    eq("画面のエラーが出ない", errs, []);
+  } finally { await ctx.close(); }
+}
 
 async function passIssues(theme) {
   console.log(`\n[${theme} / 課題]`);
@@ -517,6 +538,7 @@ async function passIssues(theme) {
     await page.click("#trialSeg [data-trial='2']");
     await page.waitForSelector("#trialSeg [data-trial='2'][aria-selected='true']");
     check("ほかの回を押すと、その回の同じ課題をたどれる", (await text("#trace")).includes(doc.title));
+    eq("手の無い、席を離れていた間も、その長さで描く", await page.locator("#tlBody span.clip.idle").evaluateAll((l) => l.map((e) => e.textContent)), AWAY.map((a) => a.title));
     await shot("studio");
 
     // ---------- Compare ----------
@@ -562,6 +584,7 @@ async function passIssues(theme) {
 }
 
 try {
+  await passBare();
   await passIssues("dark");
   await passIssues("light");
   await pass("dark");
