@@ -268,6 +268,7 @@ async function main(): Promise<number> {
     const { runTrials } = await import("./trials.ts");
     const { analyzeRun } = await import("./run-analysis.ts");
     const { SEEN_TEXT, sizeText } = await import("./core/issues.ts");
+    const { cutText } = await import("./core/analyze.ts");
     // 作り直した職場の記録を、前の職場の記録と混ぜない
     const base = path.join("runs", `intake-${path.basename(made.dir)}`);
     let out = values.out ?? base;
@@ -286,6 +287,8 @@ async function main(): Promise<number> {
     if (!s.trials.some((t) => t.status === "ok")) return (console.error(`動かせなかった: ${s.trials.map((t) => t.error).join(" / ")}`), 1);
     fs.writeFileSync(path.join(out, "intake.json"), JSON.stringify(made.paper, null, 2));
     const a = await analyzeRun(out, { specs: "none", maxRunCostUsd: budget?.limitUsd });
+    const nameOf = (id: string) => made.world.actors.find((p) => p.id === id || made.world.infrastructure.workstations[p.workstation].mail === id)?.name ?? id;
+    for (const c of a.aggregate.cuts ?? []) console.log(`最後まで動いていない 1 日（trial ${c.trial}）: ${cutText(c, nameOf)}`);
     for (const i of (a.issues?.issues ?? []).filter((x) => !x.folded)) console.log(`${i.id}. [${SEEN_TEXT[i.seen ?? "run"]}] ${i.title}${i.trials.length && sizeText(i.size, i.n) ? `（${sizeText(i.size, i.n)}）` : ""}${i.guess ? " ※推測の上" : ""}`);
     const folded = (a.issues?.issues ?? []).filter((x) => x.folded).length;
     if (folded) console.log(`資料にあったほかの困りごと ${folded} 件は digest.md に`);

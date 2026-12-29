@@ -124,6 +124,74 @@ test("アプリが自分で送ったメールが届くと、宛先の人が起�
   assert.deepEqual(sent.map((f) => [f.by ?? f.actor, f.from]), [["app", "app@example.test"], ["baba", "b@example.test"]]);
 });
 
+/** 同じ部屋の 3 人。青木だけが自分から動き、ほかの 2 人はメールか声で起きる。 */
+async function voices(to: string | undefined, text: string, extra: object[] = []) {
+  const w = world();
+  w.actors.push({ ...structuredClone(w.actors[1]), id: "chiba", name: "千葉 実", workstation: "ws-c" });
+  w.infrastructure.workstations["ws-c"] = { ...structuredClone(w.infrastructure.workstations["ws-b"]), mail: "c@example.test" };
+  const scenario = parseScenario({ name: "voices", start: "09:00", events: extra, goals: [], stop: { at: "10:00" } }, w, parts);
+  const store = new MemoryStore();
+  const prompts: Record<string, string[]> = {};
+  const llm = new ScriptedProvider({ aoki: [step({ type: "say", ...(to ? { to } : {}), text }), step({ type: "finish" })], baba: [step({ type: "finish" })], chiba: [step({ type: "finish" })] });
+  await runWorld({ world: w, scenario, env: new MemoryEnvironment(w), store, llm: { name: "s", complete: (req) => ((prompts[req.actorId] ??= []).push(req.prompt), llm.complete(req)) }, runId: "voices" });
+  const facts = readJsonl<any>(store, "facts.jsonl");
+  return { prompts, woke: facts.filter((f) => f.type === "actor_woke").map((f) => f.actor).sort(), said: facts.find((f) => f.type === "say") };
+}
+
+test("人あての声で手を止めるのは、その人と、名前の出た人だけ。決まった相手がいなければ、聞こえた全員", async () => {
+  const one = await voices("馬場さん", "あとで案を送ります");
+  assert.deepEqual(one.woke, ["baba"]);
+  assert.deepEqual([...one.said.heard_by].sort(), ["baba", "chiba"], "声が届いた人の記録は変わらない");
+  assert.deepEqual((await voices("馬場さん", "千葉さんの分も一緒に送ります")).woke, ["baba", "chiba"]);
+  assert.deepEqual((await voices(undefined, "あとで案を送ります")).woke, ["baba", "chiba"]);
+  assert.deepEqual((await voices("経理の人", "あとで案を送ります")).woke, ["baba", "chiba"], "誰のことか決まらない声は、全員が気にする");
+});
+
+test("ほかの人あての声は、次に手を打つときに、いつ・誰への声だったかと一緒に見る", async () => {
+  const { woke, prompts } = await voices("馬場さん", "大会議室は 14 時に変わりました", [
+    { id: "ask", type: "external", at: "09:30", action: { kind: "mail", from: "boss@example.test", to: ["c@example.test"], subject: "部屋", body: "何時からですか" } },
+  ]);
+  assert.deepEqual(woke, ["baba", "chiba"]);
+  assert.match(prompts.chiba[0], /09:30/);
+  assert.match(prompts.chiba[0], /09:0\d に、青木 花が馬場 学に話しているのが聞こえました: 「大会議室は 14 時に変わりました」/);
+  assert.match(prompts.baba[0], /青木 花があなたに話しかけてきました: 「大会議室は 14 時に変わりました」/);
+});
+
+const later = (id: string, at: string, subject: string) => ({ id, type: "external", at, action: { kind: "mail", from: "boss@example.test", to: ["a@example.test"], subject, body: "変わりました" } });
+
+test("上限で止まった 1 日は、止まった所と届かなかった出来事が記録に残り、しなかったことにしない", async () => {
+  const w = world();
+  const scenario = parseScenario({ ...rawScenario([later("fix", "09:40", "直した版"), later("soon", "09:01", "追伸")]), limits: { max_llm_calls: 6 } }, w, parts);
+  const store = new MemoryStore();
+  const wait = new ScriptedProvider({ aoki: [step({ type: "wait", minutes: 2 })], baba: [step({ type: "finish" })] });
+  const r = await runWorld({ world: w, scenario, env: new MemoryEnvironment(w), store, llm: wait, runId: "cut" });
+  assert.equal(r.stop_reason, "limit:max_llm_calls");
+  assert.deepEqual(r.metrics.cut, { until: "10:00", missed: [{ id: "fix", at: "09:40", kind: "mail", to: ["a@example.test"], subject: "直した版" }], people: [] });
+  const at = r.metrics.virtual.end.slice(0, 5);
+  assert.match(store.readText("digest.md")!, new RegExp(`${at} で止まった（予定は 10:00 まで。AI の呼び出しの上限）。届かなかった出来事: 09:40 「直した版」`));
+  assert.match(store.readText("digest.md")!, /依頼を出した —（途中で止まり、分からない）/);
+
+  const judge = new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }], "burden-find": [{ burdens: [] }] });
+  const a = await analyzeRunStore(store, { parts, judge: () => ({ llm: judge, model: "scripted" }) });
+  assert.deepEqual(a.aggregate.cuts, [{ trial: 1, at, stop_reason: "limit:max_llm_calls", ...r.metrics.cut }]);
+  assert.deepEqual(a.aggregate.goals[0], { name: "依頼を出した", reached: 0, n: 1, rate: 0, cut: 1 });
+  assert.match(store.readText("digest.md")!, /依頼を出した 1 回中 0 回（1 回は途中で止まり、分からない）/);
+});
+
+test("最後まで動いた 1 日には、止まった記録が付かない。1 人だけ先に止まったら、その人が分かる", async () => {
+  const run = async (cap: object, aoki: object[]) => {
+    const w = world();
+    const scenario = parseScenario({ ...rawScenario(), stop: { at: "09:10" }, limits: cap }, w, parts);
+    return runWorld({ world: w, scenario, env: new MemoryEnvironment(w), store: new MemoryStore(), llm: new ScriptedProvider({ aoki, baba: [step({ type: "finish" })] }), runId: "whole" });
+  };
+  const whole = await run({}, [step({ type: "wait", minutes: 4 })]);
+  assert.equal(whole.stop_reason, "stop_time");
+  assert.equal(whole.metrics.cut, undefined);
+  const capped = await run({ max_steps_per_actor: 2 }, [step({ type: "wait", minutes: 1 })]);
+  assert.deepEqual(capped.metrics.cut?.people.map((p) => p.actor), ["aoki"]);
+  assert.deepEqual(capped.metrics.cut?.missed, []);
+});
+
 test("変化の種類は形を検証し、実行環境が起こせないものは始める前に誤りになる", async () => {
   const w = world();
   const changes = [

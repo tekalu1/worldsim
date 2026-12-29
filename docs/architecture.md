@@ -157,11 +157,11 @@ World の `services.pleiad.ai_stand_in` を書くと、Pleiad のイメージは
 
 開始前と版の入れ替え時に、コンテナの時刻と稼働中のプロセスが読んだ値を確かめる。静的リンク、時計を直接読む処理、確認用のコマンドがない環境などで確認できない場合は、その名前を記録し、評価役にも伝える。複数の実行方式が一つのコンテナに混在する場合、全処理の同期は保証できない。
 裏で処理をするアプリ（World の `web.busy`）がある世界では、処理中の間だけ、時計を次の予定へ飛ばさず、本物の時間に合わせて進める（`infra/busy-clock.ts`。書き方は §5 の 1）。
-メールが届く・同室の Actor が `say` するなど、他の Actor に影響する出来事は `wake()` で待機中（idle / `wait`）の Actor を起こす。手の途中の Actor は邪魔しない。
+メールが届く・同室の Actor が `say` するなど、他の Actor に影響する出来事は `wake()` で待機中（idle / `wait`）の Actor を起こす。手の途中の Actor は邪魔しない。相手の決まった `say` で起きるのは、その相手と、文に名前の出た人だけ。ほかの同室の人にも声は届いていて、次に手を打つときに「09:03 に、A が B に話しているのが聞こえました」と目に入る。
 同じ時刻の出来事では、欠勤と復帰を先に起こす（その時刻に届く依頼は、いない人には待たされ、戻った人はそのまま受け取る）。条件（`when`）の出来事は、Actor の手の後と出来事の後に調べるので、誰も動けない間でも起きる。復帰の予定（`at` の出来事）があれば時計はそこへ飛び、無ければ欠勤した人を待たずに静止で終わる。
 メールや声かけに応じる人（`behavior: reactive`）に `app_check_minutes: 15` と書くと、休んでから 15 分後にも起きてアプリの確認を促される。メールや声はその前でも届く。省けば従来どおり連絡を待つ。
 
-停止は `stop.at` の到達、StopCondition（`message_exists` / `mail_exists` / `new_files`。`message_exists` はメールでもその場の発言でも「X から Y へ〜を伝えた」を数える。判定は facts と世界の中身だけで、`actors.jsonl` は見ない）、全員が finish して静止、Run ごとの上限（`limits`）のどれか。上限を超えたら `limit_exceeded` を記録して止める。
+停止は `stop.at` の到達、StopCondition（`message_exists` / `mail_exists` / `new_files`。`message_exists` はメールでもその場の発言でも「X から Y へ〜を伝えた」を数える。判定は facts と世界の中身だけで、`actors.jsonl` は見ない）、全員が finish して静止、Run ごとの上限（`limits`）のどれか。上限を超えたら `limit_exceeded` を記録して止める。予定より前に止まった 1 日は、止まった時刻・理由・届かなかった出来事が `metrics.json` の `cut` に残る（`docs/artifact-schema.md` §2.3）。
 
 ### Docker の構成（`compose.ts`）
 

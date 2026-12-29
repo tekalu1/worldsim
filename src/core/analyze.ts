@@ -1,6 +1,7 @@
 // Run の記録（facts / actors）から metrics.json と digest.md を作る。純粋関数（ファイルは読まない）。
 // 試行ごとの規則の集計。判定（Judge）と Run 単位のまとめは judge.ts・run-analysis.ts。
-import { formatClock, formatDate } from "./schema.ts";
+import { formatClock, formatDate, parseClock, type Scenario } from "./schema.ts";
+import { stopText } from "./human.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import { readJson, readJsonl, writeJson, type RecordStore } from "./store.ts";
 
@@ -13,6 +14,46 @@ export function readRunMeta(store: RecordStore): RunMeta {
   if (!meta) throw new Error(`${store.label}: run_meta.json が無い`);
   if (meta.record_version !== RECORD_VERSION) throw new Error(`${store.label}: この記録は古い形（版 ${meta.record_version ?? 1}）で、この版の WorldSim（版 ${RECORD_VERSION}）では読めない。もう一度 Run してください`);
   return meta;
+}
+
+/** 予定した所まで動かなかった 1 日。止まった時刻は virtual.end、理由は stop_reason。 */
+export interface Cut {
+  /** 予定した終わりの時刻。 */
+  until: string;
+  /** 終わりまでに起きるはずだった、時刻の決まっている出来事のうち、起きなかった物。 */
+  missed: { id: string; at: string; kind: string; to: string[]; subject?: string }[];
+  /** 1 人の手の上限などで、その日より先に止まった人。 */
+  people: { actor: string; at: string }[];
+}
+
+const hhmm = (ms: number) => formatClock(ms).slice(0, 5);
+
+/** 上限か人の手で打ち切られた記録と、先に止まった人のいる記録から、動かなかった分を拾う。最後まで動いた 1 日には無い。 */
+function cutOf(facts: FactBase[], meta: RunMeta, scenario?: Scenario): Cut | undefined {
+  if (!scenario) return undefined;
+  const stopped = meta.stop_reason.startsWith("limit:") || meta.stop_reason === "aborted";
+  const people = facts.filter((f) => f.type === "actor_step_cap" || f.type === "actor_gave_up").map((f) => ({ actor: String(f.actor), at: hhmm(f.t) }));
+  if (!stopped && !people.length) return undefined;
+  const fired = new Set(facts.filter((f) => f.type === "event_fired").map((f) => f.event_id));
+  const due = stopped ? scenario.events.filter((e) => e.at !== undefined && !fired.has(e.id) && parseClock(e.at) >= meta.virtual_start_ms && parseClock(e.at) < parseClock(scenario.stop.at)) : [];
+  return {
+    until: hhmm(parseClock(scenario.stop.at)),
+    missed: due.sort((a, b) => parseClock(a.at!) - parseClock(b.at!)).map((e) => {
+      const act = e.action as { kind: string; to?: string[]; actor?: string; subject?: string };
+      return { id: e.id, at: hhmm(parseClock(e.at!)), kind: act.kind, to: act.to ?? (act.actor ? [act.actor] : []), ...(act.subject ? { subject: act.subject } : {}) };
+    }),
+    people,
+  };
+}
+
+/** 途中で止まったことを、1 行にする。 */
+export function cutText(c: Cut & { at: string; stop_reason: string }, name = (id: string) => id): string {
+  const early = c.stop_reason.startsWith("limit:") || c.stop_reason === "aborted";
+  return [
+    ...(early ? [`${c.at} で止まった（予定は ${c.until} まで。${stopText(c.stop_reason)}）`] : []),
+    ...(c.missed.length ? [`届かなかった出来事: ${c.missed.map((m) => `${m.at} ${m.subject ? `「${m.subject}」` : m.kind}${m.to.length ? `（${m.to.map(name).join("、")}へ）` : ""}`).join("、")}`] : []),
+    ...(c.people.length ? [`先に止まった人: ${c.people.map((p) => `${name(p.actor)}（${p.at}）`).join("、")}`] : []),
+  ].join("。");
 }
 
 export interface RunMeta {
@@ -174,6 +215,8 @@ export interface Metrics {
   /** 目標ごとに、達したか・達した仮想の分（開始から）。終わりまで進んだか（outcome.completed）とは別。 */
   goals: { name: string; reached: boolean; at_min: number | null }[];
   virtual: { date?: string; start: string; end: string; elapsed_min: number };
+  /** 予定した所まで動かなかったときだけ。ここに無い目標は「しなかった」、あれば「分からない」。 */
+  cut?: Cut;
   wall: { total_ms: number; llm_ms: number; llm_share: number; non_llm_ms: number };
   llm: {
     provider: string;
@@ -223,7 +266,8 @@ const urlKey = (u: string) => {
 };
 const round = (n: number, d = 3) => Math.round(n * 10 ** d) / 10 ** d;
 
-export function computeMetrics(facts: FactBase[], steps: ActorStepRecord[], meta: RunMeta): Metrics {
+export function computeMetrics(facts: FactBase[], steps: ActorStepRecord[], meta: RunMeta, scenario?: Scenario): Metrics {
+  const cut = cutOf(facts, meta, scenario);
   const of = (t: string) => facts.filter((f) => f.type === t);
   const by_action: Record<string, number> = {};
   const per_actor: Metrics["steps"]["per_actor"] = {};
@@ -308,6 +352,7 @@ export function computeMetrics(facts: FactBase[], steps: ActorStepRecord[], meta
       return { name, reached: Boolean(hit), at_min: hit ? Math.round(((hit.t - meta.virtual_start_ms) / 60_000) * 10) / 10 : null };
     }),
     virtual: { ...(meta.date ? { date: meta.date } : {}), start: formatClock(meta.virtual_start_ms), end: formatClock(meta.virtual_end_ms), elapsed_min: round((meta.virtual_end_ms - meta.virtual_start_ms) / 60000, 1) },
+    ...(cut ? { cut } : {}),
     wall: { total_ms: meta.wall_ms, llm_ms: meta.llm_wall_ms, llm_share: round(llmShare), non_llm_ms: meta.wall_ms - meta.llm_wall_ms },
     llm: {
       provider: meta.llm_provider,
@@ -418,9 +463,10 @@ export function renderDigest(facts: FactBase[], steps: ActorStepRecord[], metric
   L.push(`# Friction Digest — ${metrics.run_id}`);
   L.push("");
   L.push(`- World: ${metrics.world} / Scenario: ${metrics.scenario} / 終了理由: **${metrics.stop_reason}**（仮想 ${metrics.virtual.date ? `${metrics.virtual.date.slice(0, 4)} 年 ${formatDate(metrics.virtual.date)} ` : ""}${metrics.virtual.start} → ${metrics.virtual.end}、${metrics.virtual.elapsed_min} 分）`);
+  if (metrics.cut) L.push(`- **最後まで動いていない**: ${cutText({ ...metrics.cut, at: metrics.virtual.end.slice(0, 5), stop_reason: metrics.stop_reason })}`);
   L.push(`- 対象アプリの版: ${metrics.app_commit?.slice(0, 12) ?? "?"} / 手数: ${metrics.steps.total} / LLM 呼び出し: ${metrics.llm.calls} / コスト: $${metrics.llm.cost_usd}`);
   L.push(`- ブラウザー操作の成功率: ${metrics.browser_ops.success_rate === null ? "-" : `${Math.round(metrics.browser_ops.success_rate * 100)}%`}（${metrics.browser_ops.ok}/${metrics.browser_ops.total}）/ agent_blocked: ${metrics.actor_blocked.count}（${Object.entries(metrics.actor_blocked.by_reason).map(([k, v]) => `${k} ${v}`).join(", ") || "なし"}）`);
-  if (metrics.goals.length) L.push(`- 目標: ${metrics.goals.map((g) => `${g.name} ${g.reached ? `○（${g.at_min} 分）` : "×"}`).join(" / ")}`);
+  if (metrics.goals.length) L.push(`- 目標: ${metrics.goals.map((g) => `${g.name} ${g.reached ? `○（${g.at_min} 分）` : metrics.cut ? "—（途中で止まり、分からない）" : "×"}`).join(" / ")}`);
   const away = Object.entries(metrics.absence);
   if (away.length) L.push(`- 欠勤で動けなかった時間: ${away.map(([actor, v]) => `${actor} ${v.unable_min} 分（待たせたメール ${v.held_mails} 通）`).join(" / ")}`);
   if (metrics.desktop_ops.total) {
@@ -464,7 +510,7 @@ export function renderDigest(facts: FactBase[], steps: ActorStepRecord[], metric
 
 /** 置き場に metrics.json と digest.md を書く。 */
 export function writeAnalysis(store: RecordStore, facts: FactBase[], steps: ActorStepRecord[], meta: RunMeta): Metrics {
-  const m = computeMetrics(facts, steps, meta);
+  const m = computeMetrics(facts, steps, meta, readJson<Scenario>(store, "scenario.json"));
   writeJson(store, "metrics.json", m);
   store.write("digest.md", renderDigest(facts, steps, m));
   return m;
