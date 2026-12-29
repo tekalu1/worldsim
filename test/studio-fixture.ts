@@ -134,7 +134,7 @@ function writeTrial(runId: string, dir: string, n: number, opts: { clusters: Clu
   });
   wj(path.join(dir, "scenario.json"), { name: "fx_scenario", start: "09:00", events: [{ id: "deploy-notice", type: "deploy", at: "09:00", action: { kind: "mail" } }] });
   wj(path.join(dir, "resolved_world.json"), {
-    world: { name: "fx_world", actors: [{ id: "tanaka", name: "田中" }, { id: "sato", name: "佐藤" }] },
+    world: { name: "fx_world", infrastructure: { workstations: {} }, actors: [{ id: "tanaka", name: "田中" }, { id: "sato", name: "佐藤" }] },
     resolved: {},
   });
   // この試行の Judge
@@ -241,7 +241,7 @@ export function writeMini(dir: string, o: MiniOpts) {
   wj(path.join(dir, "run_meta.json"), { run_id: o.runId, trial: 1, world: "fx_world", llm_provider: "scripted", ...o.meta });
   wj(path.join(dir, "metrics.json"), o.metrics ?? {});
   wj(path.join(dir, "scenario.json"), o.scenario ?? { name: "fx_scenario", start: "09:00", events: [] });
-  wj(path.join(dir, "resolved_world.json"), { world: { name: "fx_world", actors: o.actors ?? [{ id: "tanaka", name: "田中" }, { id: "sato", name: "佐藤" }] }, resolved: {} });
+  wj(path.join(dir, "resolved_world.json"), { world: { name: "fx_world", infrastructure: { workstations: {} }, actors: o.actors ?? [{ id: "tanaka", name: "田中" }, { id: "sato", name: "佐藤" }] }, resolved: {} });
   if (o.restoreCheck) wj(path.join(dir, "restore_check.json"), o.restoreCheck);
   for (const s of o.shots ?? []) fs.writeFileSync(path.join(dir, "screenshots", s), tinyPng());
 }

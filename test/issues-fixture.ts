@@ -154,7 +154,7 @@ export function addIssuesFixture(fx: Pick<Fixture, "runsDir">) {
         { id: "shot", t: at("14:15"), type: "screenshot", actor: "sato", step: operate, path: SHOT },
         { t: at("18:50"), type: "run_finished", stop_reason: "stop_condition" },
       ].sort((a, b) => (a.t as number) - (b.t as number)),
-      steps: STEPS.filter((s) => s.act !== "rest").map((s) => ({ step: s.step, t: s.to, began: s.from, actor: s.actor, observation_excerpt: "", thought: s.title, action: { type: ACTION[s.act] }, result: s.title, ...(s.step === operate ? { screenshot: SHOT } : {}) })),
+      steps: STEPS.filter((s) => s.act !== "rest").map((s) => ({ step: s.step, t: s.to, began: s.from, actor: s.actor, observation_excerpt: "", thought: s.title, action: { type: ACTION[s.act], path: s.title }, result: s.title, ...(s.step === operate ? { screenshot: SHOT } : {}) })),
       meta: { trial, scenario: "fx_scenario", stop_reason: "stop_condition", virtual_start_ms: at("09:00"), virtual_end_ms: at("18:50") },
       metrics: { outcome: { completed: true, completion_min: 590 }, goals: [] },
       shots: ["operate.png"],

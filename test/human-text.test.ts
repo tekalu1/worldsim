@@ -11,7 +11,7 @@ import type { RunAggregate } from "../src/core/run-analysis.ts";
 /** 画面の JavaScript から、文を作る関数だけを抜き出して動かす。 */
 function studioFunctions<T>(want: string): T {
   const src = fs.readFileSync("studio/studio.js", "utf8");
-  const from = ["const esc0 =", "const esc =", "const si =", "const sevIcon =", "function clusterSev(", "const rateParts =", "const OUTCOME =", "const outcomeOf =", "function rateNoHtml(", "function decisionHtml("];
+  const from = ["const esc0 =", "const esc =", "const si =", "const sevIcon =", "function clusterSev(", "const rateParts =", "const OUTCOME =", "const outcomeOf =", "const rateTxt =", "function decisionHtml("];
   const code = from.map((head) => {
     const at = src.indexOf(`\n${head}`) + 1;
     assert.ok(at, head);
@@ -108,23 +108,23 @@ test("比較の結論は、画面と compare.md で同じ中身になる", () =>
   }
 });
 
-test("Analyze の回数には、起きた回と場面まで進まなかった回の番号を添え、回の切り替えの言葉と合わせる", () => {
-  const { rateNoHtml, outcomeOf, OUTCOME } = studioFunctions<{ rateNoHtml: (c: object) => string; outcomeOf: (c: object, n: number) => string; OUTCOME: Record<string, string> }>("({ rateNoHtml, outcomeOf, OUTCOME })");
+test("回数の書き方と、回の切り替えの言葉が合う", () => {
+  const { rateTxt, outcomeOf, OUTCOME } = studioFunctions<{ rateTxt: (c: object) => string; outcomeOf: (c: object, n: number) => string; OUTCOME: Record<string, string> }>("({ rateTxt, outcomeOf, OUTCOME })");
   const re = (trial: number, result: string) => ({ trial, result, facts: [] });
   const cases: [object, string, string[]][] = [
-    // 全部の回で起きた: 番号は要らない
+    // 全部の回で起きた
     [{ k: 3, n: 3, not_reached: 0, unknown: 0, trials: [1, 2, 3], rechecks: [] }, "3 回中 3 回", ["起きた", "起きた", "起きた"]],
     // 一部の回で起きた
-    [{ k: 2, n: 3, not_reached: 0, unknown: 0, trials: [1, 3], rechecks: [re(2, "not_occurred"), re(3, "occurred")] }, "3 回中 2 回#1 #3", ["起きた", "起きず", "起きた"]],
+    [{ k: 2, n: 3, not_reached: 0, unknown: 0, trials: [1, 3], rechecks: [re(2, "not_occurred"), re(3, "occurred")] }, "3 回中 2 回", ["起きた", "起きず", "起きた"]],
     // 場面まで進まない回・不明の回がある
-    [{ k: 1, n: 1, not_reached: 2, unknown: 1, trials: [2], rechecks: [re(1, "not_reached"), re(3, "not_reached"), re(4, "unknown")] }, "4 回中 1 回#2（#1 #3 は場面まで進まず、1 回は不明）", ["進まず", "起きた", "進まず", "不明"]],
+    [{ k: 1, n: 1, not_reached: 2, unknown: 1, trials: [2], rechecks: [re(1, "not_reached"), re(3, "not_reached"), re(4, "unknown")] }, "4 回中 1 回（2 回は場面まで進まず、1 回は不明）", ["進まず", "起きた", "進まず", "不明"]],
     // 見直しをしていない: 起きなかった回が「起きず」か「進まず」かは分からないので、言葉を添えない
-    [{ k: 1, n: 2, trials: [2] }, "2 回中 1 回#2", ["", "起きた"]],
-    // 進まなかった回の番号が記録に無ければ、回数で書く
-    [{ k: 1, n: 1, not_reached: 3, trials: [1] }, "4 回中 1 回#1（3 回は場面まで進まず）", ["起きた", "", "", ""]],
+    [{ k: 1, n: 2, trials: [2] }, "2 回中 1 回", ["", "起きた"]],
+    // 進まなかった回の番号が記録に無い
+    [{ k: 1, n: 1, not_reached: 3, trials: [1] }, "4 回中 1 回（3 回は場面まで進まず）", ["起きた", "", "", ""]],
   ];
   for (const [c, want, seg] of cases) {
-    assert.equal(rateNoHtml(c).replace(/<[^>]+>/g, ""), want);
+    assert.equal(rateTxt(c), want);
     assert.deepEqual(seg.map((_, i) => OUTCOME[outcomeOf(c, i + 1)] ?? ""), seg);
   }
 });

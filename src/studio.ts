@@ -13,7 +13,10 @@ import { parse as parseYaml } from "yaml";
 import { runIdWithoutTrialSuffix } from "./checkpoint.ts";
 import { decide, displayOrder, type CompareResult } from "./core/compare.ts";
 import { maskSecrets } from "./core/records.ts";
+import { buildWorkTrace } from "./core/trace.ts";
+import { recordsOf } from "./core/trace-input.ts";
 import { listRuns } from "./mcp.ts";
+import { fsStore } from "./store-fs.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, "cli.js");
@@ -208,14 +211,16 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     const specsDir = path.join(dir, "specs");
     const specFiles: Record<string, string> = {};
     if (fs.existsSync(specsDir)) for (const f of fs.readdirSync(specsDir).sort()) if (/^c\d+\.spec\.ts$/.test(f)) specFiles[f] = fs.readFileSync(path.join(specsDir, f), "utf8");
+    const trials = trialDirs(dir);
     return {
       id,
+      people: trials[0] ? peopleOf(trials[0].dir) : [],
       summary: readJson(path.join(dir, "summary.json")),
       analysis: readJson(path.join(dir, "analysis.json")),
       judge: readJson(path.join(dir, "judge.json")),
       digest: readText(path.join(dir, "digest.md")),
       specs: { results: readJson(path.join(specsDir, "results.json")), files: specFiles },
-      trials: trialDirs(dir).map((t) => ({ trial: t.n, run_meta: normalizeRunMeta(readJson(path.join(t.dir, "run_meta.json"))), metrics: readJson(path.join(t.dir, "metrics.json")) })),
+      trials: trials.map((t) => ({ trial: t.n, run_meta: normalizeRunMeta(readJson(path.join(t.dir, "run_meta.json"))), metrics: readJson(path.join(t.dir, "metrics.json")) })),
     };
   }
 
@@ -232,6 +237,22 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     if (!r) return null;
     const checks = Array.isArray(r.checks) ? (r.checks as Record<string, unknown>[]).map((c) => ({ name: String(c.name ?? ""), ok: c.ok === true, detail: String(c.detail ?? "") })) : [];
     return { ok: r.ok === true, checked: r.checked ?? null, failed: r.failed ?? null, live_check_ms: r.live_check_ms ?? null, restore: r.restore ?? null, checks };
+  }
+
+  type Person = { id: string; name: string; role: string };
+  /** その試行に出てくる社員。課題の人の名前と役割を引く。 */
+  const peopleOf = (dir: string): Person[] => (readJson<{ world?: { actors?: Person[] } }>(path.join(dir, "resolved_world.json"))?.world?.actors ?? []).map(({ id, name, role }) => ({ id, name, role }));
+
+  /** 人から人への連絡と、相手が見た時刻。記録の終わりまで見ていなければ seen は null。見たかどうかが記録から言えないものは出さない。 */
+  function messagesOf(dir: string) {
+    const trace = buildWorkTrace(recordsOf(fsStore(dir)));
+    return trace.expectations.flatMap((e) => {
+      const p = trace.productions.find((x) => x.id === e.production);
+      const d = trace.deliveries.find((x) => x.expectation === e.id);
+      if (!p?.actor || p.actor === e.to || !d || d.result === "unknown") return [];
+      const seen = d.result === "seen" ? trace.exposures.find((x) => x.id === d.exposure)?.t ?? null : null;
+      return [{ from: p.actor, to: e.to, at: p.t, seen, text: p.subject ?? p.text, place: p.place.kind, facts: p.source.facts }];
+    });
   }
 
   // 配るのは run_meta.json・facts.jsonl・actors.jsonl・metrics.json・judge.json・scenario.json・resolved_world.json・restore_check.json・screenshots/ の画像だけ。
@@ -251,6 +272,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
       scenario: readJson(path.join(dir, "scenario.json")),
       restore_check: restoreCheckOf(path.join(dir, "restore_check.json")),
       world: world?.world ?? null,
+      messages: messagesOf(dir),
       screenshots: fs.existsSync(shots) ? fs.readdirSync(shots).filter((f) => /\.(jpe?g|png)$/.test(f)).sort() : [],
     };
   }

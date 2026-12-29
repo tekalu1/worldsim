@@ -10,6 +10,7 @@ import { imgLoaded, launch, newPage } from "./ui-lib.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { serveStudio } = await import(pathToFileURL(path.join(ROOT, "dist/src/studio.js")).href);
 const { makeFixture, addPhase2bFixture, addPhase3dFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/studio-fixture.js")).href);
+const { addIssuesFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/issues-fixture.js")).href);
 
 const shotsIdx = process.argv.indexOf("--shots");
 const shotsDir = shotsIdx > 0 ? path.resolve(process.argv[shotsIdx + 1]) : null;
@@ -32,7 +33,7 @@ let code = 0;
 
 async function pass(theme) {
   console.log(`\n[${theme}]`);
-  const { ctx, page, errs } = await newPage(browser, srv.url, { theme, run: "fx-a" });
+  const { ctx, page, errs } = await newPage(browser, srv.url, { theme, run: "fx-a", mode: "studio" });
   const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-${n}.png`) }); };
   const text = async (sel) => (await page.locator(sel).first().textContent()) ?? "";
   const checkSelection = async (view) => {
@@ -109,43 +110,10 @@ async function pass(theme) {
     eq("試行 #2 に切り替えても 3 行", await page.locator("#tlBody .lane").count(), 3);
     await page.click('#trialSeg [data-trial="1"]');
 
-    // ---------- Analyze ----------
+    // ---------- Analyze（課題が入る前の分析。課題の画面は passIssues） ----------
     await page.click('#modeSeg [data-mode="analyze"]');
-    await page.waitForSelector("#anBody [data-cl]");
-    eq("Analyze: 摩擦のまとまり 2 件", await page.locator("#anBody [data-cl]").count(), 2);
-    eq("Analyze: 4 つの数", await page.locator("#anBody .kpi").count(), 4);
-    check("Analyze: 起きた回数が出る", (await text('#anBody [data-cl="c1"]')).includes("2 回中 2 回"));
-    const an = await text("#anBody");
-    check("Analyze: digest と spec の本文・結果", an.includes("Friction Digest") && an.includes('test("c1') && an.includes("テストあり"), an.slice(0, 160));
-    await page.click('#anBody [data-cl="c1"]');
-    await page.waitForSelector("#app.drawer-open");
-    await imgLoaded(page, ".cap img");
-    check("Analyze: 行を押すと根拠（写真）が引き出しに出る", true);
-    await shot("04-analyze");
-    await checkSelection("Analyze");
-    // 狭い窓でも題を読める（Phase 3f: 900px で題が「下書…」のように 2〜10 字で切れていた）
-    await page.setViewportSize({ width: 900, height: 900 });
-    const nmBox = await page.locator("#anBody .fr-row .nm").first().evaluate((e) => ({ w: e.getBoundingClientRect().width, clamp: getComputedStyle(e).webkitLineClamp, ws: getComputedStyle(e).whiteSpace }));
-    check("Analyze: 900px の窓でも題に 300px 以上を譲り、1 行で切らず 2 行まで折り返す", nmBox.w >= 300 && nmBox.clamp === "2" && nmBox.ws !== "nowrap", JSON.stringify(nmBox));
-    check("Analyze: 引き出しの題は文字数で切らない（全文が出る）", (await text("#drTitle")).includes((await page.locator('#anBody [data-cl="c1"]').getAttribute("title")) ?? "\u0000"));
-    await page.setViewportSize({ width: 1600, height: 900 });
-    await page.click("#btnJump");
-    await page.waitForSelector('#viewStudio.on #tlBody [data-clip="s4"][aria-current="true"]');
-    check("Analyze: 「Studio で開く」でその時刻・その手へ飛ぶ", (await page.evaluate(() => window.__studio.state.mode)) === "studio");
-
-    const seg = page.locator("#trialSeg");
-    eq("困りごとから開くと、回の切り替えに起きたかどうかが付き、読み上げの名前にも入る", await seg.getByRole("tab", { name: /^#\d 起きた$/ }).count(), 2);
-    const markNos = await page.locator("#tlBody .mk-n").allTextContents();
-    check("関わる手の番号がある", markNos.length > 0);
-    eq("関わる手の番号は、読み上げで何の番号か分かる", await Promise.all(markNos.map((n) => page.locator("#tlBody").getByRole("button", { name: `関わる手 ${n}`, exact: true }).count())), markNos.map(() => 1));
-    await page.click('#trialSeg [data-trial="2"]');
-    await page.waitForSelector('#trialSeg [data-trial="2"][aria-selected="true"]');
-    await page.waitForSelector("#trace [data-trace='0']");
-    check("「起きた」の回を押すと、その回で起きた所の手が開く", (await page.locator('#tlBody .clip[aria-current="true"]').count()) === 1);
-    await page.click("#trace [data-trace='0']");
-    eq("× で番号だけに戻る", await seg.locator("[data-trial]").allTextContents(), ["#1", "#2"]);
-    await page.click('#modeSeg [data-mode="analyze"]');
-    check("Analyze: 一部の回だけで起きたものに、起きた回の番号が付く", (await text('#anBody [data-cl="c2"] .rr')) === "2 回中 1 回#1" && (await text('#anBody [data-cl="c1"] .rr')) === "2 回中 2 回");
+    await page.waitForSelector('#anBody [data-act="analyze"]');
+    check("Analyze: 課題の入っていない分析では、課題が無いと言わず、分析し直すボタンを出す", !(await text("#anBody")).includes("課題は挙がらなかった"));
 
     // ---------- Compare ----------
     await page.click('#modeSeg [data-mode="compare"]');
@@ -170,9 +138,26 @@ async function pass(theme) {
     check("Compare: 行を押すと根拠（写真）が引き出しに出る", true);
     await shot("05-compare");
     await checkSelection("Compare");
-    await page.click('#cmpBody [data-jump-fr] >> nth=0');
+    // A と B を入れ替え、両方の回で起きた fx-a の課題から移る
+    await page.selectOption("#selA", "fx-b");
+    await page.selectOption("#selB", "fx-a");
+    const both = page.locator("#cmpBody [data-fr]").filter({ has: page.locator(".rt:nth-of-type(3)", { hasText: "2 回中 2 回" }) }).first();
+    await both.locator("[data-jump-fr]").click({ timeout: 25000 });
     await page.waitForSelector("#viewStudio.on #tlBody .clip");
     check("Compare: 行の ⤴ で Studio のその時刻へ飛ぶ", (await page.evaluate(() => window.__studio.state.mode)) === "studio");
+
+    await page.waitForSelector('#trace:not([hidden])');
+    const seg = page.locator("#trialSeg");
+    eq("困りごとから開くと、回の切り替えに起きたかどうかが付き、読み上げの名前にも入る", await seg.getByRole("tab", { name: /^#\d 起きた$/ }).count(), 2);
+    const markNos = await page.locator("#tlBody .mk-n").allTextContents();
+    check("関わる手の番号がある", markNos.length > 0);
+    eq("関わる手の番号は、読み上げで何の番号か分かる", await Promise.all(markNos.map((n) => page.locator("#tlBody").getByRole("button", { name: `関わる手 ${n}`, exact: true }).count())), markNos.map(() => 1));
+    await page.click('#trialSeg [data-trial="2"]');
+    await page.waitForSelector('#trialSeg [data-trial="2"][aria-selected="true"]');
+    await page.waitForSelector("#trace [data-trace='0']");
+    check("「起きた」の回を押すと、その回で起きた所の手が開く", (await page.locator('#tlBody .clip[aria-current="true"]').count()) === 1);
+    await page.click("#trace [data-trace='0']");
+    eq("× で番号だけに戻る", await seg.locator("[data-trial]").allTextContents(), ["#1", "#2"]);
 
     // ---------- Export ----------
     await page.click("#btnExport");
@@ -283,8 +268,7 @@ async function pass2b(theme) {
     // デスクトップの手: 一覧から fx-gui を開く
     await page.click('#listRuns [data-run="fx-gui"]');
     await page.waitForFunction(() => window.__studio.state.runId === "fx-gui" && document.getElementById("ctxName").textContent.includes("fx-gui") && document.querySelector('#tlBody svg use[href="#i-window"]'));
-    const rowSub = (await page.locator("#tlHeads .th .sub").allTextContents()).join(" | ");
-    check("Actor の行に「GUI 5」（デスクトップの手の数）が出る", rowSub.includes("GUI 5"), rowSub.slice(0, 80));
+    check("Actor の行のホバーに「GUI 5」（デスクトップの手の数）が出る", ((await page.locator("#tlHeads .th[title]").first().getAttribute("title")) || "").includes("GUI 5"));
     check("その行にデスクトップの操作の成功数がホバーで出る", ((await page.locator("#tlHeads .th[title]").first().getAttribute("title")) || "").includes("4/5 成功"));
     check("デスクトップの操作が失敗した Actor は、行の見出しに警告の印が付く（細い手の中では見えないため）", (await page.locator("#tlHeads .th .nm svg.c-hot").count()) === 1);
     const icons = await page.locator("#tlBody .lane >> nth=1").locator(".clip svg use").evaluateAll((us) => us.map((u) => u.getAttribute("href")));
@@ -415,7 +399,171 @@ async function pass3d(theme) {
   await ctx.close();
 }
 
+// ---------- 課題（Analyze の一覧・根拠・聞くこと、Studio の 1 日、Compare の天秤）。別の runs/ と別のサーバー ----------
+const root3 = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke-issues-"));
+const fx3 = makeFixture(root3);
+addIssuesFixture(fx3);
+const ANALYSIS = JSON.parse(fs.readFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), "utf8"));
+const VIEW = ANALYSIS.issues;
+{
+  // 比べる相手は、同じ記録の写し。天秤の傾きは、比較の結果の burden だけを替えて見る
+  const wj = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); };
+  const rows = [{ of: "copy", a: 57, b: 19, unit: "min", share: 0.7 }, { of: "interrupt", a: 7, b: 2, unit: "times", share: 0.3 }, { of: "due", a: 3, b: 3, unit: "times" }];
+  for (const [name, verdict] of [["fx-light", "a"], ["fx-even", "unclear"], ["fx-heavy", "b"]]) {
+    fs.cpSync(path.join(fx3.runsDir, "fx-issues"), path.join(fx3.runsDir, name), { recursive: true });
+    wj(path.join(fx3.runsDir, name, "analysis.json"), { ...ANALYSIS, aggregate: { ...ANALYSIS.aggregate, run_id: name } });
+    const c = ANALYSIS.clusters[0];
+    wj(path.join(fx3.runsDir, `compare-fx-issues-vs-${name}`, "compare.json"), {
+      a: "fx-issues", b: name, match: { method: "cause" }, metrics: [], goals: [], recheck: null,
+      frictions: [{ status: "unchecked", a: c, b: c, delta: 0 }],
+      burden: { verdict, p: 0.01, rows: verdict === "unclear" ? rows.map(({ share, ...r }) => r) : rows, reasons: [] },
+    });
+  }
+}
+const srv3 = await serveStudio({ port: 0, root: fx3.root });
+
+async function passIssues(theme) {
+  console.log(`\n[${theme} / 課題]`);
+  const { ctx, page, errs } = await newPage(browser, srv3.url, { theme, run: "fx-issues", width: 1280, height: 800 });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-issues-${n}.png`), animations: "disabled" }); };
+  const text = async (sel) => (await page.locator(sel).first().textContent()) ?? "";
+  const ids = () => page.locator("#anBody .fr-row.is").evaluateAll((l) => l.map((e) => e.dataset.is));
+  const cur = () => page.locator('#anBody [data-is][aria-current="true"]').getAttribute("data-is");
+  try {
+    // ---------- 一覧 ----------
+    await page.waitForSelector("#anBody .fr-row.is");
+    eq("分析の済んだ Run は Analyze から開く", await page.evaluate(() => window.__studio.state.mode), "analyze");
+    eq("課題は、記録の順のまま 1 つの一覧に出る", await ids(), VIEW.issues.map((x) => x.id));
+    await page.waitForSelector("#fig .card");
+    const seen = (sel) => page.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && r.height > 0; });
+    check("1280 幅では、押さずに一覧・根拠・次に聞くことが見える", (await seen('#anBody [data-is="i1"]')) && (await seen("#fig")) && (await seen("#drBody .next")));
+    check("値の無い数の枠を出さない", !(await page.locator("#anBody .kpi .v").allTextContents()).some((t) => t.includes("—")));
+    await shot("list");
+    for (const k of ["effort", "strain", "doubt", "gap", "app"]) {
+      await page.click(`#anBody [data-kind="${k}"]`);
+      eq(`種類で絞る（${k}）`, await ids(), VIEW.issues.filter((x) => x.kind === k).map((x) => x.id));
+    }
+    await page.click('#anBody [data-kind="all"]');
+
+    // ---------- 根拠と質問 ----------
+    const FIG = { docs: ".cards .card", messages: ".mq .mr", day: ".day .lane .clip", rule: ".rule .rl-l", screen: ".cap img" };
+    const bad = [];
+    for (const x of VIEW.issues) {
+      await page.click(`#anBody [data-is="${x.id}"]`);
+      if (!(await page.locator(`#fig ${FIG[x.evidence.type]}`).count())) bad.push(`${x.id} の根拠`);
+      const asks = await page.locator("#drBody .next .ask-row").allTextContents();
+      if (JSON.stringify(asks.sort()) !== JSON.stringify(x.asks.map((a) => a.text).sort())) bad.push(`${x.id} の質問`);
+      if (!(await text("#drTitle")).includes(x.title)) bad.push(`${x.id} の題`);
+    }
+    eq("全部の課題で、根拠の絵と次に聞くことが出る", bad, []);
+    await page.click(`#anBody [data-is="${VIEW.issues.find((x) => x.kind === "app").id}"]`);
+    await imgLoaded(page, "#fig .cap img");
+    await page.click("#fig .cap");
+    check("アプリの課題の写真を拡大できる", (await page.locator("#lbVeil.on img").count()) === 1);
+    await page.keyboard.press("Escape");
+    await page.click('#anBody [data-is="i1"]');
+    await page.click('#fig [data-doc="0"]');
+    eq("書類の絵を押すと、書類の中身が開く", await page.locator("#lbBody .kv .v").allTextContents(), VIEW.issues[0].evidence.sources[0].fields.map((f) => f.text));
+    await page.keyboard.press("Escape");
+    check("Esc は書類だけを閉じ、引き出しは残る", (await page.locator("#lbVeil.on").count()) === 0 && (await page.locator("#app.drawer-open").count()) === 1);
+    await page.click(`#anBody [data-is="${VIEW.issues.find((x) => x.size.of === "unseen").id}"]`);
+    check("見ていない連絡は、相手の手前で止まる", await page.evaluate(() => { const b = document.querySelector("#fig .mr.miss .bar"), all = document.querySelector("#fig .mq").offsetWidth; return b.offsetLeft + b.offsetWidth < all * 0.75 - 40; }));
+    const doubt = VIEW.issues.find((x) => x.kind === "doubt"), clause = VIEW.rules[0].clauses.find((c) => c.ways && c.id !== doubt.evidence.clause);
+    await page.click(`#anBody [data-is="${doubt.id}"]`);
+    await page.click(`#fig [data-clause="${clause.id}"]`);
+    check("決まりの別の文を押すと、割れる場面と聞く相手が替わる", (await text("#fig .fork")).includes(clause.scene) && (await text("#drBody .next")).includes(clause.asks[0].text));
+    await page.click('#drTabs [data-tab="detail"]');
+    await page.waitForSelector("#drBody .kv");
+    check("回数は Detail に、起きた回の番号と一緒に出る", (await text("#drBody")).includes(`${doubt.n} 回中 ${doubt.trials.length} 回（${doubt.trials.map((n) => "#" + n).join(" ")}）`), (await text("#drBody")).slice(0, 80));
+    await page.click('#drTabs [data-tab="log"]');
+    check("JSONL に、根拠の事実がそのまま出る", (await text("#drBody")).includes('"id":"' + doubt.refs[0].facts[0] + '"'));
+
+    // ---------- キーボード ----------
+    await page.locator('#anBody [data-is="i1"]').focus();
+    await page.keyboard.press("Enter");
+    await page.locator('#anBody [data-is="i1"]').focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    eq("↓ で次の課題へ移る（フォーカスも付いていく）", [await cur(), await page.evaluate(() => document.activeElement.dataset.is)], ["i3", "i3"]);
+    await page.keyboard.press("ArrowUp");
+    eq("↑ で前の課題へ戻る", await cur(), "i2");
+    await page.keyboard.press("Escape");
+    check("Esc で引き出しが閉じ、行の印も消える", (await page.locator("#app.drawer-open").count()) === 0 && (await page.locator('#anBody [data-is][aria-current="true"]').count()) === 0);
+
+    // ---------- 聞くこと ----------
+    await page.click('#anBody [data-pane="ask"]');
+    const all = VIEW.issues.flatMap((x) => x.asks);
+    eq("聞くことは、人ごとにまとまる", [await page.locator("#anBody .ask-row").count(), await page.locator("#anBody .who-h").count()], [all.length, new Set(all.map((a) => a.to)).size]);
+    await page.click('#anBody [data-act="copy-asks"]');
+    await page.waitForFunction(() => document.querySelector('#anBody [data-act="copy-asks"]').textContent.includes("Copied"));
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    check("質問を人ごとの文字でコピーできる", all.every((a) => copied.includes("- " + a.text)) && copied.includes("高橋（総務）"), copied.slice(0, 80));
+    await shot("asks");
+    await page.click('#anBody [data-pane="list"]');
+
+    // ---------- Studio ----------
+    const doc = VIEW.issues[0], days = VIEW.days.filter((d) => d.trial === 1);
+    await page.click(`#anBody [data-jump-is="${doc.id}"]`);
+    await page.waitForSelector("#viewStudio.on #trace:not([hidden])");
+    eq("課題から Studio へ移ると、関わる手に色が付く", [(await text("#trace")).includes(doc.title), await page.locator("#tlBody .clip.mk").count()], [true, doc.refs[0].steps.length]);
+    await page.click('#trace [data-trace="1"]');
+    check("次の手へたどれる", (await text("#trace .tr-n")).startsWith("2 /"));
+    eq("1 日の線がある人の行に、疲れの線・休み・割り込みと締め切りの印が出る",
+      [await page.locator("#tlBody .strain").count(), await page.locator("#tlBody .rest").count(), await page.locator("#tlBody .up").count()],
+      [days.length, days.flatMap((d) => d.acts.filter((a) => a.act === "rest")).length, days.flatMap((d) => [...d.interrupts, ...d.dues]).length]);
+    const acts = days.flatMap((d) => d.acts).filter((a) => a.steps.length === 1).sort((a, b) => b.to - b.from - (a.to - a.from)), long = acts[0], hour = acts.find((a) => a.to - a.from === 3600000);
+    const width = (a) => page.locator(`#tlBody [data-clip="s${a.steps[0]}"]`).evaluate((e) => e.offsetWidth + 2);
+    check("手は、かかった時間の長さで描く", Math.abs((await width(long)) / (await width(hour)) - (long.to - long.from) / 3600000) < 0.1);
+    await page.click("#trialSeg [data-trial='2']");
+    await page.waitForSelector("#trialSeg [data-trial='2'][aria-selected='true']");
+    check("ほかの回を押すと、その回の同じ課題をたどれる", (await text("#trace")).includes(doc.title));
+    await shot("studio");
+
+    // ---------- Compare ----------
+    await page.click('#modeSeg [data-mode="compare"]');
+    await page.waitForSelector("#selA option", { state: "attached" });
+    await page.selectOption("#selB", "fx-light");
+    await page.selectOption("#selA", "fx-issues");
+    for (const [name, want, deg] of [["fx-light", "A のほうが重い", "-9deg"], ["fx-even", "差があるとは言えない", "0deg"], ["fx-heavy", "B のほうが重い", "9deg"]]) {
+      await page.selectOption("#selB", name);
+      await page.waitForFunction((w) => { const e = document.querySelector("#cmpBody .scale .vd"); return e && e.textContent === w; }, want);
+      const n = (sel) => page.locator("#cmpBody " + sel).count();
+      eq(`天秤: ${want}`, [await page.locator("#cmpBody .scale").evaluate((e) => e.style.getPropertyValue("--deg")), await n(".scale .heavy"), await n(".wr:not(.h)"), await n(".wr .b")], [deg, deg === "0deg" ? 0 : 1, 3, deg === "0deg" ? 0 : 2]);
+    }
+    const who = page.locator("#cmpBody [data-who]");
+    await who.nth(1).click();
+    eq("2 本の 1 日を、人で切り替えられる", [await who.nth(1).getAttribute("aria-pressed"), await page.locator("#cmpBody .two .lane").count()], ["true", 2]);
+    await page.click("#cmpBody [data-fr] >> nth=0");
+    check("比較の行からも、課題の根拠が開く", (await page.locator("#fig .cap img").count()) === 1);
+    await shot("compare");
+
+    // ---------- 360 幅・動きを減らす設定 ----------
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.click("#btnBrowser");
+    for (const m of ["compare", "studio", "analyze"]) {
+      await page.click(`#modeSeg [data-mode="${m}"]`);
+      await page.waitForSelector(`#view${m[0].toUpperCase() + m.slice(1)}.on`);
+      eq(`360 幅で横にはみ出さない（${m}）`, await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    }
+    await page.click('#anBody [data-is="i2"]');
+    check("360 幅では根拠だけが出て、聞くことは切り替えで見る", (await page.locator("#drBody .ev").isVisible()) && !(await page.locator("#drBody .next").isVisible()));
+    await page.click('#drTabs [data-tab="next"]');
+    check("360 幅で「聞くこと」に切り替えられる", (await page.locator("#drBody .next").isVisible()) && !(await page.locator("#drBody .ev").isVisible()));
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.click('#drTabs [data-tab="ev"]');
+    await page.click('#drBody [data-act="again"]');
+    eq("動きを減らす設定では、動きが 0", await page.evaluate(() => document.getAnimations().length), 0);
+  } catch (e) {
+    check(`操作の途中で止まった（課題）: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `${theme}-issues-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}・課題）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
+}
+
 try {
+  await passIssues("dark");
+  await passIssues("light");
   await pass("dark");
   await pass("light");
   await pass2b("dark");
@@ -426,8 +574,10 @@ try {
   await browser.close();
   await srv.close();
   await srv2.close();
+  await srv3.close();
   fs.rmSync(root, { recursive: true, force: true });
   fs.rmSync(root2, { recursive: true, force: true });
+  fs.rmSync(root3, { recursive: true, force: true });
 }
 console.log(`\nUI smoke: ${results.length - failed}/${results.length} 件 OK${failed ? `、${failed} 件 NG` : ""}`);
 code = failed ? 1 : 0;
