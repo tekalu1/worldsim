@@ -192,7 +192,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 ```ts
 IssueView {
   issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */,
-            size: {of, value, unit /* of ごとに 1 つ。時間が測れない blocked は trials（起きた回の数） */}, evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
+            size: {of, value, unit /* of ごとに 1 つ。時間が測れない blocked は trials（起きた回の数） */}, counted? /* 大きさに数えた所の、evidence の回の 1 日の中の位置。割り込みと、席を立つ課題だけ */: {from, to}[], evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
             trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */, note? /* AI が 1 日を見て書いた、その回で起きていることの説明 */: {trial, text},
             weight? /* 並べるのに使った値を、1 番を 1 とした割合。1 番の値が 0 なら無い */,
             seen? /* 資料から作った職場だけ。run 動かして・paper 資料に・both 両方・elsewhere よそで */, paper? /* 資料の中の同じ困りごと */: {doc, at, quote}[], guess? /* 根拠が触れている、推測で置いた物 */: string[], folded? /* 後ろにまとめるもの */ }[],  // 並びは出す順
@@ -204,6 +204,8 @@ IssueView {
 - `title` は、`trials` の全部の回で本当になることだけを言う。
 - 評価役と AI が挙げた課題の `evidence` に出る文は、挙げられた引用（`shows`・`quotes`）のうち記録と 1 字ずつ合ったものと、記録で確かめた「無い」「開いていない」。文の `words` は、決め手の言葉の位置。合うものが無ければ、書類の `fields` は空で、名前だけを出す。
 - 連絡の `seen` は見た時刻。社員が最後まで開かなければ `null`。社員でない人に送ったとき・開かずに返事をしたときなど、見たかを言えなければ欄が無い。
+- `counted` は、割り込みなら届いた時刻（`from` と `to` が同じ。数は `size.value` と同じ）、席を立つ課題なら立った 1 回ずつ（足した長さが `size.value`）。`days` の `interrupts` は、同じ数え方の 1 日の全部。前の分析には無い。
+- 書類の絵（`evidence.type` が `docs`）の `actor` は書いた人で、困る人と違うことがある。`outputs` の `of` は、`min` が課題の大きさ（`size.of`）のどの量に入っているか。入っていない分（どうしても書く 1 か所・書き終えるまでの全部の時間など）は `null`。前の分析には欄が無い。
 - 1 日の線（`evidence.type` が `day`）の `span.cases` は、休むと遅れる用件か、締め切りの重なる用件の題。
 - 人は社員の id。職場の外の人は、差出人の名前。引けなければ「〈連絡の題〉を送った人」のように、文で指す。id やアドレスのまま画面に出すことは無い。
 - 決まりの文書を渡す（`analyze --rules`）と、Run のフォルダーに `doubts.json`・`doubts.md`（§14）も置く。次の分析では、渡さなくてもそれを使う。

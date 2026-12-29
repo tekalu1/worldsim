@@ -63,9 +63,9 @@ const TITLES: { [K in Claim["says"]]: (all: Of<K>[], actor: string, name: (id: s
     const late = one ? `休むと「${all[0].cases[0]}」が遅れ` : Math.min(...ns) ? `休むと ${count(ns, "件の仕事")}が遅れ` : "";
     const away = all.every((c) => c.away);
     const why = late ? `${late}${away ? "、席を離れる仕事もある" : "る"}ので、` : away ? "席を離れる仕事が続き、" : "続けて ";
-    return `${why}${least(all.map((c) => (c.to - c.from) / MIN))}休め${Math.min(...stops) ? `ず、${count(stops, "回")}手が止まる` : "ない"}`;
+    return `${why}${least(all.map((c) => (c.to - c.from) / MIN))}休め${Math.min(...stops) ? `ず、${count(stops, "回")}割り込まれる` : "ない"}`;
   },
-  stops: (all) => `1 日に ${count(all.map((c) => c.stops), "回")}手が止まる`,
+  stops: (all) => `1 日に ${count(all.map((c) => c.stops), "回")}割り込まれる`,
   late: (all) => `18:00 を過ぎてから ${least(all.map((c) => c.min))}働いている`,
   due(all) {
     const [ds, n] = [all.flatMap((c) => c.dues), count(all.map((c) => c.cases.length), "つ")];

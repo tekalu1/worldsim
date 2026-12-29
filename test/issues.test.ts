@@ -7,7 +7,7 @@ import test from "node:test";
 import { findBurdens } from "../src/core/burden-find.ts";
 import type { DoubtReport } from "../src/core/doubts.ts";
 import { awayAt, checker, type Event } from "../src/core/issue-check.ts";
-import { findIn, lostIn, messageOf, quotedIn, readTrial, sheetsOf, talkOf, type TrialRecord } from "../src/core/issue-finds.ts";
+import { findIn, lostIn, measure, messageOf, quotedIn, readTrial, sheetsOf, talkOf, typedIn, type TrialRecord } from "../src/core/issue-finds.ts";
 import { buildIssues, order, rulesOf, sizeText, type Issue, type Size, type Weighed } from "../src/core/issues.ts";
 import type { Finding, RunJudgement } from "../src/core/judge.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
@@ -84,7 +84,7 @@ test("同じ中身を別の物にも書いたら、写す手間を課題にす�
   assert.ok(i.size.value >= 10, String(i.size.value));
   assert.equal(i.evidence?.type, "docs");
   if (i.evidence?.type === "docs") {
-    assert.deepEqual(i.evidence.outputs.map((o) => o.doc.title), ["台帳"]);
+    assert.deepEqual(i.evidence.outputs.map((o) => [o.doc.title, o.of]), [["台帳", "copy"]]);
     assert.ok(i.evidence.sources[0].fields.some((f) => f.name === "品目" && f.text === ITEMS[0]));
   }
 });
@@ -97,6 +97,7 @@ test("後から来た用件で作り直したら課題にし、書き方の癖�
   const redone = await trial([ORDER, change], { sato: [{ mail: "備品の申請" }, write("申請書", long(1)), { mail: "置き場の変更" }, write("申請書", long(2))] });
   const [i] = find([redone]);
   assert.deepEqual([i.title, i.work], ["できた「申請書」を、後から書き直している", "置き場の変更"]);
+  assert.deepEqual(i.evidence?.type === "docs" && [i.size.of, i.evidence.outputs.map((o) => o.of)], ["type", ["type"]]);
   // 職場の外の人は、差出人の名前で指す
   assert.deepEqual(i.asks.map((a) => a.to), ["sato", "受付の森"]);
 });
@@ -133,6 +134,10 @@ test("欄の名前の半分より多くが同じ物を 3 回書いたら課題�
   assert.deepEqual(rest, []);
   assert.equal(i.title, "「鍵の貸出票」と同じ形の物を、3 回はじめから書いている");
   assert.match(i.work!, /^頼みごと \d など 3 件$/);
+  // 1 つ目は、どうしても書く。その分は大きさに入っていない
+  assert.ok(i.evidence?.type === "docs");
+  assert.deepEqual(i.evidence.outputs.map((o) => o.of), [null, "type", "type"]);
+  assert.ok(Math.abs(i.evidence.outputs.slice(1).reduce((a, o) => a + o.min, 0) - i.size.value) <= 1);
   const shared = same.slice(0, 3);
   const apart = [["棚の番号", "鍵の色", "預かった人", "本数"], ["使う席", "飲み物", "画面", "片付け"], ["床", "窓", "ごみ", "洗剤"]].map((own) => [...shared, ...own]);
   assert.deepEqual(find([await day(apart)]).filter((x) => x.kind === "effort"), []);
@@ -247,12 +252,48 @@ test("休まずに働いた長さではなく、休むと何かが遅れる長�
   assert.equal(tight[0].asks[0].text, "「椅子の報告」の 11:00 の締め切りは、誰が決めていますか");
 });
 
-test("手が止まる回数には、今の仕事が終わるまで置いておける連絡を数えない", async () => {
+test("割り込みを課題と呼ぶかは、手を止めるしかなかった回数で決める", async () => {
   const day = (from: number, times = 3) => inTurn([{ at: "09:00", subject: "棚の報告", times: 200 }, ...[0, 1, 2, 3, 4].map((n) => ({ subject: `質問 ${n + 1}`, times, at: formatClock(parseClock("09:00") + (from + n * 4) * 60_000).slice(0, 5) }))]);
   const stops = (r: TrialRecord) => strains(r).filter((i) => i.size.of === "interrupt").map((i) => i.size.value);
   assert.deepEqual(stops(await day(5)), [5]);
   assert.deepEqual(stops(await day(5, 0)), []);
   assert.deepEqual(stops(await day(55)), []);
+});
+
+test("割り込みの数は、題・大きさ・数えた位置・1 日の線で同じ", async () => {
+  // 後の 2 つは読むだけなので、手を止めるしかなかったとは言えない。課題と呼ぶ線には入れないが、割り込みとしては数える
+  const asks = [...[5, 9, 13, 17, 21].map((m) => ({ m, times: 3 })), ...[25, 29].map((m) => ({ m, times: 0 }))];
+  const r = await inTurn([{ at: "09:00", subject: "棚の報告", times: 200 }, ...asks.map(({ m, times }, n) => ({ subject: `質問 ${n + 1}`, times, at: `09:${String(m).padStart(2, "0")}` }))]);
+  const { issues, days } = buildIssues([r], NONE);
+  const i = issues.find((x) => x.size.of === "interrupt")!;
+  assert.match(i.title, new RegExp(`${i.size.value} 回割り込まれる$`));
+  assert.equal(i.counted?.length, i.size.value);
+  assert.ok(i.size.value > 5, String(i.size.value));
+  const { span } = i.evidence as Extract<Issue["evidence"], { type: "day" }>;
+  assert.deepEqual(i.counted!.map((x) => x.from), days[0].interrupts.filter((t) => t >= span.from && t <= span.to));
+});
+
+test("席を立った回は、続いていても、間にほかの仕事や休みがあっても、1 本につなげない", async () => {
+  const r = await busy("09:00");
+  const [from, m] = [parseClock("09:10"), 60_000];
+  const out = (at: number, minutes: number, n: number) => ({ id: `away${n}`, type: "work_time", actor: "sato", t: from + at * m, start: formatClock(from + at * m), minutes, name: "見回り" }) as unknown as TrialRecord["facts"][number];
+  r.facts.push(out(0, 10, 1), out(10, 10, 2), out(60, 15, 3));
+  const at = [[0, 10], [10, 20], [60, 75]].map(([a, b]) => ({ from: from + a * m, to: from + b * m }));
+  const { acts } = buildIssues([r], NONE).days[0];
+  assert.deepEqual(acts.filter((a) => a.act === "away").map(({ from, to }) => ({ from, to })), at);
+  assert.ok(acts.every((a, i) => !i || a.from >= acts[i - 1].from));
+  // 大きさは、数えた回を足した長さ
+  assert.deepEqual(measure(r, "sato", [{ from: 0, to: Infinity }], "away"), { size: { of: "away", value: 35, unit: "min" }, loss: 35, counted: at });
+});
+
+test("書いた物の分が大きさの一部だと言うのは、大きさに数えた手で、その人が書いた物だけのとき", () => {
+  const typed = (step: number, min: number) => ({ step, pace: { type: min * 60_000 } });
+  const r = { steps: [typed(1, 12), typed(2, 11), typed(3, 2), typed(4, 20)] } as unknown as TrialRecord;
+  const wrote = (actor: string, min: number, ...steps: number[]) => ({ actor, min, steps }) as unknown as Parameters<ReturnType<typeof typedIn>>[0][number];
+  const [a, b] = [wrote("sato", 12, 1), wrote("sato", 11, 2)];
+  assert.equal(typedIn(r, "sato", [1, 2, 3])([a, b]), "type");
+  // 絵に入らない書類がある・ほかの人が書いた・数えた手の外で書いた
+  assert.deepEqual([typedIn(r, "sato", [1, 2, 3, 4])([a, b]), typedIn(r, "ito", [1, 2])([a, b]), typedIn(r, "sato", [1])([a, b])], [null, null, null]);
 });
 
 test("席を離れる仕事の途中では休めない。終わった所では休める", () => {

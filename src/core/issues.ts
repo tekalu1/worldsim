@@ -3,7 +3,7 @@
 import { dayAsRecorded } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { checker, length, titleOf } from "./issue-check.ts";
-import { caseTitle, citedSteps, daysOf, docsOf, findIn, lostIn, measure, messageOf, quotedIn, repeats, sheetsOf, talkOf, took, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
+import { caseTitle, citedSteps, daysOf, docsOf, findIn, lostIn, measure, messageOf, quotedIn, repeats, sheetsOf, talkOf, took, typedIn, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
 import type { Cluster, Finding, RunJudgement } from "./judge.ts";
 import { minutesLost, type PaperReport, type PaperTrouble } from "./intake.ts";
 import { withNames } from "./names.ts";
@@ -24,7 +24,8 @@ export interface Line { name?: string; text: string; words?: [number, number][] 
 export interface Doc { title: string; place: "file" | "mail" | "app"; fields: Line[] }
 export interface Message { from: string; to: string; at: number; text: string; words?: Line["words"]; /** 見た時刻。最後まで開かなければ null。記録に無ければ入れない。 */ seen?: number | null; place: "mail" | "voice" | "file" | "app"; ref: { trial: number; step?: number; facts: string[] } }
 export type Evidence =
-  | { type: "docs"; trial: number; actor: string; sources: Doc[]; outputs: { doc: Doc; min: number; act: "copy" | "type" | "find" }[]; times: number }
+  /** actor は書いた人。outputs の of は、min が課題の大きさ（size.of）のどの量に入っているか。入っていない分（減らせない分・書き終えるまでの全部の時間など）は null。前の分析には無い。 */
+  | { type: "docs"; trial: number; actor: string; sources: Doc[]; outputs: { doc: Doc; min: number; act: "copy" | "type" | "find"; of?: Size["of"] | null }[]; times: number }
   | { type: "messages"; trial: number; people: string[]; list: (Message | { own: string; at: number; text: string; words?: Line["words"]; act: string })[]; wait_min?: number }
   | { type: "day"; trial: number; actor: string; from: number; to: number; span: { from: number; to: number; /** 休むと遅れる用件・締め切りの重なる用件の題。 */ cases?: string[] } }
   /** 文書の中の文。at は、決まりの文書なら文の番号（RuleView の clauses の id）、ほかの資料なら書いてある所。 */
@@ -35,6 +36,8 @@ export interface Issue {
   /** 困る人・仕事（用件の題）。 */
   actor: string | null; work: string | null;
   size: Size;
+  /** 大きさに数えた所の、1 日の中の位置（evidence の回）。割り込みは届いた時刻（from と to が同じ）、席を立つ課題は立った 1 回ずつ。画面は、ここをそのまま 1 日の線に置く。 */
+  counted?: { from: number; to: number }[];
   evidence: Evidence | null;
   /** 次に現場で聞くこと。 */
   asks: { to: string; text: string }[];
@@ -110,13 +113,13 @@ function gather(found: Found[], n: number, name: (id: string) => string): Weighe
     // 根拠は、大きさが真ん中の回のもの。題は、どの回でも本当になる言い方にする。1 回に何度も起きたら、その中の一番大きいもの
     const top = trials.map((trial) => all.filter((f) => f.trial === trial).reduce((a, b) => (b.loss > a.loss ? b : a)));
     const mid = median(top.map((f) => f.size.value));
-    const { kind, actor, work, size, evidence, asks } = top.find((f) => f.size.value === mid)!;
+    const { kind, actor, work, size, counted, evidence, asks } = top.find((f) => f.size.value === mid)!;
     const title = titleOf(top.map((f) => f.claim), actor, name);
     const refs = trials.map((trial) => {
       const mine = all.filter((f) => f.trial === trial);
       return { trial, steps: [...new Set(mine.flatMap((f) => f.steps))], facts: [...new Set(mine.flatMap((f) => f.facts))] };
     });
-    return [{ issue: { kind, title, actor, work, size, evidence, asks, trials, n, refs }, loss: median(top.map((f) => f.loss)) }];
+    return [{ issue: { kind, title, actor, work, size, ...(counted ? { counted } : {}), evidence, asks, trials, n, refs }, loss: median(top.map((f) => f.loss)) }];
   });
 }
 
@@ -177,9 +180,9 @@ function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: Tr
   const keys = [...new Set(b.spans.map((s) => s.case))];
   const seen = (r: TrialRecord) => {
     const spans = r === shown ? b.spans : r.work?.days.some((d) => d.actor === b.actor) ? dayAsRecorded(r.work, b.actor).slots.filter((s) => keys.includes(s.case)) : [];
-    const { size, loss } = spans.length ? measure(r, b.actor, spans, b.count) : { loss: 0 };
+    const { size, counted, loss } = spans.length ? measure(r, b.actor, spans, b.count) : { loss: 0 };
     const steps = r.steps.filter((s) => s.actor === b.actor && s.pace && spans.some((x) => s.t > x.from && (s.began ?? s.t) < x.to)).map((s) => s.step);
-    return { r, size, loss, steps, amount: size?.value ?? loss };
+    return { r, size, counted, loss, steps, amount: size?.value ?? loss };
   };
   const own = seen(shown);
   const refs = records.map((r) => (r === shown ? own : seen(r)))
@@ -192,14 +195,15 @@ function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: Tr
   const { slots } = dayAsRecorded(shown.work, b.actor);
   const { found } = quotedIn(shown, b.kind === "effort" ? b.quotes.map((quote) => ({ fact: "", quote })) : []);
   // 席を離れてした仕事は書類ではないので、時刻の順に見せる
-  const docs = !found.length ? null : (found.some((q) => q.deed) && talkOf(shown, found)) || sheetsOf(shown, found, b.actor);
+  const share = own.size?.of === "type" ? typedIn(shown, b.actor, own.steps) : undefined;
+  const docs = !found.length ? null : (found.some((q) => q.deed) && talkOf(shown, found)) || sheetsOf(shown, found, b.actor, share);
   // 引用は負担の元になる文なので、その仕事で書いた物は、名前とかかった時間だけを添える
-  if (docs?.type === "docs" && !docs.outputs.length) Object.assign(docs, { actor: b.actor, outputs: docsOf(shown, own.steps, [])?.outputs ?? [] });
+  if (docs?.type === "docs" && !docs.outputs.length) Object.assign(docs, { actor: b.actor, outputs: docsOf(shown, own.steps, [], share)?.outputs ?? [] });
   return {
     issue: {
       kind: b.kind, title: text(b.title), note: { trial: shown.trial, text: text(b.text) }, actor: b.actor,
       work: keys.length === 1 && shown.trace.cases.some((c) => c.key === keys[0]) ? caseTitle(shown, keys[0]) : null,
-      size: own.size ?? { of: "blocked", value: refs.length, unit: "trials" },
+      size: own.size ?? { of: "blocked", value: refs.length, unit: "trials" }, ...(own.counted ? { counted: own.counted } : {}),
       evidence: docs ?? { type: "day", trial: shown.trial, actor: b.actor, from: slots[0].from, to: slots.at(-1)!.to, span },
       asks: [{ to: b.actor, text: text(b.ask) }], trials: refs.map((x) => x.trial), n: records.length, refs,
     },
