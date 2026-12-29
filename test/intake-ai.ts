@@ -1,4 +1,4 @@
-// 資料の読み取りに、決まった返事をする偽の Claude API（examples/meeting-room の 4 件）。Studio の試験と Playwright の smoke が、本物の CLI を子の処理で流すときに使う。
+// 資料の読み取りと分析に、決まった返事をする偽の Claude API（examples/meeting-room の 4 件）。Studio の試験と Playwright の smoke が、本物の CLI を子の処理で流すときに使う。
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -68,11 +68,19 @@ function draft(prompt: string) {
   };
 }
 
-type Step = "read" | "said" | "build" | "other";
+/** 返事を待つ困りごとは、動かして見つけた「連絡を開いていない」と同じとする。 */
+function match(prompt: string) {
+  const [troubles, issues] = prompt.split("見つけた課題").map((t) => [...t.matchAll(/^([\w.-]+): (.*)$/gm)]);
+  return { matches: troubles.map(([, trouble, text]) => ({ trouble, issue: (text.includes("返事を待つ") && issues.find((i) => i[2].includes("開いていない"))?.[1]) || null })) };
+}
+
+type Step = "read" | "said" | "build" | "judge" | "other";
 function answer(prompt: string, system: string): [Step, object] {
   if (system.includes("ある職場の資料を 1 つ読み")) return ["read", READ[/^資料 [0-9a-f]+: (?:.*\/)?(.*)$/m.exec(prompt)![1]] ?? OTHER];
   if (system.includes("引用と、それをもとに書いた文")) return ["said", { answers: [...prompt.matchAll(/^資料 [0-9a-f]+: 組 (\d+)$/gm)].map((m) => ({ i: Number(m[1]), ok: true })) }];
   if (system.includes("職場のある日を模擬する")) return ["build", draft(prompt)];
+  if (system.includes("困りごとと、その職場を模擬して見つけた課題")) return ["judge", match(prompt)];
+  if (/評価者です|点検する|負担を見つけます/.test(system)) return ["judge", { findings: [], burdens: [] }];
   return ["other", { thought: "", action: { type: "wait", minutes: 20 } }];
 }
 

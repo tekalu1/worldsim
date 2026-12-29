@@ -20,6 +20,7 @@ const typeOf = (s) => (s.unread && s.unread.code === 'recording' ? ['i-voice', '
 const FIX_FILE = { recording: '文字起こしを入れる', old: '新しい形を入れる' };
 /** 直すボタンがすぐ隣にあるので、理由からは直し方を省く */
 const whyUnread = (u) => (FIX_FILE[u.code] ? u.message.split('。')[0] : u.message);
+const toName = (to) => (!to || /^Anthropic/.test(to) ? 'Claude' : to);
 const NEW_NAME = '新しい職場';
 const LACK = ['no_task', 'no_readable'];
 
@@ -140,12 +141,12 @@ function renderFoot(v) {
     h = prog(n, all, build ? ' build' : '') + (build ? '<span class="g">' + si('i-world', '') + '職場</span>' : '') + (j ? '<button type="button" class="btn" data-k="stop" data-act="stop" aria-disabled="' + !!j.stopping + '">' + ic('i-stop') + '止める</button>' : '');
   } else if (D && (D.state === 'stopped' || D.state === 'failed') && !isLack()) {
     [n, all] = [D.read.length, D.total];
-    h = (D.error ? '<span class="g err">' + si('i-err', 'c-over') + '<span>' + esc(D.error.message) + '</span></span>' : '') + prog(n, all, '') + go('続きから', !busy);
+    h = (D.error ? '<span class="g err" title="' + esc(D.error.message) + '">' + si('i-err', 'c-over') + '<span>' + esc(D.error.code === 'no_answer' ? toName(D.to) + ' から返事が来ない' : D.error.message) + '</span></span>' : '') + prog(n, all, '') + go('続きから', !busy);
   } else if (v === 'src' || (D && D.state === 'ready' && v === 'say')) {
     if (!D || D.state !== 'done' || pending().length) {
       const g = D ? (pending().length ? pending() : readable()) : [], b = badCount(), doc = '<span class="d">' + si('i-doc', '') + '</span>';
       h = '<span class="g">' + si('i-doc', '') + g.length + ' 件 · ' + sizeOf(g.reduce((x, s) => x + s.chars, 0)) + '</span><span class="pipe' + (g.length ? ' run' : '') + '" aria-hidden="true"><svg class="ln" viewBox="0 0 88 20" aria-hidden="true"><path d="M2 10h82M78 4.5l6 5.500-6 5.500"/></svg>' + (g.length ? doc + doc + doc : '') + '</span>' +
-        (D && D.to ? '<span class="g" title="' + esc(D.to) + '">' + si('i-server', '') + esc(/^Anthropic/.test(D.to) ? 'Claude' : D.to) + '</span>' : '') +
+        (D && D.to ? '<span class="g" title="' + esc(D.to) + '">' + si('i-server', '') + esc(toName(D.to)) + '</span>' : '') +
         (b && v === 'src' ? '<button type="button" class="chip" data-k="bad" data-act="bad" aria-pressed="' + V.bad + '">' + si('i-warn', 'c-over') + '読めない ' + b + '</button>' : '') + '<span class="sp"></span>' + (edited() ? '' : go('始める', g.length && !busy));
       if (edited()) h = '';
     }
@@ -153,7 +154,13 @@ function renderFoot(v) {
   key = key || h;
   f.hidden = !h;
   // 中身が同じ形なら、数だけを替える（矢印の動きと棒の伸びを途切れさせない）
-  if (key !== f._k) { f.innerHTML = h; f._k = key; } else if (f.querySelector('[data-n]')) {
+  if (key !== f._k) {
+    // 「止める」と「続きから」が入れ替わっても、キーボードの居場所は足に残す
+    const held = f.contains(document.activeElement);
+    f.innerHTML = h; f._k = key;
+    const b = held && f.querySelector('[data-k="stop"], [data-k="go"]');
+    if (b) b.focus({ preventScroll: true });
+  } else if (f.querySelector('[data-n]')) {
     f.querySelector('[data-n]').textContent = n + ' / ' + all;
     f.querySelector('.prog i').style.transform = 'scaleX(' + (all ? n / all : 0).toFixed(3) + ')';
   }
@@ -420,6 +427,8 @@ async function follow(j) {
   if (state.intake !== j.intake) return;
   const was = D && D.state;
   await load(j.intake);
+  // 子の処理が書き始めるまでと、書き終えてから終わるまでの間も、読んでいる形のままにする
+  if (j.status === 'running' && D.state !== 'running') D = { ...D, state: 'running', stage: D.stage || 'read', reading: [], error: null };
   // 動き出す前に断られたときは、置き場には残らない
   if (j.status === 'error' && D.state === 'failed') state.jobMsg = null;
   arrive(was);
@@ -455,8 +464,8 @@ async function send(list, replace) {
       if (f.file.size > limit.file) refuse(f.path, '1 つ ' + Math.round(limit.file / 1048576) + ' MB まで');
       else {
         // 本文は生のまま。JSON の口（64KB まで）は通さない
-        const r = await fetch('/api' + at(name, '/file?path=' + enc(f.path)), { method: 'POST', headers: { 'x-studio-token': TOKEN, 'content-type': 'application/octet-stream' }, body: f.file }).catch(() => null);
-        if (r && r.ok) V.refused = V.refused.filter((x) => x.title !== f.path); else refuse(f.path, r ? ((await r.json().catch(() => null)) || {}).error || 'HTTP ' + r.status : '読めなかった');
+        const r = await fetch('/api' + at(name, '/file?path=' + enc(f.path)), { method: 'POST', headers: { 'x-studio-token': TOKEN, 'content-type': 'application/octet-stream' }, body: f.file }).catch(() => null), told = r && (await r.json().catch(() => null));
+        if (r && r.ok) V.refused = V.refused.filter((x) => x.title !== f.path); else refuse(f.path, r ? (told || {}).error || 'HTTP ' + r.status : '読めなかった');
       }
       sending.done++;
       renderFoot('src');

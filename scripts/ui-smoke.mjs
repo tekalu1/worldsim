@@ -13,6 +13,7 @@ const { serveStudio } = await import(pathToFileURL(path.join(ROOT, "dist/src/stu
 const { office } = await import(pathToFileURL(path.join(ROOT, "dist/src/embed/office.js")).href);
 const { actorTuning, createProvider } = await import(pathToFileURL(path.join(ROOT, "dist/src/llm/index.js")).href);
 const { makeFixture, addPhase2bFixture, addPhase3dFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/studio-fixture.js")).href);
+const { serveIntakeAi } = await import(pathToFileURL(path.join(ROOT, "dist/test/intake-ai.js")).href);
 const { addIssuesFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/issues-fixture.js")).href);
 
 const shotsIdx = process.argv.indexOf("--shots");
@@ -607,6 +608,192 @@ async function passStop(theme) {
   await ctx.close();
 }
 
+async function passIntake(theme) {
+  console.log(`\n[資料から職場を作る: ${theme}]`);
+  const root5 = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke-intake-")), sample = path.join(ROOT, "examples/meeting-room");
+  const ai = await serveIntakeAi(), was = { ...process.env };
+  Object.assign(process.env, ai.env);
+  const srv5 = await serveStudio({ port: 0, root: root5 });
+  const { ctx, page, errs } = await newPage(browser, srv5.url, { theme, width: 1280, height: 800 });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `intake-${theme}-${n}.png`), animations: "disabled" }); };
+  const text = (sel) => page.locator(sel).first().innerText(), count = (sel) => page.locator(sel).count(), key = (k) => page.locator(`[data-k="${k}"]`);
+  const focused = () => page.evaluate(() => document.activeElement.dataset.k ?? document.activeElement.id);
+  const made = (name, body = "x") => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from(body) });
+  const samples = fs.readdirSync(sample).map((f) => made(f, fs.readFileSync(path.join(sample, f))));
+  const rows = (n) => page.waitForFunction((n) => document.querySelectorAll("#wSrc .s-row").length === n, n);
+  const wide = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  try {
+    // ---------- 入れる ----------
+    await page.waitForSelector(".put.big");
+    eq("何も無いときは、入れる所だけを出し、Run は押せない", [await count("#wFoot:not([hidden])"), await count("#btnNew:not([hidden])"), await page.locator("#btnRun").isDisabled()], [0, 0, true]);
+    await key("pf").focus();
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.keyboard.press("Enter")]);
+    await chooser.setFiles([...samples, made("打ち合わせ.m4a")]);
+    await rows(5);
+    check("入れると、件数・字数・送り先が出る", /^4 件 · [\d,]+ 字/.test(await text("#wFoot .g")) && (await text("#wFoot")).includes("Claude"), await text("#wFoot"));
+    check("読めない物は、理由と一緒に一番上に出る", (await page.locator("#wSrc .s-row").first().getAttribute("class")).includes("bad") && (await text("#wSrc .s-row .why")).length > 0);
+    await key("bad").click();
+    eq("読めない物だけに絞れる", await count("#wSrc .s-row"), 1);
+    const [fix] = await Promise.all([page.waitForEvent("filechooser"), page.locator("[data-fixsrc]").click()]);
+    await fix.setFiles([made("打ち合わせ.txt", "次の会議は水曜です。\n")]);
+    await page.waitForFunction(() => document.querySelectorAll("#wSrc .s-row").length === 5 && !document.querySelector("#wSrc .bad"));
+    check("直した物を入れると、読めなかった物と入れ替わる", true);
+    await page.locator('[data-del="打ち合わせ.txt"]').click();
+    await rows(4);
+    await page.evaluate(() => {
+      const d = new DataTransfer();
+      for (const f of [new File(["落とした。\n"], "落とした物.md"), new File(["x"], ".hidden")]) d.items.add(f);
+      for (const t of ["dragover", "drop"]) document.body.dispatchEvent(new DragEvent(t, { dataTransfer: d, bubbles: true, cancelable: true }));
+    });
+    await rows(5);
+    check("画面のどこに落としても入り、点で始まる物は数えない", (await text("#wSrc")).includes("落とした物.md"));
+    await page.locator('[data-del="落とした物.md"]').click();
+    await rows(4);
+    eq("始めるまで、AI へは 1 回も送らない", ai.steps.length, 0);
+    await shot("add");
+
+    // ---------- 読む・止める・続きから ----------
+    ai.allow.read = 2;
+    await key("go").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll("#wBelt .tile.done").length === 2);
+    eq("読んでいる間は、進みと言えることが増え、フォーカスは「止める」にある", [await text("#wFoot [data-n]"), (await count("#wSays .y-row")) > 0, await focused()], ["2 / 4", true, "stop"]);
+    eq("読んでいる間は、一覧に進みが付き、入れる所を出さない", [await count("#listWorlds .item .bar"), await count(".put")], [1, 0]);
+    await shot("reading");
+    await page.keyboard.press("Enter");
+    await key("go").waitFor();
+    eq("止めると、AI の呼び出しが残らず、続きから始められる", [ai.waiting(), await text("#wFoot [data-n]"), await text('[data-k="go"]')], [0, "2 / 4", "続きから"]);
+    eq("止めた後のフォーカスは「続きから」にある", await focused(), "go");
+    await page.reload();
+    await page.waitForSelector("#wBelt .tile.done");
+    eq("開き直しても、続きが分かる", [await count("#wBelt .tile.done"), await text("#wFoot [data-n]"), await text('[data-k="go"]')], [2, "2 / 4", "続きから"]);
+    await shot("stopped");
+    ai.release();
+    ai.allow.build = 0;
+    await key("go").click();
+    await page.waitForSelector("#wFoot .prog.build");
+    eq("読み終えた資料は、送り直さない（止めた 2 件だけを送り直す）", ai.steps.filter((s) => s === "read").length, 6);
+    ai.release();
+
+    // ---------- 職場 ----------
+    await page.waitForSelector("#wPlace .clip");
+    await page.waitForFunction(() => !document.getElementById("btnRun").disabled);
+    eq("職場に、人・連絡・送った人からの線・不明が出る", [await count("#wPlace .lane"), await count("#wPlace .lane > .clip"), await count("#wPlace .flow path"), await count("#wUnk .y-row")], [4, 2, 2, 1]);
+    eq("時刻の無い仕事は、時刻の軸の上に置かない", await page.evaluate(() => { const lane = document.querySelector("#wPlace .lane").getBoundingClientRect(); return [...document.querySelectorAll("#wPlace .p-jobs .clip")].filter((c) => c.getBoundingClientRect().right > lane.left + 1).length; }), 0);
+    const chips = async () => Object.fromEntries(await page.locator("#wHead [data-mark]").evaluateAll((l) => l.map((e) => [e.dataset.mark, Number(e.textContent.replace(/\D/g, ""))])));
+    const marks = await chips();
+    check("事実・推測・不明の数が、上に出る", marks.f > 0 && marks.g > 0 && marks.u === 1 && marks.p === undefined, JSON.stringify(marks));
+    await page.locator("#wPlace .lane > .clip").first().focus();
+    const at = await focused();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#drBody .qt .ln.on mark");
+    const raw = samples.map((s) => s.buffer.toString("utf8")).join("\n").replace(/\r/g, "");
+    await page.waitForFunction(() => document.querySelectorAll("#drBody .qt .ln:not(.on)").length > 0);
+    const quotes = await page.locator("#drBody .qt mark").allTextContents();
+    check("押すと、元の文が、資料のままの言葉で出る", quotes.length > 0 && quotes.every((q) => raw.includes(q)), JSON.stringify(quotes));
+    await shot("place");
+    await page.keyboard.press("Escape");
+    eq("Esc で閉じると、開いた所へフォーカスが戻る", [await count("#app.drawer-open"), await focused()], [0, at]);
+
+    // ---------- 直す ----------
+    await key("t-say").click();
+    await page.locator('#wSays .y-row:has([aria-label="推測"])').first().click();
+    const mine = "申し込みは 2 日前まで";
+    await page.locator("#drBody form.txt input").fill(mine);
+    await page.locator("#drBody form.txt button").click();
+    await page.waitForFunction((t) => [...document.querySelectorAll("#wSays .y-row .tx")].some((e) => e.textContent === t), mine);
+    eq("推測を書き直すと、「確かめた」になる", await count(`#wSays .y-row:has(.tx:text-is("${mine}")) [aria-label="確かめた"]`), 1);
+    await page.keyboard.press("Escape");
+    await key("t-place").click();
+    const time = page.locator("#wFix select").first(), old = await time.inputValue(), left = () => page.locator('#wPlace .lane > .clip:has-text("明日の部屋")').evaluate((e) => e.offsetLeft), x0 = await left();
+    await time.selectOption({ index: 0 });
+    await page.waitForSelector('#wFix .fix:first-child [aria-label="確かめた"]');
+    const now = await time.inputValue();
+    check("時刻を直すと、図の連絡が動く", now !== old && (await left()) < x0, `${old} → ${now}`);
+    await page.locator("#wFix [data-ok]").nth(1).click();
+    await page.waitForFunction(() => document.querySelectorAll('#wFix [data-ok][aria-pressed="true"]').length === 2);
+    check("合っていると言った物も、「確かめた」に数える", (await chips()).p >= 2);
+    eq("人が直した職場には、上書きになる「始める」と入れる所を出さない", [await count("#wFoot:not([hidden])"), await count(".put")], [0, 0]);
+    await shot("fixed");
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => { window.__studio.state.browserOpen = false; window.__studio.renderAll(); });
+    const narrow = [];
+    for (const t of ["src", "say", "place"]) {
+      await key("t-" + t).click();
+      narrow.push(await wide());
+    }
+    eq("360 幅でも、どの面も横にはみ出さない", narrow, [0, 0, 0]);
+    check("360 幅でも、職場の時刻の軸が見える", await page.evaluate(() => { const r = document.querySelector("#wPlace .lane .ax").getBoundingClientRect(); return innerWidth - r.left > 150; }));
+    await shot("narrow");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(() => { window.__studio.state.browserOpen = true; window.__studio.renderAll(); });
+
+    // ---------- 動かす → 止める → もう一度 → 課題 ----------
+    const becomes = (w) => page.waitForFunction((w) => document.getElementById("runLabel").textContent === w, w, { timeout: 60000 });
+    ai.allow.other = 0;
+    await page.click("#btnRun");
+    await becomes("止める");
+    for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
+    eq("直した職場を、そのまま動かせる", ai.waiting() > 0, true);
+    await page.waitForTimeout(SWAP);
+    await page.click("#btnRun");
+    await becomes("Run");
+    eq("止めると、AI の呼び出しが残らない", ai.waiting(), 0);
+    ai.release();
+    await page.waitForTimeout(SWAP);
+    await page.click("#btnRun");
+    await becomes("止める");
+    await becomes("Run");
+    await page.waitForSelector("#tlBody .clip");
+    await page.click('#modeSeg [data-mode="analyze"]');
+    await page.click('#anBody [data-act="analyze"]');
+    await page.waitForSelector("#anBody .fr-row.is", { timeout: 60000 });
+    check("動かした後の Run から、課題の一覧まで行ける", (await count("#anBody .fr-row.is")) > 0);
+    await shot("issues");
+    await page.click('#modeSeg [data-mode="studio"]');
+    await page.click("#listWorlds .item");
+    await page.waitForSelector("#wPlace .clip");
+    eq("一覧から、直した職場へ戻れる", await time.inputValue(), now);
+
+    // ---------- 失敗 ----------
+    await page.click("#btnNew");
+    await page.waitForSelector(".put.big");
+    await page.setInputFiles('[data-pick="files"]', [made("お知らせ.md", "食堂は水曜が休みです。\n")]);
+    await rows(1);
+    await key("go").click();
+    await page.waitForSelector("#wLack h1");
+    eq("仕事が読み取れないときは、そう出し、資料を足せる", [await text("#wLack h1"), await count("#wBody .put")], ["仕事が 1 つも読み取れない", 1]);
+    await shot("lack");
+    await page.setInputFiles('[data-pick="files"]', samples);
+    await rows(5);
+    process.env.WORLDSIM_ANTHROPIC_BASE_URL = "http://127.0.0.1:1";
+    await key("go").click();
+    await page.waitForSelector("#wFoot .err", { timeout: 120000 });
+    eq("AI に届かないときは、理由と「続きから」を出す", [(await text("#wFoot .err")).trim().length > 0, await text('[data-k="go"]')], [true, "続きから"]);
+    await shot("failed");
+    process.env.WORLDSIM_ANTHROPIC_BASE_URL = ai.env.WORLDSIM_ANTHROPIC_BASE_URL;
+    await key("go").click();
+    await page.waitForSelector("#wPlace .clip");
+    check("届くようになれば、続きから最後まで行ける", true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.reload();
+    await page.waitForSelector("#wPlace .clip");
+    eq("動きを減らす設定では、動かない", await page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running" && a.effect.getTiming().duration > 1).length), 0);
+  } catch (e) {
+    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `intake-${theme}-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
+  await srv5.close();
+  await ai.close();
+  for (const k of Object.keys(ai.env)) {
+    if (was[k] === undefined) delete process.env[k];
+    else process.env[k] = was[k];
+  }
+  fs.rmSync(root5, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}
+
 async function passIssues(theme) {
   console.log(`\n[${theme} / 課題]`);
   // Studio の 1 日にも、同じ 3 通りの連絡を出す。開いた後に差し替えると、先に読み込まれて間に合わないことがある
@@ -858,6 +1045,8 @@ async function passIssues(theme) {
 try {
   await passStop("dark");
   await passStop("light");
+  await passIntake("dark");
+  await passIntake("light");
   for (const k of Object.keys(aiEnv)) delete process.env[k];
   await passBare();
   await passIssues("dark");
