@@ -11,6 +11,7 @@ import { Q_NUMBERS, rankTest, significant } from "./verdict.ts";
 import { buildWorkTrace, type Span } from "./trace.ts";
 import { recordsOf } from "./trace-input.ts";
 import { BREAK_MIN } from "./trace-segments.ts";
+import { amountReasons, base, median, mins, pairCases, sumPace, touchedCases } from "./burden-given.ts";
 
 const MIN = 60_000;
 
@@ -69,15 +70,20 @@ const CORNERS: Setting[] = (() => {
 
 // ---- 仕事の軌跡（trace.ts）から、用件と 1 日へ ----
 
-interface Case {
+export interface Case {
   title: string;
+  /** 外から渡されたきっかけの、件名（声なら空）・送った人・受けた人・届いた時刻。 */
+  subject: string;
+  from: string;
+  to: string;
+  at: number;
   /** 外から渡された依頼の文。 */
   given: string;
   /** 締め切り（仮想時刻）。書かれていなければ無い。 */
   due?: number;
 }
 
-interface Visit extends Span {
+export interface Visit extends Span {
   case: string;
 }
 
@@ -95,8 +101,10 @@ export interface Work {
   cases: Map<string, Case>;
   /** 用件で見た資料。path → 渡されたままの中身。 */
   materials: Map<string, Map<string, string>>;
-  /** 用件ごとの、書いた物と、書く手間（読む分は除く）。 */
-  outputs: Map<string, Map<string, Pace>>;
+  /** 用件ごとの、書いた物と、書く手間（読む分は除く）・書いた回数。 */
+  outputs: Map<string, Map<string, { pace: Pace; times: number }>>;
+  /** 用件ごとの、きっかけから後の連絡。 */
+  mails: Map<string, { from: string; to: string[]; text: string }[]>;
   /** 用件ごとの、連絡と資料の文。 */
   texts: Map<string, string>;
   /** 画面のアプリを使った用件。 */
@@ -137,14 +145,16 @@ export function readWork(store: RecordStore): Work {
   const work: Work = {
     world, other: JSON.stringify([services, meta?.app_commit ?? null, scenario?.events.filter((e) => (e.action as { kind: string }).kind !== "mail")]),
     days: world.actors.map((a) => ({ actor: a.id, visits: [] })), arrivals: new Map(world.actors.map((a) => [a.id, []])),
-    cases: new Map(), materials: new Map(), outputs: new Map(), texts: new Map(), screens: new Set(), waits: new Map(),
+    cases: new Map(), materials: new Map(), outputs: new Map(), mails: new Map(), texts: new Map(), screens: new Set(), waits: new Map(),
   };
   const byId = new Map(trace.productions.map((p) => [p.id, p]));
   for (const { key, title, messages } of trace.cases) {
     const all = messages.map((id) => byId.get(id)!);
     // 社員が外へ返した文は、だれの締め切りにもならない
     const due = all.filter((m) => m.source.step === undefined || m.to!.some((id) => work.arrivals.has(id))).reduce<number | undefined>((old, m) => dueOf(`${m.subject ?? ""}\n${m.text}`, m.t) ?? old, undefined);
-    work.cases.set(key, { title, given: all[0].source.step === undefined ? all[0].text : "", due });
+    const from = (m: (typeof all)[number]) => m.from ?? m.actor ?? "";
+    work.cases.set(key, { title, subject: all[0].subject ?? "", from: from(all[0]), to: [...all[0].to!].sort().join(), at: all[0].t, given: all[0].source.step === undefined ? all[0].text : "", due });
+    work.mails.set(key, all.slice(1).map((m) => ({ from: from(m), to: m.to!, text: m.text })));
     work.texts.set(key, all.map((m) => m.text).join("\n"));
     for (const m of all) for (const id of m.to!) work.arrivals.get(id)?.push({ t: m.t, case: key });
   }
@@ -154,15 +164,16 @@ export function readWork(store: RecordStore): Work {
   const steps = new Map(input.steps.map((s) => [s.step, s]));
   for (const seg of trace.segments) {
     const key = seg.case ?? `own:${seg.actor}`;
-    if (!work.cases.has(key)) work.cases.set(key, { title: "自分で始めた仕事", given: "" });
+    if (!work.cases.has(key)) work.cases.set(key, { title: "自分で始めた仕事", subject: "", from: seg.actor, to: seg.actor, at: 0, given: "" });
     work.days.find((d) => d.actor === seg.actor)!.visits.push(...seg.spans.map((v) => ({ ...v, case: key })));
     work.waits.set(pairKey(seg.actor, key), seg.demand.wait);
     const put = <T>(map: Map<string, T>, empty: T) => map.get(key) ?? map.set(key, empty).get(key)!;
     for (const s of seg.steps.map((n) => steps.get(n)!)) {
       const a = s.action as Action | null;
       const made = (name: string) => {
-        const mine = put(work.outputs, new Map<string, Pace>());
-        mine.set(name, addPace(mine.get(name) ?? noPace(), { ...(s.pace ?? noPace()), read: 0, read_chars: 0 }));
+        const mine = put(work.outputs, new Map<string, { pace: Pace; times: number }>());
+        const old = mine.get(name) ?? { pace: noPace(), times: 0 };
+        mine.set(name, { pace: addPace(old.pace, { ...(s.pace ?? noPace()), read: 0, read_chars: 0 }), times: old.times + 1 });
       };
       if (a?.type === "read_file" && !(changed.get(a.path)! <= s.t)) {
         const read = s.response && readBlob(store, s.response);
@@ -182,50 +193,6 @@ export function readWork(store: RecordStore): Work {
 
 // ---- 1 日の線 ----
 
-const CLOCK = /(?:(?:今日|本日|明日|翌日|当日|午前|午後)の?\s*)*(?:\d{1,2}\s*(?:[:：]\s*\d{2}|時\s*(?:\d{1,2}\s*分|半)?)|正午)|\b\d{1,2}(?::\d{2})?\s*[ap]m\b/gi;
-const DAY_WORD = /(?:(?:\d{1,2}\s*[月/]\s*)?\d{1,2}\s*日(?!間)|[月火水木金土日]曜日?|今日|本日|明日|明後日|翌日|当日|今週|来週|今月|来月|週末|月末|午前|午後|夕方|朝|昼|夜)中?/g;
-const DUE_WORD = /締め?切り?|期限|必着|厳守|提出|至急|大?急ぎ?|早め|早く|余裕|時間|間に合\S?|以内|以降|構い|お?願い|\b(?:by|before|due|deadline|urgent|asap|no|rush|hurry|is|the|it|this|please|at|today|tomorrow|week)\b/gi;
-
-/** 依頼の文から、いつまでにという話を除いたもの。締め切りだけが違う依頼は、仕事の量が同じとみなす。 */
-const withoutDue = (text: string) => text.split(/(?<=[。\n！!]|\.\s)/).map((line) => {
-  const rest = line.replace(CLOCK, "\u0000");
-  const bare = rest.replace(DAY_WORD, "\u0000").replace(DUE_WORD, "");
-  // 期限の話を除くと中身の語（漢字・カタカナ・英数字）が残らない文は、期限だけの文
-  if (bare !== line && !/[\p{sc=Han}\p{sc=Katakana}A-Za-z0-9]/u.test(bare)) return "";
-  return rest.replace(/\u0000\s*(?:まで(?:に|で)?は?|必着で?|締め?切り?で?)?、?/g, "");
-}).join("").replace(/\s+/g, "");
-
-/** 渡された物が両側で違う用件。人の設定・対象のアプリの違いも見る。 */
-function touchedCases(a: Work[], b: Work[]): Set<string> {
-  const out = new Set<string>();
-  const keys = (side: Work[]) => new Set(side.flatMap((w) => [...w.cases.keys()]));
-  const [ka, kb] = [keys(a), keys(b)];
-  for (const k of new Set([...ka, ...kb])) {
-    const given = (side: Work[]) => new Set(side.flatMap((w) => withoutDue(w.cases.get(k)?.given ?? "") || []));
-    const [ga, gb] = [given(a), given(b)];
-    if (!ka.has(k) || !kb.has(k) || [...ga].some((x) => gb.size && !gb.has(x))) out.add(k);
-    // たまたまこの用件の途中で開いただけの資料は、この用件の資料とみなさない
-    const usual = (path: string) => [a, b].some((side) => side.filter((w) => w.materials.get(k)?.has(path)).length * 2 >= side.length);
-    const seen = (side: Work[]) => {
-      const by = new Map<string, Set<string>>();
-      for (const w of side) for (const [path, text] of w.materials.get(k) ?? []) if (usual(path)) by.set(path, (by.get(path) ?? new Set()).add(text));
-      return by;
-    };
-    const [ma, mb] = [seen(a), seen(b)];
-    for (const [path, texts] of ma) if ([...texts].some((x) => [...(mb.get(path) ?? [])].some((y) => x !== y))) out.add(k);
-    if ([...a, ...b].some((w) => w.screens.has(k)) && new Set([...a, ...b].map((w) => w.other)).size > 1) out.add(k);
-  }
-  // 人の設定が違えば、その人が当たる用件は同じとみなせない
-  const actors = new Map(a[0].world.actors.map((x) => [x.id, JSON.stringify(x)]));
-  for (const x of b[0].world.actors) if (actors.get(x.id) !== JSON.stringify(x)) for (const w of [...a, ...b]) for (const v of w.days.find((d) => d.actor === x.id)?.visits ?? []) out.add(v.case);
-  return out;
-}
-
-const median = (xs: number[]) => {
-  const s = [...xs].sort((x, y) => x - y);
-  return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : 0;
-};
-const sumPace = (vs: Visit[]) => vs.map((v) => v.pace).reduce(addPace, noPace());
 const scale = (p: Pace, k: number) => Object.fromEntries(Object.entries(p).map(([key, v]) => [key, v * k])) as unknown as Pace;
 const pairKey = (actor: string, key: string) => `${actor}\n${key}`;
 
@@ -241,7 +208,7 @@ function unmade(works: Work[], w: Work, key: string): Pick<Visit, "pace" | "work
   for (const path of new Set(works.flatMap(files))) {
     if (!w.texts.get(key)?.includes(path) || mine.some((x) => x.includes(base(path).replace(/\.[^.]+$/, "")))) continue;
     const makers = works.filter((x) => x.outputs.get(key)?.has(path));
-    out.pace = addPace(out.pace, middle(makers.map((x) => x.outputs.get(key)!.get(path)!)));
+    out.pace = addPace(out.pace, middle(makers.map((x) => x.outputs.get(key)!.get(path)!.pace)));
     for (const { name, min } of makers.flatMap(away)) {
       if ([...out.work, ...away(w)].some((x) => x.name === name) || makers.filter((x) => away(x).some((y) => y.name === name)).length * 2 < makers.length) continue;
       out.work.push({ name, min });
@@ -499,14 +466,13 @@ export interface BurdenResult {
   reasons: BurdenReason[];
 }
 
-const mins = (n: number) => `${Math.abs(n) >= 10 ? Math.round(n) : Math.round(n * 10) / 10} 分`;
 const clock = (ms: number) => `${Math.floor((ms / 3_600_000) % 24)}:${String(Math.floor((ms / MIN) % 60)).padStart(2, "0")}`;
-const base = (path: string) => (path.includes("/") ? path.split("/").pop()! : path);
 /** 割り込みの回数（速い人から遅い人までの平均）。 */
 const stopsOf = (xs: Interruption[]) => xs.reduce((n, x) => n + x.share, 0);
 const round = (n: number, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
 
-export function compareBurden(a: Work[], b: Work[]): BurdenResult {
+export function compareBurden(a: Work[], others: Work[]): BurdenResult {
+  const b = pairCases(a, others);
   const touched = touchedCases(a, b);
   const all = level([...a, ...b], touched);
   const [wa, wb] = [all.slice(0, a.length), all.slice(a.length)];
@@ -532,40 +498,9 @@ export function compareBurden(a: Work[], b: Work[]): BurdenResult {
 function why(verdict: "a" | "b", wa: Work[], wb: Work[], la: Load[], lb: Load[], touched: Set<string>): BurdenReason[] {
   const [heavy, light, lh, ll, H, L] = verdict === "a" ? [wa, wb, la, lb, "A", "B"] : [wb, wa, lb, la, "B", "A"];
   const sign = verdict === "b" ? 1 : -1;
-  const out: { more: number; kind: BurdenReason["kind"]; text: string }[] = [];
-  const amount = (ws: Work[], key: string, of: (vs: Visit[]) => number) => median(ws.map((w) => of(w.days.flatMap((d) => d.visits.filter((v) => v.case === key)))));
-  for (const key of touched) {
-    const diff = (of: (vs: Visit[]) => number) => amount(heavy, key, of) - amount(light, key, of);
-    const work = (vs: Visit[]) => vs.flatMap((v) => v.work).reduce((n, x) => n + x.min, 0);
-    const pace = (k: keyof Pace) => (vs: Visit[]) => sumPace(vs)[k];
-    const more = diff((vs) => paceMs(sumPace(vs)) / MIN + work(vs));
-    const c = [...heavy, ...light].flatMap((w) => w.cases.get(key) ?? [])[0];
-    const only = (from: Work[], other: Work[]) => {
-      const often = (ws: Work[], p: string) => ws.filter((w) => w.outputs.get(key)?.has(p)).length / ws.length;
-      return [...new Set(from.flatMap((w) => [...(w.outputs.get(key)?.keys() ?? [])]))].filter((p) => often(from, p) >= 0.5 && often(other, p) < 0.5).map(base);
-    };
-    const extras = only(heavy, light);
-    const parts = [
-      [diff(pace("typed_chars")) - diff(pace("copied_chars")), "自分で書く字"],
-      [diff(pace("copied_chars")), "見て写す字"],
-      [diff(pace("read_chars")), "読む字"],
-    ].filter(([n]) => (n as number) >= 20).map(([n, name]) => `${name}が ${Math.round(n as number)} 字`);
-    if (diff(work) >= 1) parts.push(`席を離れる仕事（${[...new Set(heavy.flatMap((w) => w.days.flatMap((d) => d.visits.filter((v) => v.case === key).flatMap((v) => v.work.map((x) => x.name)))))].filter((n) => !light.some((w) => w.days.some((d) => d.visits.some((v) => v.work.some((x) => x.name === n))))).join("・")}）が ${Math.round(diff(work))} 分`);
-    const given = differences(key, heavy, light);
-    out.push({
-      more,
-      kind: "amount",
-      text: [
-        light.some((w) => w.cases.has(key)) ? `「${c.title}」の仕事が ${mins(more)}多い` : `「${c.title}」の仕事が ${H} だけにあり、${mins(more)}かかる。依頼の文: ${quote(c.given)}`,
-        parts.length ? `${parts.join("、")}多い` : "",
-        extras.length ? `${H} だけで作る物: ${extras.join("、")}` : "",
-        given,
-        known(key, heavy, light),
-      ].filter(Boolean).join("。"),
-    });
-  }
+  const out: { more: number; kind: BurdenReason["kind"]; text: string }[] = amountReasons(heavy, light, touched, H, L).map((r) => ({ ...r, kind: "amount" }));
   const mid = (ls: Load[], of: (l: Load) => number) => median(ls.map(of));
-  const both = (of: (l: Load) => number, unit: string, digits = 0) => `${H} は ${round(mid(lh, of), digits)}${unit}、${L} は ${round(mid(ll, of), digits)}${unit}`;
+  const both = (of: (l: Load) => number, unit: string, digits = 0) => `、${H} は ${round(mid(lh, of), digits)}${unit}、${L} は ${round(mid(ll, of), digits)}${unit}`;
   const names = (l: Load[], w: Work[], of: "case" | "by") => [...new Set(l.flatMap((x, i) => x.interruptions.flatMap((y) => [y[of]].flat().map((k) => `「${w[i].cases.get(k)?.title}」`))))].slice(0, 3).join("");
   const texts: Record<Factor, () => string> = {
     continuous: () => `続けて働く時間が長い。休まずに続いた一番長い時間は${both((l) => l.longest, " 分")}、10 分以上の休みは${both((l) => l.breaks, " 回")}。休みで疲れが戻らないまま次の仕事に入るので、同じ量でも後の仕事ほど重くなる`,
@@ -578,35 +513,6 @@ function why(verdict: "a" | "b", wa: Work[], wb: Work[], la: Load[], lb: Load[],
   const useful = out.filter((r) => r.more > 0).sort((x, y) => y.more - x.more);
   const top = useful[0]?.more ?? 0;
   return useful.filter((r) => r.more >= top * 0.2).slice(0, 3).map((r) => ({ kind: r.kind, minutes: round(sign * r.more), text: r.text }));
-}
-
-const quote = (text: string) => text.replace(/\s*\n\s*/g, " ").slice(0, 200);
-
-/** この用件に当たった人の設定で、重い方だけにある決まりや知っていること。 */
-function known(key: string, heavy: Work[], light: Work[]): string {
-  const other = new Map(light[0].world.actors.map((x) => [x.id, x]));
-  return heavy[0].world.actors
-    .filter((x) => heavy.some((w) => w.days.some((d) => d.actor === x.id && d.visits.some((v) => v.case === key))))
-    .flatMap((x) => {
-      const fresh = (x.initial_knowledge ?? []).filter((k) => !other.get(x.id)?.initial_knowledge?.includes(k));
-      return fresh.length ? `${x.name}だけが知っている決まり: ${fresh.map(quote).join(" ／ ")}` : [];
-    })
-    .join("。");
-}
-
-/** 渡された資料の、違う行。 */
-function differences(key: string, heavy: Work[], light: Work[]): string {
-  const lines = (ws: Work[]) => new Map(ws.flatMap((w) => [...(w.materials.get(key) ?? [])]));
-  const [h, l] = [lines(heavy), lines(light)];
-  const out: string[] = [];
-  for (const [path, text] of h) {
-    const other = l.get(path);
-    if (other === undefined || other === text) continue;
-    const had = new Set(other.split("\n"));
-    const fresh = text.split("\n").filter((x) => x.trim() && !had.has(x));
-    if (fresh.length) out.push(`${base(path)} の違う所: ${fresh.slice(0, 3).join(" ／ ").slice(0, 300)}`);
-  }
-  return out.join("。");
 }
 
 /** 用件ごとの手間（1 人分。試行の中央値）。 */
