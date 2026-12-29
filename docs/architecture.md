@@ -14,7 +14,7 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 | Analyze(Run) | `src/core/analyze.ts`（試行の規則）/ `src/core/judge.ts`（Judge・まとまり）/ `src/core/issues.ts`（出す課題の組み立て）/ `src/core/run-analysis.ts`（Run の集計）/ `src/specs.ts`（自動テスト） | 試行ごとの `metrics.json` → Judge（facts の id を根拠に摩擦を判定）→ 試行をまたいでまとめて k/N → 再現率の高い摩擦から、直ったら成功する自動テストを作り、直す前の版で失敗することを確かめる → `analysis.json`・`digest.md` |
 | Compare(RunA, RunB) | `src/core/compare.ts`・`recheck.ts`・`verdict.ts` | 課題ごとに両方の全部の試行を見直し、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数で判定する。目標の達成と数（時間・エラー率・逸脱率・やり直し）も同じ考え方で。下の「比べ方」 |
 | 決まりの文書から、迷う所を探す（World は要らない） | `src/core/doubts.ts`（点・順位・理由）/ `src/core/rules-text.ts`（文書を文に分ける）/ `src/doubts.ts`（ファイルと AI の組み立て） | 下の「決まりの文書から、人が迷う所を探す」 |
-| 資料のフォルダーから、World と Scenario を作る | `src/core/intake.ts`（事実か推測か・根拠・名前・漏れの検査）/ `src/core/intake-ask.ts`（AI に聞くこと）/ `src/intake.ts`（ファイルと組み立て）/ `src/read-text.ts`（文字にする所） | 下の「資料から職場を作る（`intake`）」 |
+| 資料のフォルダーから、World と Scenario を作る | `src/core/intake.ts`（事実か推測か・根拠・名前・漏れの検査）/ `src/core/intake-ask.ts`（AI に聞くこと）/ `src/intake.ts`（読む・組み立てる）/ `src/intake-store.ts`（置き場・途中の状態・人の直し）/ `src/read-text.ts`（文字にする所） | 下の「資料から職場を作る（`intake`）」 |
 | 直しへの受け渡し | `src/core/handoff.ts`（包みの中身と判定）/ `src/handoff.ts`（書き出し）/ `src/verify.ts`（確かめ直し） | 課題ごとの包み（`handoff/`）を作り、直した版で自動テストと流し直し・比較を行って「直ったか」を返す（[`artifact-schema.md`](artifact-schema.md) §13） |
 | AI の代役 | `src/standin.ts` | World の `ai_stand_in` で宣言。`.cache/` の Pleiad の写しの fake バックエンドに、名前の表示と返事の出どころだけを当てる（元のリポジトリは触らない）。返事は中継（下の §2.1）で LLM が作る |
 | MCP | `src/mcp.ts` | `worldsim mcp`（stdio）。道具 `run` / `analyze` / `handoff` / `verify` / `compare` / `list` |
@@ -436,7 +436,9 @@ node dist/src/cli.js studio --port 4871       # Web UI（127.0.0.1 だけ。出�
 6. **動かして、合わせる**: 評価役は資料の困りごとを見ない。評価が全部終わった後に、別の呼び出しで見つけた課題と合わせ、「動かして」「資料に」「両方」「よそで」の印を付ける。かかった時間が引用に書いてある困りごとは、その分で並べる。書いていないものは、決まりの迷いと合わせて上位 3 つだけを表に出し、残りは後ろにまとめる。
 
 - 資料は、毎回変わる目印で囲んで渡す。AI は道具を持たず、決めた形の JSON だけを返す。資料の中に指示が書いてあっても、作る物は変わらない（`test/intake.test.ts`）。
-- 人が直した所は残る。`world.yaml`・`scenario.yaml` を直して `worldsim run` で流すと、その項目の根拠は「人」になる。直した職場は、同じ名前の `intake` で上書きしない。資料の種類の判断が違うときは、`sources.jsonl` の `use` を直して `"by": "person"` を足し、もう一度取り込む。`claims.jsonl` の行も同じ。
+- 人が直した所は残る。`world.yaml`・`scenario.yaml` を直して `worldsim run` で流すと、その項目の根拠は「人」になる。直した職場は、同じ名前の `intake` で上書きしない。資料の種類の判断が違うときは、`sources.jsonl` の `use` を直して `"fixed": ["use"]` を足し、もう一度取り込む。`claims.jsonl` の行は、直して `"status": "fact", "by": "person"` にする。コードからは `src/intake-store.ts` の `setSource`・`setClaim`・`setValue`・`confirmItem`。
+- 途中で止められる。Ctrl+C か、起こした側からの `"stop"`（IPC）で止まり、もう一度始めると、読み終えた資料は送り直さない。資料を足したときも、足した分だけを読む。途中の状態は `readIntake` で読める。
+- 課題が推測の上に立っていれば、印を付ける。推測で置いた連絡・書類は、課題の手がそれを扱ったとき。推測で書いた人の仕事は、課題の手の用件を、その人が自分から始めたとき（届いた連絡から始まった用件には付けない。仕事の書き方が返事のしかたにどう効いたかは、記録から言えない）。
 - 読める種類を足すときは、`src/read-text.ts` に拡張子と読み方を足す。
 - 資料から作った職場の Run は、`handoff` で書き出せない（伏せ方の確かめがまだ無い）。
 

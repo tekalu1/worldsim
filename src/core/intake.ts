@@ -1,9 +1,10 @@
 // 職場の資料から言えることを並べ、事実か推測かを決める所。AI の返事はここを通ってから使う（AI への聞き方は intake-ask.ts、置き場は src/intake.ts）。
-import type { Scenario, World } from "./schema.ts";
+import { parseClock, type Scenario, type World } from "./schema.ts";
 import { wordsAt } from "./shows.ts";
 
 /** 資料 1 件。中身は別に持つ。 */
 export interface Source {
+  /** 資料を足しても、前からある物の番号は変わらない。 */
   id: string;
   /** 取り込んだフォルダーからの相対パス。 */
   title: string;
@@ -17,18 +18,23 @@ export interface Source {
   use: "inside" | "outside";
   date: string | null;
   sha256: string;
-  /** about・use・type を人が直した。作り直しても、その値を使う。 */
-  by?: "person";
+  /** 字数。読めない物は 0。 */
+  chars: number;
+  /** 人が決めた欄。読んでも、作り直しても変えない。 */
+  fixed?: SourceField[];
   /** 読めなかった理由。あれば、この資料からは何も取っていない。 */
-  unread?: string;
+  unread?: { code: UnreadCode; message: string };
 }
+export type SourceField = "type" | "about" | "use" | "date";
+/** kind: まだ読めない種類 / old: 古い形 / recording: 録音・動画のまま / encoding: UTF-8 の文章ではない / empty / too_long。 */
+export type UnreadCode = "kind" | "old" | "recording" | "encoding" | "empty" | "too_long";
 
 export const CLAIM_KINDS = ["person", "role", "task", "message", "document", "rule", "time", "place", "trouble"] as const;
 export type ClaimKind = (typeof CLAIM_KINDS)[number];
 export type Status = "fact" | "guess" | "unknown";
 /** 資料の中の場所と、そこに書いてある文。 */
 export interface Quote { source: string; at: string; quote: string }
-export interface Claim { id: string; kind: ClaimKind; text: string; status: Status; from: Quote[]; why?: string; by: "ai" | "person" }
+export interface Claim { id: string; kind: ClaimKind; text: string; status: Status; from: Quote[]; why?: string; by: "ai" | "person"; /** 人が直す前の文。 */ was?: string }
 
 /** AI が資料から拾った、確かめる前の 1 件。 */
 export interface RawClaim { kind: ClaimKind; text: string; source: string; quotes: string[] }
@@ -44,11 +50,12 @@ export function locate(text: string, quote: string): { at: string; quote: string
 /** 引用が合わないか、よその職場の話なら、ここで推測に決まる。残りは、引用から言えるかを別の呼び出しで確かめる（settle）。 */
 export function checkQuotes(raw: RawClaim[], sources: Source[], texts: Map<string, string>): Claim[] {
   const byId = new Map(sources.map((s) => [s.id, s]));
-  return raw.map((r, i) => {
+  const count: Record<string, number> = {};
+  return raw.map((r) => {
     const found = r.quotes.map((q) => locate(texts.get(r.source) ?? "", q));
     const from = found.flatMap((f) => (f ? [{ source: r.source, ...f }] : []));
     const why = !from.length || from.length < found.length ? "引用が原文に無い" : byId.get(r.source)?.about === "other" ? "よその職場の資料から" : undefined;
-    return { id: `c${i + 1}`, kind: r.kind, text: r.text, status: why ? "guess" : "fact", from, ...(why ? { why } : {}), by: "ai" };
+    return { id: `${r.source}.${(count[r.source] = (count[r.source] ?? 0) + 1)}`, kind: r.kind, text: r.text, status: why ? "guess" : "fact", from, ...(why ? { why } : {}), by: "ai" };
   });
 }
 
@@ -164,11 +171,13 @@ export function leaks(claims: Claim[], sources: Source[], texts: Map<string, str
 // ---- 課題の一覧に渡す物 ----
 
 /** 資料に書いてある困りごと 1 件。文と引用は架空の名前に替えてある。 */
-export interface PaperTrouble { id: string; text: string; about: Source["about"]; from: (Quote & { title: string })[]; status: Status; /** 2 つの資料の食い違い。 */ conflict?: boolean }
+export interface PaperTrouble { /** 言えることの id。食い違いは x1〜で、両方の id を claims に持つ。 */ id: string; claims?: string[]; text: string; about: Source["about"]; from: (Quote & { title: string })[]; status: Status; /** 2 つの資料の食い違い。 */ conflict?: boolean }
 export interface PaperReport {
+  /** 元になった取り込みの名前。 */
+  name: string;
   troubles: PaperTrouble[];
-  /** 推測で置いた連絡・書類。event は Scenario の出来事の id、file は共有フォルダーの中のパス。 */
-  guesses: { text: string; ask: string; event?: string; /** 連絡の件名。 */ subject?: string; file?: string }[];
+  /** 推測で置いた連絡・書類・人の仕事。event は Scenario の出来事の id、file は共有フォルダーの中のパス、actor は World の人の id。 */
+  guesses: { text: string; ask: string; /** basis のパス。 */ path: string; event?: string; /** 連絡の件名。 */ subject?: string; file?: string; actor?: string }[];
   /** 今の模擬では動かせない仕事。 */
   cannot: { what: string; why: string }[];
   /** 困りごと → 動かして見つけた課題の題。評価が終わった後に付ける。 */
@@ -186,3 +195,61 @@ export function minutesLost(text: string, quotes: string): number | null {
   const quoted = lengthsIn(quotes), both = lengthsIn(text).filter((n) => quoted.includes(n));
   return both.length ? Math.max(...both) : null;
 }
+
+// ---- 進み具合・人が直す所 ----
+
+export type IntakeErrorCode = "no_folder" | "no_readable" | "no_key" | "bad_llm" | "no_answer" | "budget" | "no_task" | "ungrounded" | "leak" | "name_left" | "edited" | "busy" | "stopped" | "bad_value" | "failed";
+
+/** 使い方か資料の側の問題（直し方を 1 行で見せる）。 */
+export class IntakeError extends Error {
+  readonly code: IntakeErrorCode;
+  constructor(code: IntakeErrorCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** 取り込みの進み具合。 */
+export interface Progress {
+  state: "ready" | "running" | "stopped" | "failed" | "done";
+  /** read: 読んで、引用を確かめる。build: 組み立てて、根拠と漏れを確かめる。 */
+  stage: "read" | "build";
+  /** 読める資料の件数。 */
+  total: number;
+  /** 読み終えた資料と、いま読んでいる資料の id。 */
+  read: string[];
+  reading: string[];
+  folder: string;
+  /** 送り先。決まらなければ null。 */
+  to: string | null;
+  /** 読める資料の字数の合計。 */
+  chars: number;
+  started: string | null;
+  updated: string;
+  /** 動かしている処理。 */
+  pid: number | null;
+  error?: { code: IntakeErrorCode; message: string };
+}
+
+/** 人が直せる推測。 */
+export interface Fix { /** basis のパス。 */ path: string; label: string; input: "clock"; value: string; why: string; /** 一緒に変わる項目のパス。 */ touches: string[]; by: "ai" | "person" }
+
+/** 推測で置いた時刻。届く連絡（早い順）・終わり・始まりの順。人が決めた物も、同じ所に残す。 */
+export function fixesOf(world: World, scenario: Scenario, basis: Record<string, Basis>): Fix[] {
+  const mails = scenario.events.flatMap((e, i) => (e.at && e.action.kind === "mail" ? [{ e, i, at: e.at }] : [])).sort((a, b) => parseClock(a.at) - parseClock(b.at));
+  const all: Omit<Fix, "why" | "by" | "input">[] = [
+    ...mails.map(({ e, i, at }) => {
+      const { subject, to } = e.action as { subject?: string; to?: string[] };
+      return { path: `events[${i}].at`, label: subject ?? e.id, value: at, touches: [`events[${i}]`, ...world.actors.flatMap((a, n) => (to?.some((x) => x.split("@")[0] === a.id) ? [`actors[${n}]`] : []))] };
+    }),
+    { path: "stop", label: "終わり", value: scenario.stop.at!, touches: [] },
+    { path: "start", label: "始まり", value: scenario.start, touches: [] },
+  ];
+  return all.flatMap((f) => {
+    const b = basis[f.path];
+    return b && (b.status === "guess" || b.by === "person") ? [{ ...f, input: "clock" as const, why: b.why ?? "", by: b.by }] : [];
+  });
+}
+
+/** 人が決めた物を除いた、残っている推測。前に作った、パスの無い物は残す。 */
+export const openGuesses = (paper: PaperReport, basis: Record<string, Basis>): PaperReport => ({ ...paper, guesses: paper.guesses.filter((g) => !g.path || [g.path, `${g.path}.at`].some((k) => basis[k]?.status === "guess")) });

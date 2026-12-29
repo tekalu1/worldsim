@@ -12,6 +12,8 @@ export interface LlmRequest {
   prompt: string;
   images?: LlmImage[];
   responseSchema?: Record<string, unknown>;
+  /** 中止の合図。返事を待つのをやめて error を返す。 */
+  signal?: AbortSignal;
 }
 
 export interface LlmUsage {

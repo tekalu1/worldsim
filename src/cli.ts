@@ -234,17 +234,22 @@ async function main(): Promise<number> {
     if (!folder) return (console.error("資料のフォルダーが要る\n" + USAGE), 2);
     const [runs, concurrency] = [values.runs, values.concurrency].map((v) => (v === undefined ? undefined : Number(v)));
     if ([runs, concurrency].some((n) => n !== undefined && (!Number.isInteger(n) || n < 1))) return (console.error("--runs と --concurrency は 1 以上の整数"), 2);
-    const { intake, IntakeError } = await import("./intake.ts");
-    const { NoAnswerError } = await import("./core/judge-json.ts");
+    const { intake } = await import("./intake.ts");
+    const { IntakeError } = await import("./core/intake.ts");
     const llm = values.llm as RunOptions["llm"];
     if (llm) process.env.WORLDSIM_LLM = llm; // 評価役も、選んだ送り先だけを使う
     const budget = values["max-run-cost-usd"] ? new CostBudget(Number(values["max-run-cost-usd"])) : undefined;
+    // Ctrl+C か、起こした側（画面）からの "stop" で、読み終えた控えを残して止める
+    const stop = new AbortController(), halt = () => stop.abort(), told = (m: unknown) => void (m === "stop" && halt());
+    process.once("SIGINT", halt).on("message", told);
     let made;
     try {
-      made = await intake(folder, { name: values.name, llm, model: values.model, concurrency, budget });
+      made = await intake(folder, { name: values.name, llm, model: values.model, concurrency, budget, signal: stop.signal });
     } catch (e) {
-      if (e instanceof IntakeError || e instanceof NoAnswerError) return (console.error(e.message), 2);
+      if (e instanceof IntakeError) return (console.error(e.message), 2);
       throw e;
+    } finally {
+      process.off("SIGINT", halt).off("message", told);
     }
     const worldFile = path.join(made.dir, "world.yaml"), scenarioFile = path.join(made.dir, "scenario.yaml");
     console.error(`読み取り ${Math.round(made.llm.wall_ms / 1000)} 秒・AI ${made.llm.calls} 回・送った量 ${made.llm.sent_chars.toLocaleString("en")} 字`);
