@@ -107,7 +107,7 @@ npm run worldsim -- intake examples/meeting-room
 
 - 仕様: World（Infrastructure / Actors / Topology）+ Scenario（Events / 目標 / StopCondition）
 - 操作: Run(World, Scenario) × N / Analyze(Run) / Compare(Run A, Run B)
-- 見る: `npm run studio`（記録を Web の画面で読む・比べる・実行を始める）
+- 見る: `npm run studio`（記録を Web の画面で読む・比べる・実行を始める。資料を入れて職場を作る）
 
 くわしくは [docs/architecture.md](docs/architecture.md)、記録のファイルの形は [docs/artifact-schema.md](docs/artifact-schema.md)。
 

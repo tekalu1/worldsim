@@ -479,7 +479,7 @@ function renderBrowser() {
     const bTip = b ? '分岐: 親 ' + b.parent_run_id + (b.parent_trial != null ? ' #' + b.parent_trial : '') + ' · Checkpoint ' + (b.checkpoint_id || '?') + ' · ' + (b.virtual_t || '') : null;
     const tip = [bTip, r.world, r.scenario, r.kind === 'trial' ? '1 試行' : 'N=' + r.n, r.analyzed ? '分析済み' : '未分析', r.checkpoints ? 'Checkpoint ' + r.checkpoints + ' 個' : null,
       r.desktop_ops ? 'デスクトップ操作 ' + r.desktop_ops + ' 件' : null, r.cost_usd != null ? '$' + r.cost_usd : null].filter(Boolean).join(' · ');
-    return '<button type="button" class="item' + (depth ? ' child d' + depth : '') + '" data-run="' + esc(r.id) + '" aria-current="' + (r.id === state.runId) + '" title="' + esc(tip) + '">' +
+    return '<button type="button" class="item' + (depth ? ' child d' + depth : '') + '" data-run="' + esc(r.id) + '" aria-current="' + (r.id === state.runId && !making) + '" title="' + esc(tip) + '">' +
       (depth ? si('i-branch', 'c-keep br', '分岐') : '') + '<span class="nm">' + esc(r.id) + '</span>' +
       (b && b.virtual_t ? '<span class="at">@' + esc(b.virtual_t.slice(0, 5)) + '</span>' : '') + runMeta(r) + '</button>';
   }).join('') || '<div class="grp-empty">runs/ に無い</div>';

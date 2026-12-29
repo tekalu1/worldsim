@@ -467,16 +467,21 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 | 場所 | 中身 |
 |---|---|
 | `src/studio.ts` | HTTP サーバー（依存なし）。`serveStudio({port, root, runsDir, worldsDir, scenariosDir, token})` が `{url, origin, token, port, close()}` を返す |
-| `studio/` | `index.html`・`studio.css`・`studio.js`。tsc の外。サーバーがディスクから返す（直したらリロードだけ） |
+| `src/studio-intake.ts` | 資料から職場を作る取り込みの API（受け取る・用意・読む・直す）。中身は `src/intake-store.ts`・`src/intake.ts` の関数に任せる |
+| `studio/` | `index.html`・`studio.css`・`studio.js`・`intake.js`（資料を入れる所から職場を直す所まで。`studio.js` から部品を受け取る）。tsc の外。サーバーがディスクから返す（直したらリロードだけ） |
 | `scripts/ui-smoke.mjs` | Playwright の smoke（試験用データで 3 画面を一通り操作。Dark / Light） |
 | `scripts/check-studio-css.mjs` | CSS の規則の検査（`border`・グラデーション・色付き `rgba`・丸い点・未定義トークン） |
 | `test/studio.test.ts` / `test/studio-fixture.ts` | API の試験と、試験用の Run Artifact（`fx-a`・`fx-b`。2b 用に `addPhase2bFixture` が `fx-cp`・`fx-br`・`fx-gui` を足す）。課題の見本は `test/issues-fixture.ts`（`fx-issues`） |
+| `test/studio-intake.test.ts` / `test/intake-ai.ts` | 取り込みの API の試験と、決まった返事をする偽の Claude API（smoke も使う） |
 | `test/studio-phase2b.test.ts` | 2b の API の試験（親子の目録・`restore_check` の既知の欄だけ・**`checkpoints/` の中身をどの経路でも配らない**こと） |
 
-**画面**（上のタブ Studio / Analyze / Compare。右下の Inspector は、手なら Screen・Detail・JSONL、課題なら 根拠・Detail・JSONL）。分析の済んだ Run は Analyze から開く
+**画面**（上のタブ Studio / Analyze / Compare。右下の Inspector は、手なら Screen・Detail・JSONL、課題なら 根拠・Detail・JSONL、資料から作った職場なら 元の文・YAML）。分析の済んだ Run は Analyze から開く
 
 - Studio: 横軸は仮想時刻。行は Environment（Scenario の Event）と Actor ごと。クリップは 1 手か 1 つの Event。エラー・警告は丸い点ではなく線画アイコンの色で出す（`facts.jsonl` の `ok:false`・`http_error`・`limit_exceeded` と、Judge の所見の重さ）。試行 #1..#N の切り替え・再生・前後の手への移動
 - Studio の 1 日: 人の時間が記録にある手は、かかった長さで描く。分析に `days` があれば、行に手の記号（読む・打つ・書き写す…）・疲れの線・休み・割り込み・締め切りを足す。人から人への連絡は行の間の線で、相手が最後まで開かず、返事もしていない連絡（`seen` が `null`）は手前で止まる。開かずに返事をした連絡と、見たかどうかが記録に無い連絡（`seen` の欄が無い）は、印も時刻も付けずに相手まで届く線にする。課題の根拠の絵も同じ。疲れの線の高さはどの Run でも同じ目盛り（1 倍〜1.4 倍、1.2 倍から色を替える）
+- 資料を入れる: Worlds の `＋` か、記録が 1 つも無いときの最初の画面。ファイル・フォルダーを選ぶか、画面に落とす。件数・字数・送り先を足に出し、「始める」を押すまで AI へは送らない。読めない資料と受け取れなかった資料は、理由を付けて一覧の上に出す
+- 読み取り: 資料ごとの進みと、言えることが増えていく。「止める」と「続きから」（読み終えた資料は送り直さない）。Studio を開き直しても続きが分かる
+- 職場: 人・連絡・留守を 1 日の図に置く。時刻の無い仕事は、時刻の軸の外に名前だけを置く。どの物にも、事実・推測・不明・確かめた（人が直した）の印が付き、押すと元の文が出る。上に出す推測は、効きそうな 3 つまで。人が直した職場は、作り直しで上書きしない。`Run` は、開いている職場のその 1 日を流す
 - Analyze: 課題（`analysis.json` の `issues`）を、記録の順のまま 1 つの一覧に出す（種類・題・人・仕事・大きさ）。種類で絞れる。「聞くこと」は人ごとの質問の一覧で、まとめてコピーできる。行を押すと根拠と次に聞くことが引き出しに出て、「Studio で開く」で関わる手をたどれる。起きた回数は Detail、数の枠は一覧の下（値の無い枠は出さない）。digest と `.spec.ts` は Export で見る
 - 止める: 流している間、`Run` は同じ場所で「止める」になる。止めた所までの記録は Run として残り、一覧に印が付く。時間軸は予定の終わりまで描き、時刻の線と再生は記録のある所まで
 - 根拠の絵は `Evidence` の種類ごとに 1 つ（`studio.js` の `FIG`）: `docs` 書類から書類へ写る値（引用は折り返して全部出し、決め手の言葉 `words` だけを濃くする）、`messages` 人から人への連絡（送った時刻と見た時刻は、1 本の線の両端）、`day` 1 日の線（締め切りが重なる課題では、締め切りの線に仕事の名前を集める。名前は `span.cases` の最後の行）、`rule` 決まりの文と割れる場面、`screen` 写真。根拠の形が無い課題（`evidence` が `null`）では、関わった手を時刻の順に並べる。動きは開いた時に 1 回だけで、`prefers-reduced-motion` では動かさない
@@ -497,11 +502,11 @@ node dist/src/cli.js studio [--port 4871] [--runs-dir runs]   # 出た URL（?to
 
 | 読む（GET） | 書く（POST） |
 |---|---|
-| `/api/index`・`/api/def/{world\|scenario}/<id>`・`/api/run/<id>`・`/api/run/<id>/trial/<n>`・`/api/run/<id>/trial/<n>/shot/<name>`・`/api/compare/<a>/<b>[?match=title\|llm]`・`/api/jobs`・`/api/job/<id>` | `/api/run`・`/api/analyze`・`/api/compare`（どれも CLI を子として起こす。同時に動かすのは 1 本。ログは `runs/<名前>.log`）・`/api/job/<id>/stop`（Run だけ） |
+| `/api/index`・`/api/def/{world\|scenario}/<id>`・`/api/run/<id>`・`/api/run/<id>/trial/<n>`・`/api/run/<id>/trial/<n>/shot/<name>`・`/api/compare/<a>/<b>[?match=title\|llm]`・`/api/jobs`・`/api/job/<id>`・`/api/intake/<名前>`・`/api/intake/<名前>/text/<資料の id>`・`/api/intake/<名前>/yaml[?day=N]` | `/api/run`（World と Scenario か、`{intake, day}`）・`/api/analyze`・`/api/compare`・`/api/intake/<名前>/start`（どれも CLI を子として起こす。同時に動かすのは 1 本。ログは `runs/<名前>.log`）・`/api/job/<id>/stop`（Run と読み取りだけ）・`/api/intake`（置き場を作る）・`/api/intake/<名前>/file?path=<相対の名前>`（本文はファイルそのまま）・`/api/intake/<名前>/{remove,prepare,source,claim,value,confirm}` |
 
-**止め方**: Studio は子の CLI に IPC で `stop` を送る（Windows では signal が子に届かない）。CLI はそれを `AbortSignal` にして、AI の呼び出し・Docker の立ち上げ・試行の繰り返しへ渡す。AI の呼び出しと、イメージの用意・`compose up` は、下で動く処理ごとその場で終わらせる。流している途中なら、いまの 1 手が終わった所で止まり、証跡を取り出して世界を片付け、`stop_reason: aborted` と `summary.json` の `stopped` を書く。片付けが済むまで job の `status` は `running`（`stopping: true`）、済むと `stopped`。120 秒で終わらなければ、処理を木ごと終わらせ、その Run の Compose の project に残ったコンテナ・ネットワーク・ボリュームを消す。
+**止め方**: Studio は子の CLI に IPC で `stop` を送る（Windows では signal が子に届かない）。CLI はそれを `AbortSignal` にして、AI の呼び出し・Docker の立ち上げ・試行の繰り返しへ渡す。AI の呼び出しと、イメージの用意・`compose up` は、下で動く処理ごとその場で終わらせる。流している途中なら、いまの 1 手が終わった所で止まり、証跡を取り出して世界を片付け、`stop_reason: aborted` と `summary.json` の `stopped` を書く。片付けが済むまで job の `status` は `running`（`stopping: true`）、済むと `stopped`。読み取りも同じ合図で止まり、読み終えた資料までが置き場に残る（15 秒で終わらなければ、処理を木ごと終わらせる）。Run が 120 秒で終わらなければ、処理を木ごと終わらせ、その Run の Compose の project に残ったコンテナ・ネットワーク・ボリュームを消す。
 
-**守り**: 127.0.0.1 だけで待つ。画面（HTML・CSS・JS）はトークン無しで返り、`/api/*` は起動ごとの乱数のトークン（`timingSafeEqual`）が要る。Host が 127.0.0.1 / localhost 以外は 403（DNS リバインディング対策）。POST は別オリジンなら 403。ID は `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`、本文は 64KB まで。`studio/` の外・隠しファイルは返さない。
+**守り**: 127.0.0.1 だけで待つ。画面（HTML・CSS・JS）はトークン無しで返り、`/api/*` は起動ごとの乱数のトークン（`timingSafeEqual`）が要る。Host が 127.0.0.1 / localhost 以外は 403（DNS リバインディング対策）。POST は別オリジンなら 403。ID は `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`、本文は 64KB まで。ファイルを受け取る口（`/file`）だけは、1 つ 50MB・取り込み 1 つで 200MB・500 件までを、メモリにためずに書く。名前は相対のものだけを受け、`..`・絶対パス・ドライブ・点で始まる名前・Windows で使えない名前は 400。書く先は `.worldsim/intake/<名前>/input/` の中だけで、コマンドで作った取り込みの元のフォルダーには書かない（409）。応答に、この PC のパスは入れない。`studio/` の外・隠しファイルは返さない。
 
 ## 5. 新しい World を足すとき
 
