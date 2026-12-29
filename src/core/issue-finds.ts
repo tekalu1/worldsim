@@ -714,11 +714,11 @@ function waitsOf(r: TrialRecord, actor: string, cited: number[] = []): { from: n
 
 /**
  * 評価役が挙げた課題で失った時間（分）を、何に使ったかごとに測る。数えるのは、その課題が無ければ要らなかった分だけ。
- * 間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。小さな引っかかり（minor）の課題では、挙げた手そのものが、待った手か、挙げた物の書き直しのときだけ数える。
+ * 間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。小さな引っかかり（minor）と、直されないまま終わった間違い（left_wrong）の課題では、挙げた手そのものが、待った手か、挙げた物の書き直しのときだけ数える。
  */
 export function lostIn(r: TrialRecord, { effect, work_process_kind, steps, evidence: { facts } }: Pick<Finding, "effect" | "work_process_kind" | "steps" | "evidence">): Record<"wait" | "type" | "copy" | "find", number> {
   const [detour, cited] = [effect === "detour", (w: Written) => w.steps.some((s) => steps.includes(s))];
-  const asked = effect === "minor" ? [] : [...asksOf(r)].filter((m) => facts.includes(m.id) || steps.includes(r.trace.productions.find((p) => p.source.facts.includes(m.id))?.source.step ?? -1));
+  const asked = effect === "minor" || effect === "left_wrong" ? [] : [...asksOf(r)].filter((m) => facts.includes(m.id) || steps.includes(r.trace.productions.find((p) => p.source.facts.includes(m.id))?.source.step ?? -1));
   const waits = r.trace.people.flatMap(({ id }) => waitsOf(r, id, steps).filter((w) => steps.includes(w.step) || asked.some((m) => m.from === id && w.from >= m.t && (!m.reply || w.from < m.t + m.reply.after_min * MIN))));
   const all = writtenOf(r);
   const again = all.filter(cited).flatMap((w) => {

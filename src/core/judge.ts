@@ -30,8 +30,8 @@ export const CAUSES = ["app_ux", "system_error", "work_process", "simulation_art
 export const WORK_PROCESS_KINDS = ["miscommunication", "waiting_for_confirmation", "person_dependency", "workaround", "duplicate_or_rework"] as const;
 export const SEVERITIES = ["high", "medium", "low"] as const;
 /** 摩擦が仕事に与えたこと（Judge が選ぶ。重さはこれと手数・時間から、こちらで決める）。 */
-export const EFFECTS = ["goal_not_reached", "needed_help", "detour", "minor", "screen_only"] as const;
-/** 重さの基準（数字）。high = goal_not_reached・needed_help・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。 */
+export const EFFECTS = ["goal_not_reached", "needed_help", "left_wrong", "detour", "minor", "screen_only"] as const;
+/** 重さの基準（数字）。high = goal_not_reached・needed_help・left_wrong・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。 */
 export const SEVERITY_RULES = { high_minutes: 10, medium_steps: 3 } as const;
 
 const VisualCheckSchema = z.object({
@@ -307,6 +307,9 @@ const CAUSE_DEFS = `- app_ux: 対象のソフトの作り（表示・言葉・�
 - simulation_artifact: 模擬の都合で起きたもの（返事の形の誤り・存在しない要素の指定・道具の制約・記録を作った仕組みの側の詰まり、AI の見え方・覚え方でだけ起きる読み落としや読み直し）。
 境目: 同じ情報と画面を渡された人にも起こりうるなら課題、AI の見え方・覚え方・道具の都合でだけ起きるなら simulation_artifact。`;
 
+/** left_wrong を選んでよいとき（拾う段と確かめる段で同じ）。後で困りそうという推測では選ばせない。 */
+const LEFT_WRONG = `選ぶのは、終わりの時点の記録で次のどちらかを示せるときだけ: (1) 残った成果物か送った連絡に書いてある中身が、渡された資料・決まり・ほかの成果物に書いてある中身と両立しない、または、要ると書いてある中身がそこに無い。(2) 要ると資料・決まり・連絡に書いてある知らせが、最後まで送られていない。observed に、残った文と、それと合わない元の文（(2) は、要ると書いてある文）を両方書く。元の文を挙げられない・後で直した・訂正した・その成果物か連絡の中で「未定」「確かめてから見直す」のように断ってある・時刻や順番や進め方だけの話・後で困るはずという推測だけ、のどれかなら選ばない。`;
+
 /** 拾う段の答えの形（2 つの目で同じ）。 */
 const FINDING_RULES = `- 画面差は同じ人の前の画面との比較（+増えた行、−消えた行、並びが動いた行。別の画面に移ったときは、その画面の中身）。操作の名前・画面の約束・本人の目的と実際の変化が合わなければ、本人が別の理由を口にしていても、裏付けのある変化を原因に書く。気づかず誤った内容を報告・送信した場合も同じ。設計どおりの変化は挙げない。表示範囲の移動や省略だけで消失を決めつけない。
 - 1 件には原因を 1 つだけ書く。同じ画面・同じ時間・同じ人に起きたことでも、直し方が違う原因は別の件にする。同じ原因で何人に何度起きても 1 件にまとめ、steps に全部の手の番号を入れる（steps は、その摩擦のために使った手だけ）。
@@ -314,14 +317,15 @@ const FINDING_RULES = `- 画面差は同じ人の前の画面との比較（+増
 - effect は、その摩擦が仕事に与えたことで、次のどれか 1 つ。重さ（severity）は書かない。遠回りの手数と時間は、こちらで記録から数えて決める。
   - goal_not_reached: 記録の終わりまでに、その人はこの摩擦を越えられず、手順を最後まで進められなかった。
   - needed_help: 越えるために、別の人（同僚・部長・情報システム）に聞いた・頼んだ。
-  - detour: 越えられたが、遠回りした（無駄な手があった）。
+  - left_wrong: 間違い・抜けが、記録の終わりまで直されないまま残った。${LEFT_WRONG}
+  - detour: 越えられたが、遠回りした（無駄な手があった）。間違いに途中で気づいて直し終えたものも、ここか minor。
   - minor: 小さな引っかかりで、遠回りはほぼ無い。
 - asks は、どの件にも必ず 1〜2 個書く。これが実際の職場でも起きているかを確かめるために、記録に出てくる誰に、何を聞くか。to は、その事実を知っていて答えられる人の id（困った本人とは限らない。返事が遅い理由は返事をする人に、決め方は決めた人に聞く）。回数・時刻・場所・誰が、のように事実で答えられる問いにし、「〜は大変ですか」のように答えを誘わない。
 - signature は、別の記録の同じ摩擦と見比べるための短い名前（どこで・何をして・どうなったか。人の名前や時刻は入れない）。
 - 文の中で言葉を引くときは「」を使う（JSON の文字列に半角の引用符を入れない）。
 
 答えは JSON だけ（前後に説明を書かない）:
-{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|detour|minor","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"...","root_cause":"...","fix":"...","asks":[{"to":"...","text":"..."}]}]}`;
+{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|left_wrong|detour|minor","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"...","root_cause":"...","fix":"...","asks":[{"to":"...","text":"..."}]}]}`;
 
 const JUDGE_SYSTEM = `あなたは業務ソフトの使いやすさを調べる評価者です。ある職場で、人がソフトを使って仕事をした記録を読み、
 「仕事の進みを妨げたこと（摩擦）」を見つけて分類します。
@@ -408,7 +412,7 @@ screen_only は例外で、人物への損がなくても2つの引用が同じ�
   - 確認待ち: 期限より後でないと答えられない人や時刻が決まりにあれば、依頼の届け方を直しても残るので、届け方の候補と分けて keep。
 候補ごとに verdict を 1 つ決めます。
 - keep: 出来事があった。原因や影響を確定できない場合も残す。
-- keep で言い過ぎや誤りがある場合は、changes に訂正後の項目だけを書く（title, signature, observed, actor_view, root_cause, impact, fix, effect）。reason に反証の番号や時刻と理由を短く書く。effect は必要なら goal_not_reached, needed_help, detour, minor から選ぶ。screen_only は変えない。まとめ先や分割後も訂正を反映する。
+- keep で言い過ぎや誤りがある場合は、changes に訂正後の項目だけを書く（title, signature, observed, actor_view, root_cause, impact, fix, effect）。reason に反証の番号や時刻と理由を短く書く。effect は必要なら goal_not_reached, needed_help, left_wrong, detour, minor から選ぶ。left_wrong は間違い・抜けが直されないまま終わったもの。${LEFT_WRONG}候補が left_wrong なら、その後の書き直しと連絡を時系列の終わりまで追い、当てはまらなければ detour か minor に訂正する。screen_only は変えない。まとめ先や分割後も訂正を反映する。
 - drop: 指摘された出来事が記録で起きていない・設計どおりの確認の画面で人なら意味と進め方が分かる・下の「課題にしないもの」に当たる、のどれか。reason に、どれに当たるかと根拠を短く書く。原因が不明、影響や範囲が誇張という理由では落とさず、keep で訂正する。
 課題にしないもの:
 ${NOT_WORK_PROBLEMS}
@@ -461,7 +465,7 @@ const actionTypeOf = (s: ActorStepRecord) => (s.action && typeof s.action === "o
 
 /**
  * 重さを、effect と、挙げた手の数・記録で測った失った時間（課題の一覧と同じ lostIn）で決める。
- * high = 越えられなかった（その後の手が少ない）・人に頼んだ（頼む手がある）・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。
+ * high = 越えられなかった（その後の手が少ない）・人に頼んだ（頼む手がある）・間違いや抜けが残った（挙げたファイルがその後に書き直されていない）・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。
  * effect の主張が記録で確かめられないときは、数字だけで決める。
  */
 export function decideSeverity(f: Pick<Finding, "effect" | "work_process_kind" | "steps" | "actor" | "evidence">, record: TrialRecord): { severity: Finding["severity"]; detour: { steps: number; minutes: number }; basis: string } {
@@ -474,7 +478,7 @@ export function decideSeverity(f: Pick<Finding, "effect" | "work_process_kind" |
   const lastListed = Math.max(0, ...listed.filter((s) => s.actor === actor).map((s) => s.step));
   const unverified = (why: string) => `${f.effect}と書かれたが、${why}ので数字で決めた`;
   let effectNote = "";
-  if (f.effect === "goal_not_reached" || f.effect === "needed_help") {
+  if (f.effect === "goal_not_reached" || f.effect === "needed_help" || f.effect === "left_wrong") {
     if (!listed.length) {
       // 手が挙がっていないので確かめられない。重さは medium で止める（high にしない）。
       return { severity: "medium", detour, basis: `${f.effect}と書かれたが、手が挙がっておらず確かめられない（high にしない）` };
@@ -484,6 +488,11 @@ export function decideSeverity(f: Pick<Finding, "effect" | "work_process_kind" |
       const allowed = Math.max(3, Math.ceil(mine.length * 0.2));
       if (later <= allowed) return { severity: "high", detour, basis: `目的に届かなかった（最後の手のあと、同じ人の手は ${later} 手だけ）` };
       effectNote = unverified(`最後の手のあとも同じ人が ${later} 手動いている`);
+    } else if (f.effect === "left_wrong") {
+      const files = record.trace.productions.filter((p) => p.place.kind === "file" && p.status === "committed" && p.source.step !== undefined);
+      const redone = files.find((p) => !f.steps.includes(p.source.step!) && files.some((x) => f.steps.includes(x.source.step!) && x.place.object === p.place.object && x.source.step! < p.source.step!));
+      if (!redone) return { severity: "high", detour, basis: "間違い・抜けが直されないまま終わった（挙げたファイルは、その後に書き直されていない）" };
+      effectNote = unverified(`挙げたファイルが、その後の手 ${redone.source.step} で書き直されている`);
     } else {
       const after = mine.filter((s) => s.step > lastListed).slice(0, 3);
       const asked = [...listed.filter((s) => s.actor === actor), ...after].some((s) => ["say", "send_mail"].includes(actionTypeOf(s) ?? ""));

@@ -88,9 +88,9 @@ test("長い記録でも考え・入力値・失敗した操作をすべて残�
 
 // ---------- 重さ ----------
 
-/** 重さを決めるのに読む所だけの記録。書いた物は無い。 */
-const weight = (f: Pick<Finding, "effect" | "steps" | "actor">, steps: ActorStepRecord[]) =>
-  decideSeverity({ ...f, evidence: { facts: [], screenshots: [] } } as unknown as Finding, { steps, flow: { messages: [] }, trace: { people: [...new Set(steps.map((s) => s.actor))].map((id) => ({ id })), productions: [], exposures: [], segments: [], cases: [], until: steps.at(-1)!.t } } as unknown as TrialRecord);
+/** 重さを決めるのに読む所だけの記録。書いた物は productions に渡したものだけ。 */
+const weight = (f: Pick<Finding, "effect" | "steps" | "actor">, steps: ActorStepRecord[], productions: object[] = []) =>
+  decideSeverity({ ...f, evidence: { facts: [], screenshots: [] } } as unknown as Finding, { steps, flow: { messages: [] }, trace: { people: [...new Set(steps.map((s) => s.actor))].map((id) => ({ id })), productions, exposures: [], segments: [], cases: [], until: steps.at(-1)!.t } } as unknown as TrialRecord);
 
 /** tanaka の手が 1 分おきに 30 手ある記録（手 n は n 分）。 */
 const thirty = () => Array.from({ length: 30 }, (_, i) => st(i + 1, "tanaka", "click"));
@@ -131,6 +131,18 @@ test("decideSeverity: needed_help は、聞く・頼む操作（say / send_mail�
   withSay[9] = st(10, "tanaka", "say", { to: "sato", text: "教えて" });
   assert.equal(weight({ effect: "needed_help", steps: [8, 9], actor: "tanaka" }, withSay).severity, "high", "挙げた手のあと 3 手以内の say も数える");
   assert.equal(weight({ effect: "needed_help", steps: [3, 4], actor: "tanaka" }, thirty()).severity, "low", "頼む操作が無ければ、2 手の遠回りとして low");
+});
+
+test("decideSeverity: left_wrong は、挙げたファイルがその後に書き直されていないときだけ high", () => {
+  const steps = thirty();
+  const files = (...at: [number, string][]) => at.map(([step, object]) => ({ place: { kind: "file", object }, status: "committed", source: { step, facts: [] }, actor: "tanaka", text: "" }));
+  const left = (cited: number[], ...at: [number, string][]) => weight({ effect: "left_wrong", steps: cited, actor: "tanaka" }, steps, files(...at));
+  assert.equal(left([5], [5, "案内.md"], [20, "名簿.md"]).severity, "high", "その後も別の仕事をしていてよい");
+  const redone = left([5], [5, "案内.md"], [20, "案内.md"]);
+  assert.equal(redone.severity, "low");
+  assert.match(redone.basis, /手 20 で書き直されている/);
+  assert.equal(left([5, 20], [5, "案内.md"], [20, "案内.md"]).severity, "high", "最後の版も挙げている");
+  assert.equal(left([]).severity, "medium", "手が挙がっていなければ確かめられない");
 });
 
 test("buildWorkTimeline: 待ちや画面を見るだけの手は省き、失敗した手と欠勤は残す", () => {
@@ -455,6 +467,7 @@ test("judgeTrial: 重さは数字で決め直し（Judge の重さは残す）�
   assert.match(p, /手 #1 /);
   assert.match(p, /手 #40 /);
   assert.match(llm.calls[0].system, /effect は、その摩擦が仕事に与えたこと/);
+  assert.match(llm.calls[0].system, /left_wrong: .*後で困るはずという推測だけ、のどれかなら選ばない/);
   // 出力先を指定したときは、試行のフォルダーの judge.json を触らない
   assert.ok(!fs.existsSync(path.join(d, "judge.json")));
   assert.ok(fs.existsSync(path.join(out, path.basename(d), "judge.json")));
