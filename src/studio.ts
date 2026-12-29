@@ -1,7 +1,8 @@
 // worldsim studio: Run Artifact を読んで描く Web UI のローカルサーバー（Phase 2a）。
 // - 127.0.0.1 だけで待つ。起動のたびにランダムなトークンを作り、/api/* はトークンが無いと 401（画面の HTML・CSS・JS だけはトークン無しで返す）
 // - 読むだけの API: 一覧・Run・試行・画面の写真・World/Scenario の YAML・compare の結果
-// - 書く API（Run を始める・止める・analyze・compare を作る）は CLI を子のプロセスで走らせる。同時に走らせる Run / analyze は 1 本まで
+// - 書く API（Run・資料の読み取りを始める・止める、analyze・compare を作る）は CLI を子のプロセスで走らせる。同時に走らせる Run / 読み取り / analyze は 1 本まで
+// - 資料を受け取る・直す口は studio-intake.ts
 // - 形は docs/artifact-schema.md のとおり。UI はこれ以外を読まない
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
@@ -19,10 +20,12 @@ import { recordsOf } from "./core/trace-input.ts";
 import { buildWorkFlow, unopened, type WorkFlow } from "./core/work-flow.ts";
 import { projectName } from "./infra/compose.ts";
 import { removeProject } from "./infra/docker.ts";
+import { DEFAULT_BASE } from "./intake-store.ts";
 import { killTree } from "./kill.ts";
 import { actorTuning, createProvider } from "./llm/index.ts";
 import { listRuns } from "./mcp.ts";
 import { fsStore } from "./store-fs.ts";
+import { HttpError, intakeApi, statusOf } from "./studio-intake.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, "cli.js");
@@ -53,9 +56,11 @@ export interface StudioServer {
 
 interface Job {
   id: string;
-  kind: "run" | "analyze" | "compare";
+  kind: "run" | "analyze" | "compare" | "intake";
   label: string;
   run_id?: string;
+  /** 読み取っている取り込みの名前。 */
+  intake?: string;
   n?: number;
   args: string[];
   started: string;
@@ -66,15 +71,6 @@ interface Job {
   child: ChildProcess;
   /** 止める合図を送った。片付けが済むまで status は running のまま。 */
   stopping?: NodeJS.Timeout;
-}
-
-class HttpError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
 }
 
 const readText = (f: string): string | null => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null);
@@ -122,6 +118,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   const jobs = new Map<string, Job>();
   let jobSeq = 0;
   const stopTimeoutMs = o.stopTimeoutMs ?? 120_000;
+  const intakes = intakeApi(path.join(root, DEFAULT_BASE));
 
   /** いま claude を選ぶと使われる AI の名前（run_meta.json の llm_provider と同じ形）。使えなければ null。 */
   let claudeName: string | null = null;
@@ -228,6 +225,8 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
           clusters_high: an ? clusters.filter((c) => c.n > 0 && c.k / c.n >= 2 / 3 - 1e-9 && c.cause !== "simulation_artifact").length : null,
           running: running.has(r.id),
           stopped,
+          // 資料から作った職場の Run なら、その取り込みの名前
+          intake: readJson<{ name?: string }>(path.join(r.dir, "intake.json"))?.name ?? null,
           // 始めてから終わるまでの実時間。最後まで流れなかった Run には入れない（次の Run の目安にならない）
           wall_ms: whole ? ((sum ?? meta)?.wall_ms ?? null) : null,
           llm: first?.llm_provider === undefined ? null : first.llm_provider === claudeName ? "claude" : first.llm_provider,
@@ -235,7 +234,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         };
       })
       .sort((a, b) => b.mtime - a.mtime);
-    return { worlds: defs(worldsDir), scenarios: defs(scenariosDir), runs, jobs: [...jobs.values()].map(jobView) };
+    return { worlds: defs(worldsDir), scenarios: defs(scenariosDir), runs, intakes: intakes.list(), jobs: [...jobs.values()].map(jobView) };
   }
 
   function runView(id: string) {
@@ -387,17 +386,17 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   }
 
   function jobView(j: Job) {
-    return { id: j.id, kind: j.kind, label: j.label, run_id: j.run_id ?? null, n: j.n ?? null, started: j.started, ended: j.ended ?? null, status: j.status, exit_code: j.exit_code, stopping: Boolean(j.stopping), progress: progressOf(j), log_tail: tail(j.log) };
+    return { id: j.id, kind: j.kind, label: j.label, run_id: j.run_id ?? null, intake: j.intake ?? null, n: j.n ?? null, started: j.started, ended: j.ended ?? null, status: j.status, exit_code: j.exit_code, stopping: Boolean(j.stopping), progress: progressOf(j), log_tail: tail(j.log) };
   }
 
-  function startJob(kind: Job["kind"], label: string, args: string[], extra: { run_id?: string; n?: number; log: string }): Job {
-    if (kind !== "compare" && [...jobs.values()].some((j) => j.status === "running" && j.kind !== "compare")) throw new HttpError(409, "ほかの Run か analyze が走っている。終わるまで待つ");
+  function startJob(kind: Job["kind"], label: string, args: string[], extra: { run_id?: string; intake?: string; n?: number; log: string }): Job {
+    if (kind !== "compare" && [...jobs.values()].some((j) => j.status === "running" && j.kind !== "compare")) throw new HttpError(409, "ほかの Run・読み取り・analyze が走っている。終わるまで待つ");
     fs.mkdirSync(runsDir, { recursive: true });
     const id = `job-${++jobSeq}`;
     const logFile = path.join(runsDir, extra.log);
     const fd = fs.openSync(logFile, "w");
     const child = spawn(process.execPath, [CLI, ...args], { cwd: root, stdio: ["ignore", fd, fd, "ipc"], windowsHide: true });
-    const job: Job = { id, kind, label, run_id: extra.run_id, n: extra.n, args, started: new Date().toISOString(), status: "running", exit_code: null, log: logFile, child };
+    const job: Job = { id, kind, label, run_id: extra.run_id, intake: extra.intake, n: extra.n, args, started: new Date().toISOString(), status: "running", exit_code: null, log: logFile, child };
     fs.closeSync(fd);
     child.on("error", (e) => {
       job.status = "error";
@@ -421,8 +420,9 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     return job;
   }
 
-  /** 止めた Run の後始末。自分で終わった Run は、記録もコンテナも片付いている。 */
+  /** 止めた Run の後始末。自分で終わった Run は、記録もコンテナも片付いている。読み取りは、読み終えた控えが残るだけで、片付ける物が無い。 */
   async function cleanUp(job: Job): Promise<Job["status"]> {
+    if (job.kind === "intake") return job.exit_code === 0 ? "ok" : "stopped";
     const dir = path.join(runsDir, job.run_id!);
     const file = path.join(dir, "summary.json");
     const summary = readJson<{ stopped?: boolean }>(file);
@@ -439,9 +439,9 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   function stopJob(id: string): Job {
     const job = jobs.get(id);
     if (!job) throw new HttpError(404, "ジョブが無い");
-    if (job.kind !== "run") throw new HttpError(400, "止められるのは Run だけ");
+    if (job.kind !== "run" && job.kind !== "intake") throw new HttpError(400, "止められるのは Run と資料の読み取りだけ");
     if (job.status !== "running" || job.stopping) return job;
-    job.stopping = setTimeout(() => killTree(job.child), stopTimeoutMs);
+    job.stopping = setTimeout(() => killTree(job.child), job.kind === "intake" ? Math.min(stopTimeoutMs, 15_000) : stopTimeoutMs);
     // 合図が届かない（ちょうど終わった）ときは、exit が後を引き受ける
     job.child.send("stop", () => {});
     return job;
@@ -450,21 +450,36 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   const rel = (p: string) => path.relative(root, p).split(path.sep).join("/");
   const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
 
-  function startRun(body: Record<string, unknown>): Job {
+  /** 流す World と Scenario のファイル。worlds/・scenarios/ にある物か、資料から作った職場の 1 日。 */
+  function filesToRun(body: Record<string, unknown>): { world: string; scenario: string; label: string; stem: string } {
+    if (body.intake !== undefined) {
+      const name = String(body.intake), day = Number(body.day ?? 1);
+      return { ...intakes.placeFiles(name, day), label: `${name} × ${day}`, stem: "intake" };
+    }
     const world = safeId(body.world, "World");
     const scenario = safeId(body.scenario, "Scenario");
     const wf = defs(worldsDir).find((d) => d.id === world);
     const sf = defs(scenariosDir).find((d) => d.id === scenario);
     if (!wf) throw new HttpError(404, `World が無い: ${world}`);
     if (!sf) throw new HttpError(404, `Scenario が無い: ${scenario}`);
+    return { world: path.join(worldsDir, wf.file), scenario: path.join(scenariosDir, sf.file), label: `${world} × ${scenario}`, stem: scenario };
+  }
+
+  function startRun(body: Record<string, unknown>): Job {
+    const files = filesToRun(body);
     const n = Number(body.n ?? 1);
     if (!Number.isInteger(n) || n < 1 || n > 5) throw new HttpError(400, "N は 1〜5");
     const llm = String(body.llm ?? "scripted");
     if (llm !== "scripted" && llm !== "claude") throw new HttpError(400, "llm は scripted か claude");
-    const runId = `ui-${scenario}-${stamp()}`;
+    const runId = `ui-${files.stem}-${stamp()}`;
     const out = path.join(runsDir, runId);
-    const args = ["run", "--world", path.join(worldsDir, wf.file), "--scenario", path.join(scenariosDir, sf.file), "--out", out, "--runs", String(n), "--llm", llm];
-    return startJob("run", `Run ${world} × ${scenario} × N=${n} (${llm})`, args, { run_id: runId, n, log: `${runId}.log` });
+    const args = ["run", "--world", files.world, "--scenario", files.scenario, "--out", out, "--runs", String(n), "--llm", llm];
+    return startJob("run", `Run ${files.label} × N=${n} (${llm})`, args, { run_id: runId, n, log: `${runId}.log` });
+  }
+
+  /** 資料を読んで職場を作る。続きからも同じ。 */
+  function startIntake(name: string): Job {
+    return startJob("intake", `Intake ${name}`, intakes.startArgs(name), { intake: name, log: `intake-${stamp()}.log` });
   }
 
   function startAnalyze(body: Record<string, unknown>): Job {
@@ -552,6 +567,12 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         if (!d) throw new HttpError(404, "無い");
         return sendJson(res, 200, { id: d.id, path: `${a2}s/${d.file}`, yaml: fs.readFileSync(path.join(dir, d.file), "utf8") });
       }
+      if (a1 === "intake" && a2 && !a3) return sendJson(res, 200, intakes.view(a2));
+      if (a1 === "intake" && a2 && a3 === "text" && a4 && !a5) return sendJson(res, 200, { text: intakes.text(a2, a4) });
+      if (a1 === "intake" && a2 && a3 === "yaml" && !a4) {
+        const f = intakes.placeFiles(a2, Number(url.searchParams.get("day") ?? 1));
+        return sendJson(res, 200, { world: readText(f.world), scenario: readText(f.scenario) });
+      }
       if (a1 === "run" && a2 && !a3) return sendJson(res, 200, runView(a2));
       if (a1 === "run" && a2 && a3 === "trial" && a4 && !a5) return sendJson(res, 200, trialView(a2, a4));
       if (a1 === "run" && a2 && a3 === "trial" && a4 && a5 === "shot" && parts[6]) {
@@ -569,7 +590,18 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         return sendJson(res, 200, jobView(j));
       }
     } else {
+      if (a1 === "intake" && a2 && a3 === "file" && !a4) return sendJson(res, 201, await intakes.receive(a2, url.searchParams.get("path") ?? "", req));
       const body = await readBody(req);
+      if (a1 === "intake" && !a2) return sendJson(res, 201, intakes.create());
+      if (a1 === "intake" && a2 && a3 && !a4) {
+        if (a3 === "start") return sendJson(res, 202, jobView(startIntake(a2)));
+        if (a3 === "prepare") return sendJson(res, 200, await intakes.prepare(a2));
+        if (a3 === "remove") {
+          intakes.remove(a2, body.title);
+          return sendJson(res, 200, await intakes.prepare(a2));
+        }
+        return sendJson(res, 200, await intakes.edit(a2, a3, body));
+      }
       if (a1 === "run" && !a2) return sendJson(res, 202, jobView(startRun(body)));
       if (a1 === "job" && a2 && a3 === "stop" && !a4) return sendJson(res, 202, jobView(stopJob(a2)));
       if (a1 === "analyze" && !a2) return sendJson(res, 202, jobView(startAnalyze(body)));
@@ -580,7 +612,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
-      const status = e instanceof HttpError ? e.status : 500;
+      const status = statusOf(e);
       if (status === 500) console.error(e);
       if (res.headersSent) return res.end();
       sendJson(res, status, { error: e instanceof Error ? e.message : String(e) });
