@@ -173,6 +173,7 @@ test("上限で止まった 1 日は、止まった所と届かなかった出�
 
   const judge = new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }], "burden-find": [{ burdens: [] }] });
   const a = await analyzeRunStore(store, { parts, judge: () => ({ llm: judge, model: "scripted" }) });
+  assert.match(judge.calls.find((c) => c.actorId.startsWith("judge"))!.prompt, /途中で打ち切られた[^\n]*\nまだ届いていない予定の出来事: 09:40「直した版」/);
   assert.deepEqual(a.aggregate.cuts, [{ trial: 1, at, stop_reason: "limit:max_llm_calls", ...r.metrics.cut }]);
   assert.deepEqual(a.aggregate.goals[0], { name: "依頼を出した", reached: 0, n: 1, rate: 0, cut: 1 });
   assert.match(store.readText("digest.md")!, /依頼を出した 1 回中 0 回（1 回は途中で止まり、分からない）/);
