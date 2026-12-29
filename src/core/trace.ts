@@ -1,4 +1,4 @@
-import { capture, recordsOf, type TraceInput } from "./trace-input.ts";
+import { capture, clean, DISTINCT_CHARS, recordsOf, shownRows, type TraceInput } from "./trace-input.ts";
 import { segments } from "./trace-segments.ts";
 import type { Pace } from "./pace.ts";
 import type { RecordStore } from "./store.ts";
@@ -119,14 +119,11 @@ export interface WorkTrace {
   gaps: { actor?: string; from: number; to: number; what: string; step?: number }[];
 }
 
-const clean = (s: string) => s.normalize("NFKC").replace(/[\s\p{P}]/gu, "");
 const earlier = (a: Entry, b: Entry) => a.t < b.t || (a.t === b.t && a.order < b.order);
 const same = (a: Place, b: Place) => a.kind === b.kind && a.object === b.object;
 const comparable = (p: Production, e: Exposure) => p.place.kind !== e.place.kind || same(p.place, e.place);
 const distinct = (s: string) => /[^\p{N}\s\p{P}\p{S}]/u.test(s) && !/^\d+[\p{L}]{0,3}$/u.test(s);
-const rows = (s: string) => s.split("\n")
-  .filter(l => !/^\s*- (option|textbox|combobox|button)\b|…\(.*省略/.test(l))
-  .map(l => clean(l.replace(/ \[ref=[^\]]+\]/g, "").replace(/^\s*- (?:text|paragraph|generic|link|strong):? /, "")));
+const rows = (e: Exposure) => e.place.kind === "app" ? shownRows(e.text) : e.text.split("\n").map(clean);
 
 /** 数値を含む識別子・日付・単位付きの値は候補の絞り込みだけに使う。 */
 function atoms(s: string) {
@@ -136,18 +133,26 @@ function atoms(s: string) {
 function connect(trace: WorkTrace) {
   const shown = trace.exposures.filter(e => e.place.kind !== "observation");
   const writes = trace.productions.filter(p => p.status === "committed");
-  const content = shown.map(e => ({ e, lines: rows(e.text), atoms: atoms(e.text) }));
+  const content = shown.map(e => {
+    const lines = rows(e);
+    return { e, lines, body: lines.join(""), atoms: atoms(e.text) };
+  });
   for (const p of writes) {
     const v = clean(p.text);
     const choice = p.value?.kind === "choice";
-    const exact = content.filter(({ lines }) => !choice && distinct(v) && lines.some(l =>
-      v.length >= 12 ? l.includes(v) : v.length >= 6 && p.place.field && l === clean(p.place.field) + v)).map(x => x.e);
+    // 途中で改行した文や、中にリンクのある文は、画面では何行にも分かれる。
+    const parts = p.text.split("\n").map(clean).filter(l => l.length >= 6);
+    const exact = content.filter(({ lines, body }) => !choice && distinct(v) && (v.length >= DISTINCT_CHARS
+      ? (parts.length ? parts : [v]).every(l => body.includes(l))
+      : v.length >= 6 && p.place.field && lines.includes(clean(p.place.field) + v))).map(x => x.e);
     const common = new Set(exact.map(x => x.place.object)).size >= 3;
     const duplicates = writes.filter(x => x !== p && clean(x.text) === v && (!p.source.step || p.source.step !== x.source.step));
     const overwritten = choice && writes.find(x => earlier(p, x) && same(x.place, p.place) && x.place.field === p.place.field);
     const keys = [...atoms(p.text)].filter(k => writes.filter(w => w.text.normalize("NFKC").includes(k)).length === 1);
     for (const { e, lines, atoms: seen } of content) {
-      if (!earlier(p, e) || !comparable(p, e) || (overwritten && earlier(overwritten, e))) continue;
+      if (!earlier(p, e) || (overwritten && earlier(overwritten, e))) continue;
+      // 書いた文は、一覧や別の URL で開いた同じ物にも出る。文がそのまま一致するときだけ、画面の違いを問わない。
+      if (!comparable(p, e) && !(p.place.kind === "app" && exact.includes(e))) continue;
       let match: Match | undefined;
       if (e.origin === p.id) match = { by: "id" };
       else if (e.origin && same(p.place, e.place)) continue;
@@ -171,7 +176,7 @@ function connect(trace: WorkTrace) {
       trace.copies.push({ seen: original.id, written: p.id, chars: 0, match: { by: "file_copy" } });
       continue;
     }
-    if (v.length < 12 || common || duplicates.some(x => x.actor === p.actor && earlier(x, p))) continue;
+    if (v.length < DISTINCT_CHARS || common || duplicates.some(x => x.actor === p.actor && earlier(x, p))) continue;
     const candidates = previous.filter(e => exact.includes(e) && !writes.some(x => x.actor === p.actor && x.id === e.origin)
       && (e.place.kind !== p.place.kind || !p.place.field));
     if (new Set(candidates.map(x => x.place.object)).size === 1) {
