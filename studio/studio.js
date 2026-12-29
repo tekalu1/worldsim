@@ -1019,21 +1019,22 @@ function decisionHtml(d) {
 const rowTitle = (f) => (f.b ? f.b.title : f.a.title);
 const rowCause = (f) => (f.b || f.a).cause;
 
-/* --- 天秤: 手間と疲れの重い方へ傾く。横に、効いた順の理由と両側の値 --- */
+/* --- 天秤: 手間と疲れの重い方へ傾く。横に、効いた順の理由（押すと中身）と、数えた両側の値 --- */
 const WEIGH = {
   read: ['読む時間', 'i-eye'], type: ['書く時間', 'i-type'], copy: ['書き写す時間', 'i-copy'], operate: ['操作する時間', 'i-click'], speak: ['話す時間', 'i-say'], away: ['席を離れる時間', 'k-walk'],
   stretch: ['続けて働いた時間', 'i-wait'], late: ['18 時を過ぎた仕事', 'k-late'], long_day: ['1 日の長さ', 'k-strain'], interrupt: ['仕事の途中で届いた連絡', 'i-mail'], due: ['締め切り', 'i-flag'],
 };
 function weighHtml(b) {
   const heavy = b.verdict === 'a' ? 'A' : b.verdict === 'b' ? 'B' : null, deg = heavy ? (heavy === 'A' ? -9 : 9) : 0;
-  const text = heavy ? heavy + ' のほうが重い' : b.verdict === 'same' ? '重さに差は無い' : '差があるとは言えない';
+  const text = heavy ? heavy + ' のほうが重い' : b.verdict === 'same' ? '重さに差は無い' : b.verdict === 'unchecked' ? '重さは見比べていない' : '差があるとは言えない';
   const pan = (x, n) => '<g class="pan" style="transform-origin:' + x + 'px 52px"><path' + (heavy === n ? ' class="heavy"' : '') + ' d="M' + x + ' 52l-34 62h68zM' + (x - 40) + ' 114h80a40 22 0 0 1-80 0"/><text x="' + x + '" y="106">' + n + '</text></g>';
   const top = Math.max(0, ...b.rows.map((r) => r.share || 0));
   const val = (v, r) => (r.unit === 'min' ? (r.share && v < 10 && Math.round(r.a) === Math.round(r.b) ? Math.round(v * 10) / 10 + ' 分' : minTxt(v)) : Math.round(v * 10) / 10 + (r.of === 'due' ? ' つ' : ' 回'));
   const rows = b.rows.map((r, i) => '<div class="wr' + (top && !r.share ? ' off' : '') + '">' + si(WEIGH[r.of][1], '') + '<span class="nm">' + WEIGH[r.of][0] + '</span><span class="a">' + val(r.a, r) + '</span><span class="ar">' + si('i-jump', '') + '</span><span class="bv">' + val(r.b, r) + '</span><span class="bw">' +
     (r.share >= 0.01 ? '<div class="b" role="img" aria-label="影響 ' + Math.round(r.share * 100) + '%" style="width:' + ((r.share / top) * 100).toFixed(1) + '%;--i:' + i + '"></div>' : '') + '</span></div>').join('');
-  return '<div class="weigh"><div class="scale" style="--deg:' + deg + 'deg"><svg viewBox="0 0 320 200" role="img" aria-label="' + text + '"><path d="M160 40v140M120 182h80"/><g class="beam"><path d="M66 52L160 44l94 8"/>' + pan(66, 'A') + pan(254, 'B') + '</g><circle cx="160" cy="44" r="5"/></svg><div class="vd">' + text + '</div></div>' +
-    (rows ? '<div><div class="wr h"><span></span><span></span><span>A</span><span></span><span>B</span><span>' + (top ? '影響' : '') + '</span></div>' + rows + '</div>' : '') + '</div>';
+  return '<div class="weigh"><div class="scale" style="--deg:' + deg + 'deg"><svg viewBox="0 0 320 200" role="img" aria-label="' + text + '"><path d="M160 40v140M120 182h80"/><g class="beam"><path d="M66 52L160 44l94 8"/>' + pan(66, 'A') + pan(254, 'B') + '</g><circle cx="160" cy="44" r="5"/></svg><div class="vd">' + text + '</div></div><div>' +
+    (heavy ? b.reasons : []).map((r) => '<details class="wy"><summary>' + si('i-warn', 'c-keep') + esc(r.title) + '</summary>' + esc(r.text) + '</details>').join('') +
+    (rows ? '<div class="wr h"><span></span><span></span><span>A</span><span></span><span>B</span><span>' + (top ? '影響' : '') + '</span></div>' + rows : '') + '</div></div>';
 }
 /** 同じ人の 1 日を、A と B で上下に並べる。どちらも、記録のある最初の回。疲れの高い人から並べる */
 function twoDays(cm) {

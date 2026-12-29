@@ -439,7 +439,7 @@ fs.writeFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), JSON.stri
     wj(path.join(fx3.runsDir, `compare-fx-issues-vs-${name}`, "compare.json"), {
       a: "fx-issues", b: name, match: { method: "cause" }, metrics: [], goals: [], recheck: null,
       frictions: [{ status: "unchecked", a: c, b: c, delta: 0 }],
-      burden: { verdict, p: 0.01, rows: verdict === "unclear" ? rows.map(({ share, ...r }) => r) : rows, reasons: [] },
+      burden: { verdict, rows: verdict === "unclear" ? rows.map(({ share, ...r }) => r) : rows, reasons: verdict === "unclear" ? [] : [{ title: "同じ数を 2 か所に書く", text: "控えと一覧の両方に、同じ数を書き写す。", quotes: ["控えにも書く"], counts: ["copy"] }], asked: null },
     });
   }
 }
@@ -636,7 +636,7 @@ async function passIssues(theme) {
       await page.selectOption("#selB", name);
       await page.waitForFunction((w) => { const e = document.querySelector("#cmpBody .scale .vd"); return e && e.textContent === w; }, want);
       const n = (sel) => page.locator("#cmpBody " + sel).count();
-      eq(`天秤: ${want}`, [await page.locator("#cmpBody .scale").evaluate((e) => e.style.getPropertyValue("--deg")), await n(".scale .heavy"), await n(".wr:not(.h)"), await n(".wr .b")], [deg, deg === "0deg" ? 0 : 1, 3, deg === "0deg" ? 0 : 2]);
+      eq(`天秤: ${want}`, [await page.locator("#cmpBody .scale").evaluate((e) => e.style.getPropertyValue("--deg")), await n(".scale .heavy"), await n(".wr:not(.h)"), await n(".wr .b"), await n(".wy")], [deg, deg === "0deg" ? 0 : 1, 3, deg === "0deg" ? 0 : 2, deg === "0deg" ? 0 : 1]);
     }
     const who = page.locator("#cmpBody [data-who]");
     await who.nth(1).click();
