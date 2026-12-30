@@ -616,17 +616,30 @@ async function makeDay(desk: Desk, today: Job[], many: boolean, was?: Place): Pr
   };
   sent("組み立てる", [...new Set(use.pages.map((p) => p.source.id))], input.sources.reduce((n, s) => n + s.text.length, 0) + input.claims.reduce((n, c) => n + c.text.length + c.quotes.join("").length, 0));
   const names = { fakes: Object.values(readObject<Record<string, string>>(path.join(desk.dir, "names.json")) ?? {}), written: [...pages, ...usable].flatMap((x) => mask(x.text).split("\n")) };
-  let made!: ReturnType<typeof assemble>;
+  const drafts: { draft: Draft; made: ReturnType<typeof assemble>; violations: Awaited<ReturnType<typeof checkPlacements>> }[] = [];
   // 渡していない実在の名前を、AI が自分の知識で書くことがある。資料の名前と同じように替える
-  const draft = eachText(await buildOffice(llm, input, account, async (d) => {
+  await buildOffice(llm, input, account, async (d) => {
     // AI が考えた名前が、資料の実在の名前と同じことがある。そのまま替えると、その人の架空の名前になり、別の人が 1 人に重なる
     const real = [...d.people.map((p) => p.name), ...d.events.map((e) => e.sender_name)].find((n) => mask(n) !== n);
     if (real) throw new Error(`名前「${real}」は使えない。資料に出てくる名前か、ほかの名前にする`);
     const masked = eachText(d, mask);
+    const made = assemble(masked, papers, names, was, candidate);
     const violations = await checkPlacements(llm, { ...masked, sources: input.sources, jobs: input.jobs, later: masked.jobs.filter((j) => j.later).map((j) => j.id), claims: input.claims }, account);
-    if (violations.length) throw new Error(`置いた日付・時刻が資料と食い違う: ${violations.map((v) => `${v.key}（${v.reason}${v.quotes.length ? `。引用: ${v.quotes.join(" / ")}` : ""}）`).join("、")}。時刻か日付を直す。どう置いても合わせられないときだけ、その項目の guess に合わせられない理由を書く`);
-    made = assemble(masked, papers, names, was, candidate);
-  }), mask);
+    drafts.push({ draft: masked, made, violations });
+    if (violations.length && drafts.length < 3) throw new Error(`置いた日付・時刻が資料と食い違う: ${violations.map((v) => `${v.key}（${v.reason}${v.quotes.length ? `。引用: ${v.quotes.join(" / ")}` : ""}）`).join("、")}。時刻か日付を直す。どう置いても合わせられないときだけ、その項目の guess に合わせられない理由を書く`);
+  }).catch((e) => {
+    // 後の返事が壊れていても、組み立てと照合を済ませた候補だけは使える。
+    if (!(e instanceof NoAnswerError) || !drafts.length) throw e;
+  });
+  const best = drafts.sort((a, b) => a.violations.length - b.violations.length)[0];
+  const { draft } = best;
+  let made = best.made;
+  // 並べ替えや留守の除外で添字が変わるので、下書きの根拠そのものに結び付ける。
+  const reasons = new Map<Ground, string>();
+  for (const { key, reason } of best.violations) {
+    const g = key === "date" || key === "start" || key === "stop" ? draft[key] : draft.events[Number(key.slice(6))].time;
+    reasons.set(g, (reasons.get(g) ?? "資料と合わせられなかった。") + mask(reason) + "。");
+  }
 
   // 事実と言えるのは、確かめた引用だけから言える項目
   const facts = new Map(usable.filter((c) => c.status === "fact").map((c) => [c.id, c]));
@@ -646,6 +659,11 @@ async function makeDay(desk: Desk, today: Job[], many: boolean, was?: Place): Pr
   for (const [k, text] of Object.entries(items)) {
     const g = grounds[k];
     if (g) {
+      const why = reasons.get(g);
+      if (why) {
+        basis[k] = { text, status: "guess", from: g.from, why, by: "ai" };
+        continue;
+      }
       const fact = g.given || ok.get(text) === true;
       basis[k] = fact ? { text, status: "fact", from: g.given ? g.from : g.from.filter((id) => facts.has(id)), by: "ai" } : { text, status: "guess", from: g.from, why: g.guess || (g.from.length ? "元の文だけからは言えない" : ""), by: "ai" };
     } else if (was?.basis[k]) basis[k] = { ...was.basis[k], text };
@@ -698,7 +716,7 @@ function finish(desk: Desk, place: Place, jobs: Job[], old: PaperReport | undefi
       })),
       ...days.flatMap((s, n) => {
         const k = `${dayKey(n)}date`;
-        return guess(k) && (days.length > 1 || s.date !== DEFAULT_DATE || (basis[k]?.from.length ?? 0) > 0) ? [{ path: k, text: `仕事の日 ${s.date}`, ask: `仕事の日は ${s.date}（${weekdayOf(s.date ?? DEFAULT_DATE)}）で合っていますか。` }] : [];
+        return guess(k) && (days.length > 1 || s.date !== DEFAULT_DATE || basis[k].from.length || basis[k].why?.startsWith("資料と合わせられなかった")) ? [{ path: k, text: `仕事の日 ${s.date}`, ask: `仕事の日は ${s.date}（${weekdayOf(s.date ?? DEFAULT_DATE)}）で合っていますか。` }] : [];
       }),
       ...files.flatMap((f, i) => (guess(`services.${SHARED}.files[${i}]`) ? [{ path: `services.${SHARED}.files[${i}]`, file: f.path, text: `書類「${f.path}」`, ask: `「${f.path}」にあたる書類は、実際にありますか。どんな欄がありますか。` }] : [])),
       ...world.actors.flatMap((a, i) => [{ k: "goal", text: a.goal }, ...a.initial_knowledge.map((text, n) => ({ k: `initial_knowledge[${n}]`, text }))].filter((x) => x.k === "goal" || x.text.startsWith(DUTY)).flatMap(({ k, text }) => (guess(`actors[${i}].${k}`) ? [{ path: `actors[${i}].${k}`, actor: a.id, text: `${a.name}の仕事の中身`, ask: `${a.name}の仕事は「${text.replace(DUTY, "")}」で合っていますか。` }] : []))),
