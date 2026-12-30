@@ -492,6 +492,12 @@ test("AI が 1 日を見て挙げた負担は、測った量を大きさにし�
   const [found] = await findBurdens([records[0].work!], new ScriptedProvider({ "burden-find": [{ burdens: [said] }] }), () => {});
   const over = (kind: "effort" | "strain") => find(records, { ...NONE, burdens: [{ ...found, kind, trial: 1 }] }).filter((i) => i.title === said.title).map((i) => i.trials);
   assert.deepEqual([over("effort"), over("strain")], [[[1, 2]], []]);
+  // もう挙げた課題が、その回を挙げていなければ、その回の話を添えない（並ぶ根拠は、ほかの回の物になる）
+  const twice = (no: number, times: number) => trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", list("申請書", 5)), write("台帳", list("台帳", times))] }, no);
+  const pair = [await twice(1, 5), await wrote(2, 5)];
+  const [copied] = await findBurdens([pair[0].work!], new ScriptedProvider({ "burden-find": [{ burdens: [{ ...said, count: "見て写す時間" }] }] }), () => {});
+  const notes = (no: number) => find(pair, { ...NONE, burdens: [{ ...copied, trial: no }] }).map((i) => [i.title, i.trials, i.note?.trial]);
+  assert.deepEqual([notes(1), notes(2)], [[[own.title, [1], 1]], [[own.title, [1], undefined]]]);
   // 引用が席を離れてした仕事の名前なら、書類にせず、時刻の順に並べる。書き終えた時刻に始まれば、書いた物の後
   const [day] = records;
   const { t } = day.trace.productions.find((p) => p.place.kind === "file")!;
