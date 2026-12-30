@@ -578,7 +578,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   const out = o.out(A.aggregate.run_id, B.aggregate.run_id, requested === "llm" ? "" : `-${requested}`);
   writeJson(out, "compare.json", res);
   if (recheck) {
-    const trial = (stores: RecordStore[], checks: TrialRecheck[]) => checks.map((c, i) => ({ trial: stores[i].label.split(/[\\/]/).filter(Boolean).pop(), ...c }));
+    const trial = (stores: RecordStore[], checks: TrialRecheck[]) => checks.map((c, i) => ({ trial: stores[i].label.split(/[\\/]/).filter(Boolean).pop(), ...c, results: c.results.map(({ near: _, ...r }) => r) }));
     writeJson(out, "recheck.json", { issues: listed.map((f, i) => ({ key: `r${i}`, title: (f.a ?? f.b)!.title })), a: trial(trialsA, checksA), b: trial(trialsB, checksB) });
   }
   out.write("compare.md", renderCompare(res, A.aggregate, B.aggregate));
