@@ -585,9 +585,15 @@ const named = (rv, v) => (typeof v === 'string' ? personOf(rv, v).name : Array.i
 const whoHtml = (rv, id) => si('i-person', '') + '<span>' + esc(personOf(rv, id).name) + '</span>';
 /** 人の役目。困っている人と聞く相手を、名前の前の印と言葉で分ける。一覧の行は印だけ */
 const ROLE = { hurt: ['k-hurt', '困っている人'], ask: ['k-askto', '聞く相手'] };
-const roleHead = (role, name) => '<svg class="i" aria-hidden="true"><use href="#' + ROLE[role][0] + '"/></svg><span class="rl-w">' + ROLE[role][1] + '</span><span class="nw">' + esc(name) + '</span>';
+const roleSuffix = (role) => role ? '（' + role + '）' : '';
+const roleHead = (role, nameHtml) => '<svg class="i" aria-hidden="true"><use href="#' + ROLE[role][0] + '"/></svg><span class="rl-w">' + ROLE[role][1] + '</span><span class="nw">' + nameHtml + '</span>';
 const hurtHtml = (rv, id) => si(ROLE.hurt[0], '', ROLE.hurt[1]) + '<span>' + esc(personOf(rv, id).name) + '</span>';
-const whoHead = (rv, id) => { const p = personOf(rv, id); return '<div class="who-h">' + roleHead('ask', p.name) + '<small>' + esc(p.role) + '</small></div>'; };
+const whoHead = (rv, id, list = false) => {
+  const p = personOf(rv, id), name = esc(p.name), role = roleSuffix(p.role);
+  const who = (list ? '<b>' + name + '</b>' : name) + (role ? '<small>' + esc(role) + '</small>' : '');
+  return list ? '<span class="to">' + si(ROLE.ask[0], '') + '<span>' + ROLE.ask[1] + ' ' + who + '</span></span>'
+    : '<div class="who-h">' + roleHead('ask', who) + '</div>';
+};
 /** 同じ人への同じ問いは 1 つだけ */
 const once = (asks) => asks.filter((a, i) => asks.findIndex((b) => b.to === a.to && b.text === a.text) === i);
 const askGroups = (asks) => [...asks.reduce((g, a) => g.set(a.to, [...(g.get(a.to) || []), a]), new Map())];
@@ -664,7 +670,7 @@ function jobsHtml(cases, dues, from, to) {
 }
 
 /* --- 根拠の絵。Evidence の種類ごとに 1 つ --- */
-const figTop = (rv, id, size) => '<div class="fig-top">' + roleHead('hurt', personOf(rv, id).name) + '<span class="big">' + size + '</span></div>';
+const figTop = (rv, id, size) => '<div class="fig-top">' + roleHead('hurt', esc(personOf(rv, id).name)) + '<span class="big">' + size + '</span></div>';
 /** 絵の右上の大きさ。1 分に満たない時間は出さない */
 const figSize = (rv, is, text) => (text || !/^min/.test(is.size.unit) || spentTxt(is.size.value) ? sizeHtml(rv, is, text) : '');
 /** 書類の絵から開く書類。絵の中の順 */
@@ -1104,9 +1110,9 @@ const allAsks = (rv) => issueView(rv).issues.flatMap((is, i) => once(is.asks).ma
 const askIssues = (asks) => [...asks.reduce((g, a) => g.set(a.is, [...(g.get(a.is) || []), a]), new Map())];
 /** 課題 1 つと、その質問。相手は左、質問は右 */
 const askBlock = (rv, is, list) => '<div class="ask-g" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!(state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id) + '">' + noHtml(list[0].no) + kindTag(is.kind) + '<span class="nm">' + esc(is.title) + guessMark(is) + '</span>' +
-  askGroups(list).map(([to, l]) => { const p = personOf(rv, to); return '<span class="to">' + si(ROLE.ask[0], '') + '<span>' + ROLE.ask[1] + ' <b>' + esc(p.name) + '</b>' + (p.role ? ' <small>' + esc(p.role) + '</small>' : '') + '</span></span><span class="qs">' + l.map((a) => '<span>' + esc(a.text) + '</span>').join('') + '</span>'; }).join('') + '</div>';
+  askGroups(list).map(([to, l]) => whoHead(rv, to, true) + '<span class="qs">' + l.map((a) => '<span>' + esc(a.text) + '</span>').join('') + '</span>').join('') + '</div>';
 /** 人ごとの質問を、そのまま貼れる文字にする。質問は、課題の題の下に並べる。同じ人への同じ問いは、初めの課題にだけ付ける */
-const asksText = (rv, asks) => askGroups(once(asks)).map(([to, list]) => { const p = personOf(rv, to); return p.name + (p.role ? '（' + p.role + '）' : '') + '\n' + askIssues(list).map(([is, l]) => l[0].no + '. ' + is.title + '\n' + l.map((a) => '- ' + a.text).join('\n')).join('\n'); }).join('\n\n');
+const asksText = (rv, asks) => askGroups(once(asks)).map(([to, list]) => { const p = personOf(rv, to); return p.name + roleSuffix(p.role) + '\n' + askIssues(list).map(([is, l]) => l[0].no + '. ' + is.title + '\n' + l.map((a) => '- ' + a.text).join('\n')).join('\n'); }).join('\n\n');
 /** 今見えている質問。相手を選んでいれば、その人の分だけ */
 const shownAsks = (rv) => allAsks(rv).filter((a) => state.askTo === 'all' || a.to === state.askTo);
 
@@ -2368,7 +2374,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ================= init ================= */
-intake = window.studioIntake({ $, esc, si, api, state, small, parseTc, fmtM, minTxt, hlYaml, headsW, gridHtml, rulerHtml, loadIndex, loadRun, missed, runCache, runEntry, curTrial, usualWall, openRun, setMode, pickTrial, doRun, startJob, stopJob: stopRun, TOKEN, stopPlaying: () => setPlaying(false), redraw: () => keepFocus(renderAll) });
+intake = window.studioIntake({ $, esc, roleSuffix, si, api, state, small, parseTc, fmtM, minTxt, hlYaml, headsW, gridHtml, rulerHtml, loadIndex, loadRun, missed, runCache, runEntry, curTrial, usualWall, openRun, setMode, pickTrial, doRun, startJob, stopJob: stopRun, TOKEN, stopPlaying: () => setPlaying(false), redraw: () => keepFocus(renderAll) });
 async function init() {
   let th = Q.get('theme');
   if (th !== 'light' && th !== 'dark') { try { th = localStorage.getItem('worldsim-theme'); } catch (_) { th = null; } }
