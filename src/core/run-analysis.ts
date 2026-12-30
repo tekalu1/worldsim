@@ -2,7 +2,7 @@
 import { analyzeStore, cutText, type Cut, type Metrics } from "./analyze.ts";
 import { burdenLines, summarizeBurden, type BurdenSummary } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
-import { incomplete, judgeRun, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
+import { incomplete, judgeRun, scenarioOf, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
 import { CAUSE_TEXT, causeText, ISSUE_KIND_TEXT, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
 import { readTrial, type TrialRecord } from "./issue-finds.ts";
 import type { PaperReport } from "./intake.ts";
@@ -62,6 +62,9 @@ export interface RunAnalysis<S extends SpecsSummary | Omit<SpecsSummary, "llm"> 
   /** 画面と書き出しに出す課題・決まりの迷い・人ごとの 1 日。 */
   issues?: IssueView;
   specs: S | null;
+  /** この分析にかかった時間（ミリ秒）と、その中で判定した試行の数。 */
+  wall_ms?: number;
+  judged?: number;
 }
 
 const round = (n: number, d = 3) => Math.round(n * 10 ** d) / 10 ** d;
@@ -149,16 +152,49 @@ export interface AnalyzeStoreOptions extends Omit<JudgeOptions, "outStore"> {
   match?: (paper: PaperReport, issues: { id: string; title: string; note?: string }[]) => Promise<{ trouble: string; issue: string | null }[]>;
   /** 再現の手順を作る段。省くと作らない。 */
   specs?: (judgement: RunJudgement) => Promise<SpecsSummary | null>;
+  /** 済んだ数と、全部の数: 試行ごとの判定・1 日ごとのまとめ・資料との照らし合わせ。 */
+  onProgress?: (steps: { done: number; total: number }) => void;
   log?: (m: string) => void;
 }
 
+/** 止めた直後は、終わりきっていない AI の処理が一時フォルダーを使っていて、片付けられないことがある。 */
+const quietly = (f: () => void) => {
+  try {
+    f();
+  } catch {
+    /* 次の片付けに任せる */
+  }
+};
+
 /** Run を分析して analysis.json・digest.md を書く。 */
 export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions): Promise<RunAnalysis> {
-  const trials = trialStores(store);
+  const t0 = Date.now(), trials = trialStores(store);
   if (!trials.length) throw new Error(`試行の記録が無い: ${store.label}`);
   const ms = trials.map((t) => analyzeStore(t));
+  const matching = Boolean(o.match && readJson(store, "intake.json"));
+  const steps = { done: 0, total: trials.length + new Set(trials.map(scenarioOf)).size + (matching ? 1 : 0) };
+  const step = (n = 1) => {
+    steps.done += n;
+    o.onProgress?.({ ...steps });
+  };
+  step(0);
   const written = o.rejudge ? undefined : readJson<RunJudgement>(store, "judge.json");
-  const j = written && !incomplete(written, trials.length) ? written : await judgeRun(store, { ...o, ...o.judge() });
+  let judged = 0, j: RunJudgement;
+  if (written && !incomplete(written, trials.length)) {
+    j = written;
+    step(steps.total - (matching ? 1 : 0));
+  } else {
+    const { llm, model } = o.judge();
+    try {
+      j = await judgeRun(store, { ...o, llm, model, onStep: (fresh) => {
+        if (fresh) judged++;
+        step();
+      } });
+    } catch (e) {
+      if (o.signal?.aborted) quietly(() => llm.dispose?.());
+      throw e;
+    }
+  }
   const sp = o.specs ? await o.specs(j) : null;
   const runId = store.label.split(/[\\/]/).filter(Boolean).pop() ?? store.label;
   const doubts = o.doubts ? await o.doubts() : readJson<DoubtReport<RuleText>>(store, "doubts.json");
@@ -169,12 +205,15 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
     const { issues } = buildIssues(records, j, doubts);
     const matches = await o.match(paper, issues.map((i) => ({ id: i.id, title: i.title, note: i.note?.text })));
     // 番号は並べ直すと変わるので、題で覚える
+    o.signal?.throwIfAborted();
     paper = { ...paper, matches: matches.map((m) => ({ ...m, issue: issues.find((i) => i.id === m.issue)?.title ?? null })) };
     writeJson(store, "intake.json", paper);
   }
+  if (matching) step();
+  o.signal?.throwIfAborted();
   const works = records.flatMap((r) => r.work ?? []);
   const ag = aggregate(runId, ms, j, sp, doubts?.llm.cost_usd);
-  const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, ...(works.length === records.length ? { burden: summarizeBurden(works) } : {}), issues: buildIssues(records, j, doubts, paper), specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null };
+  const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, ...(works.length === records.length ? { burden: summarizeBurden(works) } : {}), issues: buildIssues(records, j, doubts, paper), specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null, wall_ms: Date.now() - t0, judged };
   writeJson(store, "analysis.json", out);
   store.write("digest.md", renderRunDigest(store.label, out, j, peopleOf(records), paper));
   return out;

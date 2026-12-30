@@ -210,7 +210,7 @@ export function masker(names: Record<string, string>): (text: string) => string 
 // ---- 根拠 ----
 
 /** 職場の項目 1 つの根拠。text は、組み立てたときの項目の中身（後で人が直したかを見る）。 */
-export interface Basis { text: string; status: Status; /** 言えること・資料の id。 */ from: string[]; why?: string; by: "ai" | "person" }
+export interface Basis { text: string; status: Status; /** 言えること・資料の id。 */ from: string[]; why?: string; by: "ai" | "person"; /** 人が中身を直した時刻（ミリ秒）。「合っている」としただけなら無い。 */ edited?: number }
 
 /** 1 日ごとの項目のパスの頭。1 つ目には付けない（i は 0 から）。 */
 export const dayKey = (i: number) => (i ? `day${i + 1}.` : "");
@@ -292,7 +292,9 @@ export interface PaperReport {
   /** 今の模擬では動かせない仕事。 */
   cannot: { what: string; why: string }[];
   /** 資料にある仕事の全部。先に動かす順。day が null の物は、まだ動かしていない。 */
-  jobs?: Pick<Job, "id" | "name" | "day" | "cannot">[];
+  jobs?: (Pick<Job, "id" | "name" | "day" | "cannot"> & { /** 関わる人・役割（架空の名前）。前に作った職場には無い。 */ who?: string[] })[];
+  /** 1 日ごとの、作った時刻（ミリ秒）。前に作った職場には無い。 */
+  made?: number[];
   /** 困りごと → 動かして見つけた課題の題。評価が終わった後に付ける。 */
   matches?: { trouble: string; issue: string | null }[];
 }
@@ -345,6 +347,10 @@ export interface Progress {
   updated: string;
   /** 動かしている処理。 */
   pid: number | null;
+  /** Studio が起こした処理。 */
+  studio?: true;
+  /** もうある職場に 1 日を足している間だけ: 足す仕事の id。 */
+  adding?: string[];
   error?: { code: IntakeErrorCode; message: string };
 }
 

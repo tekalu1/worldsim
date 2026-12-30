@@ -134,6 +134,8 @@ test("試行の途中で止めたら、残りの試行は始めず、summary.jso
   assert.deepEqual(s.trials.map((x) => [x.trial, x.stop_reason, x.status, x.completed]), [[1, "aborted", "ok", false]]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(out, "mid", "summary.json"), "utf8")).stopped, true);
   assert.doesNotMatch(fs.readFileSync(path.join(out, "mid", "trial-01", "facts.jsonl"), "utf8"), /llm_retry/, "中止は AI の失敗ではない");
+  await assert.rejects(runTrials({ world, baseDir: out, scenario, outDir: path.join(out, "mid"), runs: 1, append: true, provider, log: () => {} }), /止めた Run には足せない/);
+  assert.ok(fs.existsSync(path.join(out, "mid", "trial-01", "facts.jsonl")));
   // 始める前に中止されていても、Run として開ける記録が 1 本残る
   assert.deepEqual((await run("before")).trials.map((x) => x.stop_reason), ["aborted"]);
 });

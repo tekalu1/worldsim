@@ -13,8 +13,10 @@ import type { LlmProvider, LlmResult } from "./core/llm.ts";
 import { pool } from "./core/pool.ts";
 import { DEFAULT_DATE, parseClock, type Scenario, type World } from "./core/schema.ts";
 import { ValidationError } from "./core/validate.ts";
+import { beat } from "./alive.ts";
 import { office } from "./embed/office.ts";
-import { dayFile, drop, fill, gather, idle, intakeDir, isEdited, lines, NO_LETTERS, put, putText, readDays, readIntake, readLines, readObject, saveProgress, type CopyRecord, type IntakeState, type Reading, type ReadRecord } from "./intake-store.ts";
+import { gate } from "./gate.ts";
+import { dayFile, drop, fill, gather, groundsOf, idle, intakeDir, isEdited, lines, NO_LETTERS, put, putText, readDays, readIntake, readLines, readObject, saveProgress, type CopyRecord, type IntakeState, type Reading, type ReadRecord } from "./intake-store.ts";
 import { apiKeyFromEnv } from "./llm/anthropic.ts";
 import { createProvider, resolveLlmKind, type ProviderOptions } from "./llm/index.ts";
 import { parseScenario, parseWorld } from "./load.ts";
@@ -201,33 +203,6 @@ function provider(o: Pick<IntakeOptions, "llm" | "model" | "provider">): { llm: 
   return { llm: createProvider({ kind: o.llm, model, profile: "isolated", timeoutMs: 600_000 }), to: `Anthropic（${kind}、${model}）` };
 }
 
-/** 同時に size 本まで流す。中止されたら、走っている呼び出しが止まるのを少しだけ待って、投げる。 */
-function gate(llm: LlmProvider, size: number, signal?: AbortSignal): LlmProvider {
-  let free = size;
-  const waiting: (() => void)[] = [];
-  const stopped = () => new IntakeError("stopped", "止めた。もう一度始めると、読み終えた所の続きから進む");
-  const aborted = new Promise<void>((r) => signal?.addEventListener("abort", () => r(), { once: true }));
-  return {
-    name: llm.name,
-    async complete(req) {
-      if (free > 0) free--;
-      else await new Promise<void>((r) => waiting.push(r));
-      try {
-        if (signal?.aborted) throw stopped();
-        const call = llm.complete({ ...req, signal });
-        await Promise.race([call, aborted]);
-        if (!signal?.aborted) return await call;
-        await Promise.race([call.catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
-        throw stopped();
-      } finally {
-        const next = waiting.shift();
-        if (next) next();
-        else free++;
-      }
-    },
-  };
-}
-
 type PrepareOptions = Pick<IntakeOptions, "name" | "base" | "llm" | "model" | "provider">;
 
 async function prepare(folder: string, o: PrepareOptions) {
@@ -249,27 +224,31 @@ export async function prepareIntake(folder: string, o: PrepareOptions = {}): Pro
 }
 
 /** 進み具合を書きながら動かす。止まり方・失敗のしかたも書き残す。 */
-async function working<T>(dir: string, ready: Progress, stage: Progress["stage"], o: IntakeOptions, run: (llm: LlmProvider, to: string, step: Work["step"], progress: Progress) => Promise<T>): Promise<T> {
-  const progress: Progress = { ...ready, state: "running", stage, reading: [], started: new Date().toISOString(), pid: process.pid, error: undefined, days: undefined };
+async function working<T>(dir: string, ready: Progress, start: Pick<Progress, "stage" | "adding">, o: IntakeOptions, run: (llm: LlmProvider, to: string, step: Work["step"], progress: Progress) => Promise<T>): Promise<T> {
+  const progress: Progress = { ...ready, state: "running", ...start, reading: [], started: new Date().toISOString(), pid: process.pid, studio: process.channel ? true : undefined, error: undefined, days: undefined };
   const step = (v: Partial<Progress>) => {
     Object.assign(progress, v);
     saveProgress(dir, progress);
     o.onProgress?.({ ...progress });
   };
   step({});
+  const quiet = beat(path.join(dir, "progress.json"));
   let raw: LlmProvider | undefined;
   try {
     const p = provider(o);
     raw = p.llm;
-    const made = await run(gate(withBudget(raw, o.budget, { throws: true }), o.concurrency ?? 3, o.signal), p.to, step, progress);
-    step({ state: "done", pid: null });
+    const made = await run(gate(withBudget(raw, o.budget, { throws: true }), { size: o.concurrency ?? 3, signal: o.signal, stopped: () => new IntakeError("stopped", "止めた。もう一度始めると、読み終えた所の続きから進む") }), p.to, step, progress);
+    step({ state: "done", pid: null, adding: undefined });
     return made;
   } catch (e) {
     const err = e instanceof IntakeError ? e : o.budget?.exceeded ? new IntakeError("budget", o.budget.message) : e instanceof NoAnswerError ? new IntakeError("no_answer", e.message) : (e as Error);
     const code = err instanceof IntakeError ? err.code : "failed";
-    step({ reading: [], pid: null, ...(code === "stopped" ? { state: "stopped" } : { state: "failed", error: { code, message: err.message } }) });
+    // 1 日を足せなかっただけなら、前からある職場はそのまま使える
+    if (start.adding) step({ ...ready, adding: undefined, days: undefined });
+    else step({ reading: [], pid: null, ...(code === "stopped" ? { state: "stopped" } : { state: "failed", error: { code, message: err.message } }) });
     throw err;
   } finally {
+    quiet();
     try {
       if (!o.provider) raw?.dispose?.();
     } catch (e) {
@@ -282,7 +261,7 @@ export async function intake(folder: string, o: IntakeOptions = {}): Promise<Int
   const place = intakeDir(folder, o);
   if (isEdited(place)) throw new IntakeError("edited", `手で直した職場があるので、上書きしない: ${path.relative(process.cwd(), place) || place}。流すなら worldsim run、作り直すなら --name で別の名前にする`);
   const { dir, sources, files, progress: ready } = await prepare(folder, o);
-  return working(dir, ready, "read", o, async (llm, to, step, progress) => {
+  return working(dir, ready, { stage: "read" }, o, async (llm, to, step, progress) => {
     const texts = new Map([...files].flatMap(([id, f]) => (f.text === null ? [] : [[id, f.text]]))), places = new Map([...files].map(([id, f]) => [id, f.places]));
     return build({ folder, dir, sources, files, texts, places, model: o.model ?? DEFAULT_MODEL, llm, to, days: o.days, say: o.log ?? ((m) => console.error(m)), step, progress });
   });
@@ -290,13 +269,14 @@ export async function intake(folder: string, o: IntakeOptions = {}): Promise<Int
 
 /** まだ動かしていない仕事を選んで、1 日分を足す。前からある 1 日と、人が直した所は変えない。 */
 export async function addDay(dir: string, ids: string[], o: IntakeOptions = {}): Promise<IntakeResult> {
-  const ready = idle(dir), state = readIntake(dir);
+  idle(dir);
+  const state = readIntake(dir), ready = state?.progress;
   if (!ready || !state?.place) throw new IntakeError("bad_value", `職場がまだ無い: ${dir}`);
   const bad = ids.find((id) => state.jobs.find((j) => j.id === id)?.day !== null);
   if (bad !== undefined) throw new IntakeError("bad_value", `まだ動かしていない仕事に無い: ${bad}`);
   if (!ids.length || ids.length > JOBS_A_DAY) throw new IntakeError("bad_value", `1 日に入れる仕事は 1〜${JOBS_A_DAY} 件`);
   const texts = new Map(state.sources.filter((s) => !s.unread).map((s) => [s.id, fs.readFileSync(path.join(dir, "sources", `${s.id}.txt`), "utf8")]));
-  return working(dir, ready, "build", o, async (llm, to, step, progress) => {
+  return working(dir, ready, { stage: "build", adding: ids }, o, async (llm, to, step, progress) => {
     const t0 = Date.now(), desk = deskOf({ dir, sources: state.sources, texts, model: "", llm, to, say: o.log ?? ((m) => console.error(m)), step, progress }, state.claims);
     const paper = readObject<PaperReport>(path.join(dir, "paper.json"))!;
     step({ days: { made: 0, total: 1 } });
@@ -670,7 +650,8 @@ function finish(desk: Desk, place: Place, jobs: Job[], old: PaperReport | undefi
       ...world.actors.flatMap((a, i) => [{ k: "goal", text: a.goal }, ...a.initial_knowledge.map((text, n) => ({ k: `initial_knowledge[${n}]`, text }))].filter((x) => x.k === "goal" || x.text.startsWith(DUTY)).flatMap(({ k, text }) => (guess(`actors[${i}].${k}`) ? [{ path: `actors[${i}].${k}`, actor: a.id, text: `${a.name}の仕事の中身`, ask: `${a.name}の仕事は「${text.replace(DUTY, "")}」で合っていますか。` }] : []))),
     ],
     cannot: [...(old?.cannot ?? []), ...draft.cannot].filter((x, i, xs) => xs.findIndex((y) => y.what === x.what) === i),
-    jobs: jobs.map(({ id, name, day, cannot }) => ({ id, name, day, ...(cannot ? { cannot } : {}) })),
+    jobs: jobs.map(({ id, name, who, day, cannot }) => ({ id, name, day, who: who.map(mask), ...(cannot ? { cannot } : {}) })),
+    made: days.map((_, i) => old?.made?.[i] ?? Date.now()),
   };
   put(at("world.yaml"), stringify(world));
   put(at(dayFile(days.length - 1)), stringify(days.at(-1)));
@@ -683,26 +664,26 @@ function finish(desk: Desk, place: Place, jobs: Job[], old: PaperReport | undefi
   return { dir, world, scenario: days[0], days, jobs, sources, claims, basis, paper, llm: usage };
 }
 
-/** World の隣に根拠があれば、読み込むときに確かめる。人が直した項目は根拠を「人」に書き換え、根拠の無い項目があれば止める。 */
-export function checkIntakeWorld(worldFile: string, world: World, scenario: Scenario): PaperReport | null {
+/** World の隣に根拠があれば、読み込むときに確かめる。人が直した項目は根拠を「人」に書き換え、根拠の無い項目があれば止める。nos は、流す Scenario が何番目の 1 日か。 */
+export function checkIntakeWorld(worldFile: string, world: World, ...run: Scenario[]): { paper: PaperReport; nos: number[] } | null {
   const dir = path.dirname(path.resolve(worldFile)), file = path.join(dir, "basis.json");
   const old = readObject<Record<string, Basis>>(file), paper = readObject<PaperReport>(path.join(dir, "paper.json"));
   if (!old || !paper) return null;
   // 流す Scenario がどの 1 日かは、名前で分かる。ほかの 1 日の根拠は、そのまま残す
-  const days = readDays(dir, world), i = Math.max(0, days.findIndex((s) => s.name === scenario.name));
-  days[i] = scenario;
-  const { basis, missing } = checkBasis(itemsOf(world, days), old, true);
+  const days = readDays(dir, world), at = run.map((x) => Math.max(0, days.findIndex((s) => s.name === x.name)));
+  at.forEach((d, i) => (days[d] = run[i]));
+  const { basis, missing } = groundsOf(dir, world, days, old);
   if (missing.length) throw new ValidationError(`根拠の無い項目がある（${file}）: ${missing.join("、")}`);
   if (JSON.stringify(basis) !== JSON.stringify(old)) put(file, JSON.stringify(basis, null, 2));
-  return openGuesses(paper, basis);
+  return { paper: openGuesses(paper, basis), nos: at.map((d) => d + 1) };
 }
 
 /** 評価が終わった後に、資料の困りごとと課題を合わせる口。 */
-export function matcher(o: Pick<IntakeOptions, "llm" | "model" | "provider" | "budget">) {
+export function matcher(o: Pick<IntakeOptions, "llm" | "model" | "provider" | "budget" | "signal">) {
   return async (paper: PaperReport, issues: { id: string; title: string; note?: string }[]) => {
     const { llm } = provider(o);
     try {
-      return await matchTroubles(withBudget(llm, o.budget, { throws: true }), paper.troubles, issues, () => {});
+      return await matchTroubles(gate(withBudget(llm, o.budget, { throws: true }), { signal: o.signal }), paper.troubles, issues, () => {});
     } finally {
       if (!o.provider) llm.dispose?.();
     }

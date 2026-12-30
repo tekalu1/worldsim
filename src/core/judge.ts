@@ -913,6 +913,8 @@ export interface JudgeOptions {
   verify?: boolean;
   visualCheck?: boolean;
   visualShots?: number;
+  /** 中止の合図。途中の判定は書かずに投げる。 */
+  signal?: AbortSignal;
 }
 
 const worldOf = (store: RecordStore): any => readJson(store, "resolved_world.json")?.world ?? null;
@@ -1123,6 +1125,7 @@ ${text}
   out.fixes = { severity_changed: severityChanged, cause_changed: visual.changed + causeChanged, ...(visual.changed ? { visual_changed: visual.changed } : {}), ...regrouped };
   out.llm.cost_usd = Math.round(out.llm.cost_usd * 1e5) / 1e5;
   out.status = out.llm.error ? "failed" : "ok";
+  opts.signal?.throwIfAborted();
   writeTrialJudgement(out, store, opts.outStore);
   return out;
 }
@@ -1239,7 +1242,7 @@ export async function clusterFindings(trials: TrialJudgement[], n: number, llm: 
 }
 
 /** Run（または 1 試行）の置き場を判定して judge.json を書く。llm は使い終わったら閉じる。 */
-export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: LlmProvider; model: string; concurrency?: number; log?: (m: string) => void }): Promise<RunJudgement> {
+export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: LlmProvider; model: string; concurrency?: number; log?: (m: string) => void; /** 1 試行の判定か、1 日のまとめが済んだ。fresh は、いま判定した試行。 */ onStep?: (fresh?: boolean) => void }): Promise<RunJudgement> {
   const say = opts.log ?? ((m: string) => console.error(m));
   const { model, llm } = opts;
   const trials = trialStores(store);
@@ -1255,10 +1258,12 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
       const saved = resume?.trials.find(t => t.dir === trials[i].label);
       if (saved && saved.status !== "failed" && !saved.llm.error) {
         results[i] = saved;
+        opts.onStep?.();
         continue;
       }
       say(`[judge] ${lastSegment(trials[i].label)} を判定中`);
       results[i] = await judgeTrial(trials[i], llm, model, opts);
+      opts.onStep?.(true);
       if (results[i].trial === null) results[i].trial = i + 1;
       if (results[i].llm.error) {
         say(`[judge] ${lastSegment(trials[i].label)}: 判定できなかった（${results[i].llm.error}）`);
@@ -1280,8 +1285,9 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   const clusters: Cluster[] = [];
   let burdens: RunJudgement["burdens"];
   // まとめるのは、同じ Scenario を流した回どうしだけ。違う 1 日に無い仕事の課題を「起きなかった」と数えない
-  const ran = trials.map((t) => readJson<{ name?: string }>(t, "scenario.json")?.name);
-  for (const name of new Set(ran)) {
+  const ran = trials.map(scenarioOf);
+  for (const [i, name] of [...new Set(ran)].entries()) {
+    if (i) opts.onStep?.();
     const [stores, own] = [trials.filter((_, i) => ran[i] === name), results.filter((_, i) => ran[i] === name)];
     // 足した試行の無い 1 日は、前のまとまりをそのまま使う
     if (resume && !incomplete(resume) && own.every((t) => resume.trials.includes(t))) {
@@ -1320,6 +1326,8 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
       }
     }
   }
+  opts.onStep?.();
+  opts.signal?.throwIfAborted();
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   llm.dispose?.();
   const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: valid.length, trials: results, clusters, ...(burdens ? { burdens } : {}), llm: usage };
@@ -1529,6 +1537,9 @@ export function alignClusterCauses(trials: TrialJudgement[], clusters: Cluster[]
   }
   return changed;
 }
+
+/** その試行で流した Scenario の名前。 */
+export const scenarioOf = (store: RecordStore) => readJson<{ name?: string }>(store, "scenario.json")?.name;
 
 /** Run の置き場の中の試行の置き場（trial-01..）。試行の置き場そのものなら、それ 1 つ。 */
 export function trialStores(store: RecordStore): RecordStore[] {

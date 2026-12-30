@@ -214,9 +214,9 @@ test("人の直し: 直した項目の根拠は人になり、根拠の無い項
     const w = loadWorld(world).world;
     return checkIntakeWorld(world, w, loadScenario(scenario, w));
   };
-  assert.deepEqual(load()!.guesses.map((g) => g.path), ["events[0].at", "actors[1].goal"]);
+  assert.deepEqual(load()!.paper.guesses.map((g) => g.path), ["events[0].at", "actors[1].goal"]);
   fs.writeFileSync(scenario, fs.readFileSync(scenario, "utf8").replace("大会議室をお願いします。", "小会議室をお願いします。").replace(/09:05/, "09:10"));
-  assert.deepEqual(load()!.guesses.map((g) => g.path), ["actors[1].goal"], "人が決めた連絡は推測ではない");
+  assert.deepEqual(load()!.paper.guesses.map((g) => g.path), ["actors[1].goal"], "人が決めた連絡は推測ではない");
   assert.equal(JSON.parse(fs.readFileSync(basis, "utf8"))["events[0]"].by, "person");
   await assert.rejects(make(t, fake(), SAMPLE, path.dirname(r.dir)), /手で直した職場があるので、上書きしない/);
   const b = JSON.parse(fs.readFileSync(basis, "utf8"));

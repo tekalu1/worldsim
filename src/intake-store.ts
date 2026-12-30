@@ -4,6 +4,7 @@ import { createHash, type Hash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseDocument } from "yaml";
+import { beating } from "./alive.ts";
 import { checkBasis, fixesOf, IntakeError, itemsOf, openGuesses, originalNames, type Basis, type Claim, type Fix, type PaperReport, type Place, type Progress, type Source, type SourceField } from "./core/intake.ts";
 import type { ReadResult } from "./core/intake-ask.ts";
 import type { Job } from "./core/intake-jobs.ts";
@@ -80,18 +81,10 @@ export function intakeDir(folder: string, o: { name?: string; base?: string }): 
   return path.resolve(o.base ?? DEFAULT_BASE, name);
 }
 
-const running = (p: Progress | undefined): boolean => {
-  if (p?.state !== "running" || !p.pid) return false;
-  try {
-    process.kill(p.pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
+const running = (dir: string, p: Progress | undefined): boolean => p?.state === "running" && beating(path.join(dir, "progress.json"), p.pid);
 export function idle(dir: string): Progress | undefined {
   const p = readObject<Progress>(path.join(dir, "progress.json"));
-  if (running(p)) throw new IntakeError("busy", `取り込みの途中: ${dir}`);
+  if (running(dir, p)) throw new IntakeError("busy", `取り込みの途中: ${dir}`);
   return p;
 }
 export const saveProgress = (dir: string, p: Progress) => put(path.join(dir, "progress.json"), JSON.stringify({ ...p, updated: new Date().toISOString() }, null, 2));
@@ -164,13 +157,30 @@ export function readDays(dir: string, world: World): Scenario[] {
   return out;
 }
 
+/** 根拠の項目が何番目の 1 日のことか（0 から）。職場の全体のことなら null。 */
+export const dayOfKey = (key: string): number | null => {
+  const m = /^(?:day(\d+)\.|(?:start|stop)$|(?:goals|events)\[)/.exec(key);
+  return m && Number(m[1] ?? 1) - 1;
+};
+
+/** いまの項目に根拠を合わせる。ファイルを手で直した項目には、そのファイルの時刻を付ける。 */
+export function groundsOf(dir: string, world: World, days: Scenario[], old: Record<string, Basis>): ReturnType<typeof checkBasis> {
+  const out = checkBasis(itemsOf(world, days), old, true);
+  for (const [key, b] of Object.entries(out.basis)) {
+    if (b === old[key]) continue;
+    const day = dayOfKey(key);
+    b.edited = Math.round(fs.statSync(path.join(dir, day === null ? "world.yaml" : dayFile(day)), { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+  }
+  return out;
+}
+
 function loadPlace(dir: string): NonNullable<IntakeState["place"]> | null {
   const at = (f: string) => path.join(dir, f);
   const old = readObject<Record<string, Basis>>(at("basis.json")), paper = readObject<PaperReport>(at("paper.json"));
   if (!old || !paper) return null;
   const { world } = loadWorld(at("world.yaml")), days = readDays(dir, world);
   if (!days.length) return null;
-  const { basis, missing } = checkBasis(itemsOf(world, days), old, true);
+  const { basis, missing } = groundsOf(dir, world, days, old);
   if (missing.length) return null;
   return { world, scenario: days[0], days, basis, paper: openGuesses(paper, basis), fixes: fixesOf(world, days, basis), edited: Object.keys(basis).length !== Object.keys(old).length || Object.values(basis).some((b) => b.by === "person") };
 }
@@ -195,7 +205,7 @@ export function readIntake(dir: string): IntakeState | null {
   } catch {
     /* 手で直している途中 */
   }
-  return { name: path.basename(dir), dir, progress: p.state === "running" && !running(p) ? { ...p, state: "stopped", reading: [], pid: null } : p, sources: readLines(at("sources.jsonl")), claims: readLines(at("claims.jsonl")), jobs: readLines(at("jobs.jsonl")), place };
+  return { name: path.basename(dir), dir, progress: p.state === "running" && !running(dir, p) ? { ...p, state: p.adding && place ? "done" : "stopped", adding: undefined, days: undefined, reading: [], pid: null } : p, sources: readLines(at("sources.jsonl")), claims: readLines(at("claims.jsonl")), jobs: readLines(at("jobs.jsonl")), place };
 }
 
 /** 職場の人の id → 資料に書いてあった名前。手元の画面に並べて見せるためだけの物で、World・Scenario・Run の記録・AI へ送る文には入れない。 */
@@ -270,7 +280,7 @@ export function setValue(dir: string, key: string, value: string): IntakeState {
   const out = scenario.events.find((e) => e.at && (parseClock(e.at) < start || parseClock(e.at) >= stop));
   if (out) throw new IntakeError("bad_value", `${out.at} に起きることが、${scenario.start}〜${scenario.stop.at} の外になる`);
   const { basis } = checkBasis(itemsOf(world, now.days.with(day, scenario)), now.basis, true);
-  basis[key] = { ...basis[key], status: "fact", by: "person" };
+  basis[key] = { ...basis[key], status: "fact", by: "person", ...(basis[key].text === now.basis[key].text ? {} : { edited: Date.now() }) };
   put(at(name), String(doc));
   put(at("basis.json"), JSON.stringify(basis, null, 2));
   return readIntake(dir)!;

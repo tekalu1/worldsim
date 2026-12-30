@@ -17,12 +17,14 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
 使い方:
   worldsim run --world <world.yaml> --scenario <scenario.yaml> --out <runs/run_id> [--runs N] [--concurrency K]
                [--llm api|cli|scripted] [--model haiku] [--profile isolated|inherit] [--max-llm-calls n] [--max-wall-minutes m] [--max-cost-usd x]
-               [--max-run-cost-usd x] [--keep]
+               [--max-run-cost-usd x] [--keep] [--append] [--analyze]
       対象のアプリの無い World（メールと共有フォルダーだけ）は、Docker なしで動く
       --llm      api = Claude API を直接（鍵は WORLDSIM_ANTHROPIC_API_KEY か ANTHROPIC_API_KEY）/ cli = claude コマンド / scripted = 台本（AI なし）。
                  省くと、鍵があれば api・無ければ cli（WORLDSIM_LLM でも指定できる。analyze・compare も同じ）
       --max-cost-usd は 1 試行の上限。--max-run-cost-usd は試行の合計と、後の analyze の評価役を合わせた上限
       --runs N   N 試行を別々の Compose の世界で並列に走らせる（runs/<id>/trial-01..・summary.json）。省くと 1 試行（--out に直接）
+      --scenario は、--runs と一緒なら繰り返し指定でき、同じ World の違う 1 日を 1 つの Run に並べる（N は 1 日ごとの回数）
+      --append   --out の Run の後ろに試行を足す / --analyze  続けて analyze（--specs none）まで行う。どちらも --runs と一緒に使う
       --checkpoint-at 09:30[,10:00]      その仮想時刻に世界を固めて Checkpoint を取る（<out>/checkpoints/<id>/）。繰り返し指定できる
       --checkpoint-on <event-id>[:before|:after]   そのイベントの直前・直後（既定 after）に取る
       --checkpoint-stop                  指定の Checkpoint を全部取ったら Run を止める（stop_reason = checkpoint_done）
@@ -89,7 +91,9 @@ async function main(): Promise<number> {
       top: { type: "string" },
       match: { type: "string" },
       world: { type: "string" },
-      scenario: { type: "string" },
+      scenario: { type: "string", multiple: true },
+      append: { type: "boolean", default: false },
+      analyze: { type: "boolean", default: false },
       out: { type: "string" },
       llm: { type: "string", default: "claude" },
       model: { type: "string" },
@@ -115,6 +119,9 @@ async function main(): Promise<number> {
       "test-only": { type: "boolean", default: false },
     },
   });
+  // Ctrl+C を受けて自分で終わる段と、起こした側（Studio）からの "stop"。Windows では signal が子に届かないので、IPC で話す
+  const stop = new AbortController(), halt = () => stop.abort();
+  process.on("message", (m) => m === "stop" && halt());
   if (cmd === "analyze") {
     const dir = positionals[0] ?? values.out;
     if (!dir) return (console.error("Run のフォルダーが要る\n" + USAGE), 2);
@@ -127,14 +134,15 @@ async function main(): Promise<number> {
     }
     const specs = (values.specs ?? "run") as "run" | "write" | "none";
     if (!["run", "write", "none"].includes(specs)) return (console.error("--specs は run / write / none"), 2);
-    const { analyzeRun } = await import("./run-analysis.ts");
+    const { analyzeAgain } = await import("./run-days.ts");
     const maxRunCostUsd = values["max-run-cost-usd"] ? Number(values["max-run-cost-usd"]) : undefined;
     const { DoubtsInputError } = await import("./doubts.ts");
     let a;
     try {
-      a = await analyzeRun(dir, { specs, rejudge: values.rejudge, minK: values["min-k"] ? Number(values["min-k"]) : undefined, rules: values.rules, maxRunCostUsd });
+      a = await analyzeAgain(dir, { signal: stop.signal, specs, rejudge: values.rejudge, minK: values["min-k"] ? Number(values["min-k"]) : undefined, rules: values.rules, maxRunCostUsd });
     } catch (e) {
       if (e instanceof DoubtsInputError) return (console.error(e.message), 2);
+      if (stop.signal.aborted) return (console.error("止めた。もう一度始められる"), 1);
       throw e;
     }
     console.log(
@@ -181,7 +189,7 @@ async function main(): Promise<number> {
       apps,
       env,
       world: values.world,
-      scenario: values.scenario,
+      scenario: values.scenario?.[0],
       testOnly: values["test-only"],
       runs: values.runs ? Number(values.runs) : undefined,
       concurrency: values.concurrency ? Number(values.concurrency) : undefined,
@@ -244,9 +252,7 @@ async function main(): Promise<number> {
     const llm = values.llm as RunOptions["llm"];
     if (llm) process.env.WORLDSIM_LLM = llm; // 評価役も、選んだ送り先だけを使う
     const budget = values["max-run-cost-usd"] ? new CostBudget(Number(values["max-run-cost-usd"])) : undefined;
-    // Ctrl+C か、起こした側（画面）からの "stop" で、読み終えた控えを残して止める
-    const stop = new AbortController(), halt = () => stop.abort(), told = (m: unknown) => void (m === "stop" && halt());
-    process.once("SIGINT", halt).on("message", told);
+    process.once("SIGINT", halt);
     let made;
     try {
       const o = { name: values.name, llm, model: values.model, concurrency, days, budget, signal: stop.signal };
@@ -254,8 +260,6 @@ async function main(): Promise<number> {
     } catch (e) {
       if (e instanceof IntakeError) return (console.error(e.message), 2);
       throw e;
-    } finally {
-      process.off("SIGINT", halt).off("message", told);
     }
     const { dayFile } = await import("./intake-store.ts");
     const list = () => {
@@ -265,8 +269,7 @@ async function main(): Promise<number> {
     };
     console.error(`読み取り ${Math.round(made.llm.wall_ms / 1000)} 秒・AI ${made.llm.calls} 回・送った量 ${made.llm.sent_chars.toLocaleString("en")} 字`);
     if (values["no-run"]) return (list(), console.log(`OK: ${["world.yaml", ...made.days.map((_, i) => dayFile(i))].map((f) => path.join(made.dir, f)).join(", ")}`), 0);
-    const { runTrials } = await import("./trials.ts");
-    const { analyzeRun } = await import("./run-analysis.ts");
+    const { runDays, sameWorkplace } = await import("./run-days.ts");
     const { SEEN_TEXT, sizeText } = await import("./core/issues.ts");
     const { cutText } = await import("./core/analyze.ts");
     // 作り直した職場の記録を、前の職場の記録と混ぜない
@@ -274,19 +277,24 @@ async function main(): Promise<number> {
     let out = values.out ?? base;
     for (let n = 2; !values.out && fs.existsSync(out); n++) out = `${base}-${n}`;
     // 足した 1 日は、同じ職場の一番新しい Run に足して、課題の一覧を 1 つにする。直した後の職場の記録は混ぜない
-    let [scenario, ...more] = made.days;
+    let run = made.days, append = false;
     if (values.add !== undefined) {
-      [scenario, more] = [made.days.at(-1)!, []];
+      run = made.days.slice(-1);
       const last = values.out ?? [base, ...Array.from({ length: 99 }, (_, i) => `${base}-${i + 2}`)].filter((d) => fs.existsSync(d)).pop();
-      const ran = last ? fs.globSync("trial-*/scenario.json", { cwd: last }).map((f) => JSON.parse(fs.readFileSync(path.join(last, f), "utf8"))) : [];
-      const same = (s: typeof scenario) => made.days.some((d) => d.name === s.name && JSON.stringify([d.start, d.stop, d.events]) === JSON.stringify([s.start, s.stop, s.events]));
-      if (last && ran.length && ran.every(same)) out = last;
-      else if (last) console.error(`${last} は、いまの職場を流したものではないので、足した 1 日だけを新しい Run にする`);
+      append = Boolean(last && sameWorkplace(last, made.world, made.days));
+      if (append) out = last!;
+      else if (last) console.error(`${last} は、いまの職場を最後まで流したものではないので、足した 1 日だけを新しい Run にする`);
     }
-    const s = await runTrials({ world: made.world, baseDir: made.dir, scenario, more, append: values.add !== undefined, outDir: out, runs: runs ?? 1, concurrency, llm, budget });
-    if (!s.trials.some((t) => t.status === "ok")) return (console.error(`動かせなかった: ${s.trials.map((t) => t.error).join(" / ")}`), 1);
-    fs.writeFileSync(path.join(out, "intake.json"), JSON.stringify(made.paper, null, 2));
-    const a = await analyzeRun(out, { specs: "none", maxRunCostUsd: budget?.limitUsd });
+    const [scenario, ...more] = run;
+    let ran;
+    try {
+      ran = await runDays({ world: made.world, baseDir: made.dir, scenario, more, days: run.map((d) => made.days.indexOf(d) + 1), append, outDir: out, runs: runs ?? 1, concurrency, llm, budget, paper: made.paper, analyze: true, signal: stop.signal });
+    } catch (e) {
+      if (stop.signal.aborted) return (console.error(`止めた。課題は worldsim analyze ${out} --specs none で探せる`), 1);
+      throw e;
+    }
+    const a = ran.analysis;
+    if (!a) return (console.error(ran.summary.stopped ? "止めた" : `動かせなかった: ${ran.summary.trials.flatMap((t) => t.error ?? []).join(" / ")}`), 1);
     const nameOf = (id: string) => made.world.actors.find((p) => p.id === id || made.world.infrastructure.workstations[p.workstation].mail === id)?.name ?? id;
     for (const c of a.aggregate.cuts ?? []) console.log(`最後まで動いていない 1 日（trial ${c.trial}）: ${cutText(c, nameOf)}`);
     for (const i of (a.issues?.issues ?? []).filter((x) => !x.folded)) console.log(`${i.id}. [${SEEN_TEXT[i.seen ?? "run"]}] ${i.title}${i.trials.length && sizeText(i.size, i.n) ? `（${sizeText(i.size, i.n)}）` : ""}${i.guess ? " ※推測の上" : ""}`);
@@ -312,8 +320,8 @@ async function main(): Promise<number> {
 
   if (cmd === "validate") {
     const rw = resolveWorld(world, baseDir, gitResolveRef);
-    if (values.scenario) {
-      const bad = unsupportedEvents(loadScenario(values.scenario, world), { eventKinds: needsContainers(world) ? DOCKER_EVENT_KINDS : new Set() });
+    for (const file of values.scenario ?? []) {
+      const bad = unsupportedEvents(loadScenario(file, world), { eventKinds: needsContainers(world) ? DOCKER_EVENT_KINDS : new Set() });
       if (bad.length) {
         console.error(`この世界の実行環境はまだ起こせない出来事があります: ${bad.map((u) => `${u.id}（${u.kind}）`).join(", ")}`);
         return 1;
@@ -357,7 +365,8 @@ async function main(): Promise<number> {
   if (cmd === "run") {
     if ((!values.scenario && !fromCp) || !values.out) return (console.error("--scenario と --out が要る（--from のときは --scenario を省くと分岐元の Scenario）\n" + USAGE), 2);
     // --from で --scenario を省くと、分岐元の Run と同じ Scenario（保存済みの検証済みの定義）で続ける
-    const scenario = values.scenario ? loadScenario(values.scenario, world) : (JSON.parse(fromCp!.scenarioJson) as Scenario);
+    const [scenario, ...more] = values.scenario ? values.scenario.map((f) => loadScenario(f, world)) : [JSON.parse(fromCp!.scenarioJson) as Scenario];
+    if (!values.runs && (more.length || values.append || values.analyze)) return (console.error("いくつかの --scenario・--append・--analyze は、--runs と一緒に使う"), 2);
     let checkpoints: CheckpointSpec[] | undefined;
     try {
       checkpoints = values["checkpoint-at"]?.length || values["checkpoint-on"]?.length ? parseCheckpointSpecs(values["checkpoint-at"], values["checkpoint-on"]) : undefined;
@@ -365,16 +374,9 @@ async function main(): Promise<number> {
       return (console.error((e as Error).message), 2);
     }
     const { checkIntakeWorld } = await import("./intake.ts");
-    const paper = values.world ? checkIntakeWorld(values.world, world, scenario) : null;
-    if (paper) {
-      fs.mkdirSync(values.out, { recursive: true });
-      fs.writeFileSync(path.join(values.out, "intake.json"), JSON.stringify(paper, null, 2));
-    }
+    const place = values.world ? checkIntakeWorld(values.world, world, scenario, ...more) : null;
     const error = await startupError({ ...values, containers: needsContainers(world) });
     if (error) return (console.error(error), 2);
-    // Studio の「止める」。Windows では signal が届かないので、起こした側とは IPC で話す
-    const stop = new AbortController();
-    process.on("message", (m) => m === "stop" && stop.abort());
     const common = {
       signal: stop.signal,
       world,
@@ -392,10 +394,21 @@ async function main(): Promise<number> {
       budget: values["max-run-cost-usd"] ? new CostBudget(Number(values["max-run-cost-usd"])) : undefined,
     };
     if (values.runs) {
-      const { runTrials } = await import("./trials.ts");
-      const s = await runTrials({ ...common, outDir: values.out, runs: Number(values.runs), concurrency: values.concurrency ? Number(values.concurrency) : undefined });
+      const { runDays } = await import("./run-days.ts");
+      let ran;
+      try {
+        ran = await runDays({ ...common, more, days: place?.nos, paper: place?.paper, append: values.append, analyze: values.analyze, outDir: values.out, runs: Number(values.runs), concurrency: values.concurrency ? Number(values.concurrency) : undefined });
+      } catch (e) {
+        if (values.analyze && stop.signal.aborted) return (console.error("止めた。もう一度始められる"), 1);
+        throw e;
+      }
+      const s = ran.summary;
       console.log(JSON.stringify({ run_id: s.run_id, runs: s.runs, concurrency: s.concurrency, wall_ms: s.wall_ms, trials: s.trials.map((t) => ({ trial: t.trial, stop_reason: t.stop_reason, steps: t.steps, llm_error_steps: t.llm_error_steps, cost_usd: t.cost_usd })), totals: s.totals }, null, 2));
-      return s.trials.every((t) => t.status === "ok") ? 0 : 1;
+      return ran.analysis || s.trials.every((t) => t.status === "ok") ? 0 : 1;
+    }
+    if (place) {
+      fs.mkdirSync(values.out, { recursive: true });
+      fs.writeFileSync(path.join(values.out, "intake.json"), JSON.stringify(place.paper, null, 2));
     }
     const { runSimulation } = await import("./run.ts");
     const summary = await runSimulation({ ...common, outDir: values.out, keep: values.keep });

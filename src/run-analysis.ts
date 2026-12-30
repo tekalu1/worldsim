@@ -6,6 +6,7 @@ import { CostBudget, withBudget } from "./core/budget.ts";
 import { incomplete, trialStores, type RunJudgement } from "./core/judge.ts";
 import type { LlmProvider } from "./core/llm.ts";
 import { doubtsInFiles } from "./doubts.ts";
+import { gate } from "./gate.ts";
 import { matcher } from "./intake.ts";
 import { judgeProvider } from "./judge.ts";
 import { defaultParts } from "./parts/index.ts";
@@ -30,6 +31,10 @@ export interface AnalyzeRunOptions {
   minK?: number;
   /** まとまりの費用の上限（試行の分も含む）。省くと run のときの指定（summary.json の budget）。 */
   maxRunCostUsd?: number;
+  /** 中止の合図。AI の呼び出しを止め、途中の結果を書かずに投げる。 */
+  signal?: AbortSignal;
+  /** 済んだ数と、全部の数。 */
+  onProgress?: (steps: { done: number; total: number }) => void;
   log?: (m: string) => void;
 }
 
@@ -52,15 +57,17 @@ export async function analyzeRun(runDir: string, o: AnalyzeRunOptions = {}): Pro
   return analyzeRunStore(fsStore(runDir), {
     parts: defaultParts(),
     rejudge: o.rejudge,
+    signal: o.signal,
+    onProgress: o.onProgress,
     log: say,
     judge: () => {
       judged = true;
       const prior = budget && readJson<RunJudgement>(fsStore(runDir), "judge.json");
       if (budget && prior && incomplete(prior, trialStores(fsStore(runDir)).length)) budget.spentUsd += prior.llm.cost_usd;
       // 上限に達したら投げる（欠けた判定を judge.json に残さない）
-      return { llm: withBudget(o.judgeLlm ?? judgeProvider(model), budget, { throws: true }), model };
+      return { llm: gate(withBudget(o.judgeLlm ?? judgeProvider(model), budget, { throws: true }), { signal: o.signal }), model };
     },
-    match: matcher({ provider: o.matchLlm ?? o.judgeLlm, budget }),
+    match: matcher({ provider: o.matchLlm ?? o.judgeLlm, budget, signal: o.signal }),
     doubts: o.rules?.length ? () => doubtsInFiles(o.rules!, { outDir: runDir, budget, provider: o.rulesLlm, log: say }) : undefined,
     specs:
       mode === "none"
