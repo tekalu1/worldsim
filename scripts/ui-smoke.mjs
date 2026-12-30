@@ -518,7 +518,7 @@ async function passOld() {
   const { ctx, page, errs } = await newPage(browser, srv3.url, { theme: "dark", run: "fx-old", width: 1280, height: 800 });
   const open = (x) => page.click(`#anBody [data-is="${x.id}"]`), texts = (sel) => page.locator(sel).allInnerTexts();
   try {
-    await page.waitForSelector("#anBody .fr-row.is");
+    await page.waitForSelector("#anBody [data-is]");
     await open(INTERRUPT);
     eq("数えた位置の無い分析では、割り込みの数だけを出し、印は出さない", [(await texts("#fig .big"))[0], await page.locator("#fig .day .lane").count(), await page.locator("#fig .day .up").count()], ["割り込み 7 回", 1, 0]);
     await open(TRIPS);
@@ -997,7 +997,7 @@ async function passIntake(theme) {
     await page.keyboard.press("Enter");
     await page.waitForSelector("#wFoot .acts .prog");
     ai.release();
-    await page.waitForSelector("#anBody .fr-row.is", { timeout: 60000 });
+    await page.waitForSelector("#anBody [data-is]", { timeout: 60000 });
     await page.waitForFunction(() => !document.querySelector("#wFoot .prog"));
     eq("見つけ終えると、続けて課題の一覧が開く", [await road(), (await count("#anBody .fr-row.is")) > 0], ["src say place run list*", true]);
     check("道の課題の数が、一覧の数と合う", (await key("t-list").getAttribute("aria-label")) === `課題 ${await count("#anBody .fr-row.is")}`, await key("t-list").getAttribute("aria-label"));
@@ -1087,7 +1087,7 @@ async function passOrigins(theme) {
   const tabs = () => page.locator("#drTabs button:visible").allTextContents(), quotes = () => page.locator("#drBody .pane.src mark").allTextContents();
   const row = (id) => page.locator(`#anBody .fr-row[data-is="${id}"]`);
   try {
-    await page.waitForSelector("#anBody .fr-row.is");
+    await page.waitForSelector("#anBody [data-is]");
     const open = issues.filter((x) => !x.folded).map((x) => x.id), all = issues.map((x) => x.id);
     eq("記録の順のまま並び、畳む物は 1 行にまとまる", [await ids(), await page.locator('[data-act="more"]').innerText()], [open, "+2"]);
     eq("行に、どこで見つけたかの印が付く", await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label"))), ["両方", "動かして", "動かして", "資料に", "よそで"]);
@@ -1131,7 +1131,7 @@ async function passOrigins(theme) {
     await page.unroute("**/api/run/fx-issues");
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.reload();
-    await page.waitForSelector("#anBody .fr-row.is");
+    await page.waitForSelector("#anBody [data-is]");
     eq("出どころの欄が無い、前の分析は、足した物が 1 つも出ない", [await count("#anBody .fr-row.is"), await count("#anBody .oline, #anBody .or, #anBody .mrow, #anBody .fr-row.o, #drBody .pane.src, #anBody .nm svg, #drBody .ev .lab svg.si")], [VIEW.issues.length, 0]);
   } catch (e) {
     check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false);
@@ -1222,7 +1222,7 @@ async function passIssues(theme) {
   const cur = () => page.locator('#anBody [data-is][aria-current="true"]').getAttribute("data-is");
   try {
     // ---------- 一覧 ----------
-    await page.waitForSelector("#anBody .fr-row.is");
+    await page.waitForSelector("#anBody [data-is]");
     eq("分析の済んだ Run は Analyze から開く", await page.evaluate(() => window.__studio.state.mode), "analyze");
     eq("課題は、記録の順のまま 1 つの一覧に出る", await ids(), VIEW.issues.map((x) => x.id));
     // 棒: 並べるのに使った値を、大きさの文字の下に、1 番をいっぱいの長さとして出す
