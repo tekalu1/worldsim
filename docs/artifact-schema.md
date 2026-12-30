@@ -146,7 +146,8 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 
 ```ts
 RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[],
-  burdens?: { trial /* 1 日を見せた回 */, actor, title, text, kind: "effort"|"strain", quotes: string[], spans: {from, to, case}[], count /* 表れている量 */, ask }[],  // 人の時間が記録にあるときだけ
+  burdens?: { id? /* b1.. */, trial /* 1 日を見せた回 */, actor, title, text, kind: "effort"|"strain", quotes: string[], spans: {from, to, case}[], count /* 表れている量 */, ask,
+    rechecks?: {trial, key, result, facts, reason, shows? /* 1 日を見せた回だけ */}[] }[],  // 人の時間が記録にあるときだけ。rechecks は全部の試行の見直しで、前の版の判定には無い
   llm {calls, cost_usd, wall_ms, error?} }
 TrialJudgement {
   trial, dir, model, status: "ok" | "failed", findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
@@ -177,14 +178,17 @@ Finding {
   visual_check?: { input: "image"|"snapshot"|"none", result: "human_reproducible"|"designed_behavior"|"worldsim_artifact"|"uncertain"|"unavailable", screenshots: string[], reason?, screen?, element? },   // app_ux 候補の画面確認（Phase 3b）
   cause_key?: { key, cause, subject, element, mechanism, basis: "rules"|"fallback", rule?, matched_on?: "primary"|"secondary" }   // 原因での突き合わせの鍵（Phase 3b）。matched_on = 規則が題名・signature・画面確認の画面/部品で当たったか（primary）、observed・事実で当たったか（secondary）
 }
-Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials: number[], k, n, rate /* k/n */, not_reached?, unknown?, rechecks?: {trial, key, result, facts, reason}[], cause_key?, cause_keys?: string[], signatures?: string[] }
+Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials: number[], k, n, rate /* k/n */, not_reached?, unknown?, rechecks?: {trial, key, result, facts, reason}[], asks?: {to, text}[], cause_key?, cause_keys?: string[], signatures?: string[] }
 ```
 
 - 根拠の事実の id が記録に 1 つも無い判定は `rejected` に入れ、採らない（主観だけの判定を落とす）。
 - まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。複数試行のとき、模擬の都合を除き、全部の課題を全部の試行で見直す。
 - `title` は数えた全部の試行で本当になる言い方。起きた試行と違えば言い直し、それでも合わない試行は `members` から外す。`members` は初回の指摘。ほかの見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
+- 手間・疲れ（`burdens`）も、まとまりと同じ見直しと題の言い直しを通す（同じ呼び出しの中で聞く）。1 回分の 1 日の並びから挙がっただけなので、その回でも起きたかから聞き、起きた回は全部 `rechecks` の `result: "occurred"` で決める。`title`・`text`・`ask` は、記録と違えば直したもの。1 回だけの Run でも見直す。
+- まとまりの `asks` は、見直しで直した聞くこと。記録に無い動きを前提にしていた時だけ付き、無ければ初めの指摘の `asks` を使う。画面の表示の指摘（`evidence.quotes`）は、引いた文の全部が同じ画面に出た試行を、AI の答えによらず起きた回に数える。
+- 見直しは、困る人（画面の課題を除く）に起きた回だけを起きた回とし、題が「した」と言う動きごとに、それをした手の事実を挙げさせる。手の無い動き（本人の知識や決まりに書いてあるだけのこと）は題と違う所として扱い、題を言い直すか、その試行を数から外す。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
-- **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・間違いや抜けが直されないまま終わった（`left_wrong`。挙げたファイルが、挙げていない後の手で書き直されていないもの）・失った時間が 10 分以上。`medium` = 挙げた手が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。失った時間は、課題の一覧に出す大きさと同じ測り（`issue-finds.ts` の `lostIn`）で、待った・書き直した・同じ中身をもう一度書いた・答えの無い所を探した時間のうち、一番長いもの。間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。
+- **重さの基準（Phase 2c、`SEVERITY_RULES`）**: `high` = 目的に届かなかった（`goal_not_reached`。その手のあと同じ Actor の手が max(3, 全体の 20%) 以内で、記録で確かめられたもの）・人の助けが要った（`needed_help`。挙げた手か直後の 3 手に `say` / `send_mail` がある）・間違いや抜けが直されないまま終わった（`left_wrong`。挙げたファイルが、挙げていない後の手で書き直されていないもの）・失った時間が 10 分以上。`medium` = 挙げた手が 3 手以上。`low` = それ未満。`steps` が無く確かめられないものは `medium`。失った時間は、課題の一覧に出す大きさと同じ測り（`issue-finds.ts` の `lostIn`）で、待った・書き直した・同じ中身をもう一度書いた・答えの無い所を探した時間のうち、一番長いもの。何人もが失っていれば、一番長く失った社員 1 人の分で、足さない。間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。
 - **`left_wrong` を選ぶとき**: 終わりの時点の記録で確かめられることに限る。残った成果物か送った連絡の中身が、渡された資料・決まり・ほかの成果物と合わないか、要ると書いてある知らせが送られていないとき。後で困るはずという推測だけのもの、成果物か連絡の中で「未定」「確かめてから見直す」のように断ってあるものは選ばない。途中で気づいて直したものは `detour` か `minor`。確かめる段でも、同じ決め方で見直す。
 - **確かめる段**（actorId `judge-verify`）: 候補の本文と根拠の行（挙げた事実と手）、職場の人（初めから知っていることを含む）と終わり方、人をまたいだ用件の流れを渡し、落とす・まとめる・分ける・cause と `work_process_kind` を直す。答えが読めない候補はそのまま残す。さらに、同じまとまりの cause は試行をまたいだ多数に合わせる（同数なら変えない）。拾う段は actorId `judge`（ソフトを見る目）と `judge-work`（仕事の流れを見る目）。候補の `steps` が空なら、根拠の事実が起きた手で補う。
 - **app_ux の画面確認（Phase 3b）**: `cause: app_ux` の候補だけ、その手の画面の写真（既定 2 枚。写真の無い手（失敗したクリックなど）は、同じ Actor がその前に最後に撮った画面で補い、手の順に並べて先頭と末尾から均等に採る）を画像として渡し（CLI は `--input-format stream-json`、API は base64 の image）、「画面を目で見ている人でも同じことが起きるか」を確かめる。`designed_behavior`（設計どおりで人に意味と進め方が分かる）または `worldsim_artifact`（WorldSim の見え方・ドライバーの差）なら cause を `simulation_artifact` に変え、`observed` に「WorldSim の見え方の差」と分かる理由を残す。画像を読めないときは snapshot の文字で確かめ（`input: snapshot`）、両方無ければ LLM を呼ばず `unavailable`。
@@ -221,8 +225,8 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 
 ```ts
 IssueView {
-  issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */, said? /* 用件が、件名の無い発言から始まるとき。話した人と相手 */: {from, to: string[]},
-            size: {of, value, unit /* of ごとに 1 つ。時間が測れない blocked は trials（起きた回の数） */}, counted? /* 大きさに数えた所の、evidence の回の 1 日の中の位置。割り込みと、席を立つ課題だけ */: {from, to}[], evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
+  issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人。size が時間なら、その時間を失った本人 */, work /* 用件の題 */, said? /* 用件が、件名の無い発言から始まるとき。話した人と相手 */: {from, to: string[]},
+            size: {of, value, unit /* of ごとに 1 つ。時間が測れないか、待ったのが職場の外の人だけの blocked は trials（起きた回の数） */}, counted? /* 大きさに数えた所の、evidence の回の 1 日の中の位置。割り込みと、席を立つ課題だけ */: {from, to}[], evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
             trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */, note? /* AI が 1 日を見て書いた、その回で起きていることの説明 */: {trial, text},
             weight? /* 並べるのに使った値を、1 番を 1 とした割合。1 番の値が 0 なら無い */,
             seen? /* 資料から作った職場だけ。run 動かして・paper 資料に・both 両方・elsewhere よそで */, paper? /* 資料の中の同じ困りごと */: {doc, at, quote}[], guess? /* 根拠が触れている、推測で置いた物 */: string[], folded? /* 後ろにまとめるもの */ }[],  // 並びは出す順

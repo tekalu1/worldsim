@@ -102,7 +102,17 @@ export function collectScreens(store: RecordStore, steps: ActorStepRecord[], fac
 }
 
 /** 引用は評価役に渡した文字と照らす。空白と改行の違いは問わない。 */
-const flat = (x: string) => x.replace(/\s+/g, " ").trim();
+export const flat = (x: string) => x.replace(/\s+/g, " ").trim();
+
+/** 引いた文の全部が、その画面の重ならない所にあるか。「未承認」の中の「承認」を、別の表示とは数えない。 */
+export function shownTogether(s: Screen, quotes: string[]): boolean {
+  let text = flat(s.text);
+  return [...quotes].sort((a, b) => flat(b).length - flat(a).length).every((q) => {
+    const at = text.indexOf(flat(q));
+    if (at >= 0) text = `${text.slice(0, at)}\n${text.slice(at + flat(q).length)}`;
+    return at >= 0;
+  });
+}
 
 /** after が step の画面にあり、before が別の所（操作した部品・同じ画面の重ならない所・前の画面）にある。 */
 function quotedIn(s: Screen, screens: Screen[], before: string, after: string): boolean {

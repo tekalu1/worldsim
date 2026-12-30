@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compareStores, decide, displayOrder, type CompareResult } from "../src/core/compare.ts";
-import { recheckClusters, trialStores, type Cluster, type TrialJudgement, type RunJudgement } from "../src/core/judge.ts";
+import { recheckClusters, trialStores, type Burden, type Cluster, type TrialJudgement, type RunJudgement } from "../src/core/judge.ts";
 import { askJson } from "../src/core/judge-json.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { createParts } from "../src/core/parts.ts";
@@ -490,8 +490,8 @@ test("単独の評価は全部の課題を試行ごとに 1 回で見直し、�
   assert.match(usage.error!, /判定できなかった.*429/);
 });
 
-/** 回ごとに答えを決めた見直し役。differs は、起きたが題と違う所（null は、起きなかった）。titles は、題を直す係の答え（呼ばれるたびに 1 つ）。 */
-function titled(differs: Record<number, string | null>, titles: unknown[] = []) {
+/** 回ごとに答えを決めた見直し役。differs は、起きたが題と違う所（null は、起きなかった）。titles は、題を直す係の答え（呼ばれるたびに 1 つ）。untold は、一緒に出す文の違う所。 */
+function titled(differs: Record<number, string | null>, titles: unknown[] = [], untold = "") {
   const store = run("a", times(3, (i) => ({ occurred: [`X${i + 1}`] })), []);
   const finding = (n: number) => ({ title: "9 月の表を 10 月の表に写した", signature: "表", observed: `回 ${n} に起きたこと`, severity: n === 1 ? "high" : "low", steps: [1], evidence: { facts: ["f0001"] } });
   const trials = trialStores(store).map(({ label }, i) => ({ trial: i + 1, dir: label, findings: i < 2 ? [finding(i + 1)] : [] })) as unknown as TrialJudgement[];
@@ -504,7 +504,7 @@ function titled(differs: Record<number, string | null>, titles: unknown[] = []) 
       const trial = Number(/\[起きた X(\d)\]/.exec(req.prompt)?.[1]);
       const text = req.actorId === "judge-title"
         ? JSON.stringify({ titles: [titles[Math.min(asked.push(req.prompt), titles.length) - 1]] })
-        : JSON.stringify({ results: [{ id: "p1", reached: true, occurred: differs[trial] !== null, facts: ["f0001"], reason: "見た", differs: differs[trial] ?? "", shows: [{ fact: "f0001", quote: `写した ${trial}` }] }] });
+        : JSON.stringify({ results: [{ id: "p1", reached: true, occurred: differs[trial] !== null, facts: ["f0001"], reason: "見た", differs: differs[trial] ?? "", told: [{ no: 1, seen: untold, ok: !untold }], shows: [{ fact: "f0001", quote: `写した ${trial}` }] }] });
       return { text, costUsd: 0.01, wallMs: 1, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
     },
   };
@@ -541,15 +541,17 @@ test("言い直した題でも違う回は、最初に挙げた回でも数か�
   assert.deepEqual(c.rechecks?.find((r) => r.trial === 1), { key: "c1", trial: 1, result: "not_occurred", facts: ["f0001"], reason: "理由 1" });
 });
 
-test("起きていないとした回も、言い直した題がそのまま本当なら数える。題が合っていれば、見直しの答えのままにする", async () => {
+test("起きていないとした回も、言い直した題がそのまま本当なら数える。題が合っていても回が分かれれば、並べて見比べ、題は変えない", async () => {
   const title = { id: "c1", title: "9 月の表をそのまま写した", trials: holds(true, true, true) };
   const { c, asked, go } = titled({ 1: "「10 月の表」: 9 月のまま", 3: null }, [title]);
   await go();
   assert.deepEqual([c.trials, c.rechecks?.[0].result, c.rechecks?.[0].facts], [[1, 2, 3], "occurred", ["f0001"]]);
   assert.match(asked[0], /回 3（起きていないとした）/);
-  const same = titled({ 3: null }, [title]);
-  await same.go();
-  assert.deepEqual([same.c.trials, same.asked.length], [[1, 2], 0]);
+  for (const third of [true, false]) {
+    const same = titled({ 3: null }, [{ ...title, trials: holds(true, true, third) }]);
+    await same.go();
+    assert.deepEqual([same.c.trials, same.c.title, same.asked.length], [third ? [1, 2, 3] : [1, 2], "9 月の表を 10 月の表に写した", 1]);
+  }
 });
 
 test("題の答えに回が欠けるか、挙げた回が 1 つも残らなければ聞き直し、駄目なら割合を出さない", async () => {
@@ -560,6 +562,61 @@ test("題の答えに回が欠けるか、挙げた回が 1 つも残らなけ�
   const bad = titled({ 3: "違う" }, [{ ...good, title: "" }]);
   await bad.go();
   assert.match(bad.usage.error!, /題/);
+});
+
+test("まとまりの聞くことが記録に無い動きを前提にしていれば、題と一緒に直す。数が合わなければ聞き直す", async () => {
+  const title = { id: "c1", title: "9 月の表を 10 月の表に写した", trials: holds(true, true, true) };
+  const { c, asked, trials, go } = titled({}, [title, { ...title, asks: ["表は、いつ写しますか"] }], "「写し直した」: 写し直していない");
+  trials[0].findings[0].asks = [{ to: "a", text: "写し直したのは、いつですか" }];
+  await go();
+  assert.deepEqual([asked.length, c.asks, trials[0].findings[0].asks], [2, [{ to: "a", text: "表は、いつ写しますか" }], [{ to: "a", text: "写し直したのは、いつですか" }]]);
+  for (const x of ["聞くこと 1（a へ）: 写し直したのは、いつですか", "記録と違う所: 聞くこと（a へ）: 写し直したのは、いつですか → 「写し直した」: 写し直していない"]) assert.ok(asked[0].includes(x), x);
+});
+
+/** 手間・疲れ 1 件を見直しにかける。answers は回ごとの答え、title は題を直す係の答え。 */
+async function burden(answers: Record<number, object>, title?: object) {
+  const store = run("a", times(3, (i) => ({ occurred: [`X${i + 1}`] })), []);
+  const trials = trialStores(store).map(({ label }, i) => ({ trial: i + 1, dir: label, findings: [] })) as unknown as TrialJudgement[];
+  const b = { id: "b1", trial: 2, actor: "a", title: "出なければ画面を開き直す", text: "2 回開き直した。", ask: "何回開き直しますか", kind: "effort", quotes: [], spans: [], count: "operate" } as unknown as Burden;
+  const asked: { id: string; prompt: string }[] = [];
+  const usage: RunJudgement["llm"] = { calls: 0, cost_usd: 0, wall_ms: 0 };
+  const llm: LlmProvider = {
+    name: "burden",
+    async complete(req) {
+      asked.push({ id: req.actorId, prompt: req.prompt });
+      const trial = Number(/\[起きた X(\d)\]/.exec(req.prompt)?.[1]);
+      const text = JSON.stringify(req.actorId === "judge-title" ? { titles: [{ id: "b1", common: "", ...title }] }
+        : { results: [{ id: "p1", reached: true, did: [], occurred: true, facts: ["f0001"], reason: "見た", differs: "", told: [], ...answers[trial] }] });
+      return { text, costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+    },
+  };
+  await recheckClusters(trialStores(store), trials, [], llm, parts, usage, [b]);
+  return { b, asked, usage, results: b.rechecks?.map((r) => r.result) };
+}
+
+test("手間・疲れも、まとまりと同じ見直しを通す。挙がった回でも起きたかから聞き、画面に出す文はその回だけで照らす", async () => {
+  const { b, asked, results } = await burden({ 3: { occurred: false } }, { title: "別の題", text: "2 回開いた。", asks: ["何回開きますか"], trials: holds(true, true, false) });
+  assert.deepEqual([results, asked.map((x) => x.id), b.title, b.text, b.ask], [["occurred", "occurred", "not_occurred"], ["recheck", "recheck", "recheck", "judge-title"], "出なければ画面を開き直す", "2 回開き直した。", "何回開き直しますか"]);
+  assert.deepEqual(asked.slice(0, 3).map((x) => x.prompt.includes("この記録について画面に出す文:\n  1. 2 回開き直した。\n  2. 聞くこと（a へ）: 何回開き直しますか")), [false, true, false]);
+});
+
+test("した手が記録に無い動きは題と違う所にして、題・説明・聞くことを直す。どの回でも起きていなければ、数えない", async () => {
+  const none = { did: [{ act: "開き直す", facts: ["f9999"] }] };
+  const fixed = await burden({ 1: none, 2: { ...none, told: [{ no: 1, seen: "「2 回」: 開き直していない", ok: false }, { no: 2, seen: "開いた", ok: true }, { no: 9, seen: "無い番号", ok: false }] }, 3: none }, { title: "画面を開いて読む", text: "画面を開いた。", asks: ["何回開きますか"], trials: holds(true, true, true) });
+  assert.deepEqual([fixed.b.title, fixed.b.text, fixed.b.ask, fixed.results], ["画面を開いて読む", "画面を開いた。", "何回開きますか", ["occurred", "occurred", "occurred"]]);
+  const { prompt } = fixed.asked.at(-1)!;
+  for (const x of ["「開き直す」: それをした手が、この記録に無い", "回 2（挙がった）", "一緒に出す文（回 2 のこと）", "2 回開き直した。 → 「2 回」: 開き直していない"]) assert.ok(prompt.includes(x), x);
+  assert.ok(!prompt.includes("無い番号") && !prompt.includes("何回開き直しますか →"));
+  const never = await burden({ 1: { occurred: false }, 2: { occurred: false }, 3: { occurred: false } }, { title: "出なければ画面を開き直す", trials: holds(false, false, false) });
+  assert.deepEqual([never.usage.error, never.results], [undefined, ["not_occurred", "not_occurred", "not_occurred"]]);
+  // 説明と聞くことが言う動きも、手が無ければ違う所にする（AI が合うと答えていても）。手のある動きは、そのまま
+  const planned = await burden({ 2: { told: [{ no: 1, did: [{ act: "決まりを見て写す", facts: ["f9999"] }], seen: "決まりにある", ok: true }, { no: 2, did: [{ act: "開く", facts: ["f0001"] }], seen: "開いた", ok: true }] } }, { title: "別の題", text: "画面を開いた。", asks: ["何回開きますか"], trials: holds(true, true, true) });
+  assert.equal(planned.b.text, "画面を開いた。");
+  const wrongs = planned.asked.at(-1)!.prompt.split("記録と違う所: ")[1];
+  assert.ok(wrongs.startsWith("2 回開き直した。 → 「決まりを見て写す」: それをした手が、この記録に無い") && !wrongs.includes("「開く」"), wrongs);
+  // 場面まで進んでいない回は、題を直しても「起きなかった」にせず、全部の回の数から外したままにする
+  const early = await burden({ 1: none, 2: { reached: false, occurred: false } }, { title: "画面を開いて読む", text: "画面を開いた。", asks: ["何回開きますか"], trials: holds(true, false, true) });
+  assert.deepEqual(early.results, ["occurred", "not_reached", "occurred"]);
 });
 
 test("起きたのに題との違いを答えなければ、合うとみなさず聞き直す", async () => {

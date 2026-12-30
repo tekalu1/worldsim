@@ -22,12 +22,24 @@ export function personOf(people: Named[], who: string): Named | undefined {
   return new Set(near.map((p) => p.name)).size === 1 ? near[0] : undefined;
 }
 
+/**
+ * 模擬で動く人のうち、職場の社員。お客さまや取引先も人として動くことがあり、所属の違う人はアドレスの @ より後ろが違う。
+ * 職場は、ほかの所属の親になっている所（example.test と guest.example.test なら example.test）か、人の一番多い所。決められなければ、全員を社員とみなす。
+ */
+export function staffOf(people: { id: string; mail?: string }[]): Set<string> {
+  const home = (p: { mail?: string }) => p.mail?.split("@")[1]?.toLowerCase();
+  const sizes = [...new Set(people.map(home))].filter((at) => at !== undefined)
+    .map((at) => ({ at, n: people.filter((p) => home(p) === at || home(p)?.endsWith(`.${at}`)).length })).sort((a, b) => b.n - a.n);
+  const own = sizes.length > 1 && sizes[0].n > sizes[1].n ? sizes[0].at : undefined;
+  return new Set(people.filter((p) => !own || !home(p) || home(p) === own).map((p) => p.id));
+}
+
 /** 名前の引けないアドレスは、文の中ではこう書く。 */
 const nameIn = (people: Named[], x: string) => personOf(people, x)?.name ?? (x.includes("@") ? "アドレス" : x);
 /** 文の中の id かアドレスの形をした語。ファイル名とパスの一部・英語の文の中の語は、id と同じ綴りでも拾わない。 */
 const WORD = /(?<![\w@./\\<+-]|[a-z] )[a-z][\w+-]*(?:\.[\w+-]+)*(?:@[\w-]+(?:\.[\w-]+)*)?(?![\w@/\\+-]|\.\w| [a-z])/gi;
-/** 文の中の id とアドレスを名前に替える。 */
-export const withNames = (people: Named[], text: string) => text.replace(WORD, (x) => nameIn(people, x));
+/** 文の中の id とアドレスを名前に替える。かぎかっこで引いた id は、打ち込んだログイン名のように、記録にある字そのものなので残す。 */
+export const withNames = (people: Named[], text: string) => text.replace(WORD, (x, at: number) => (!x.includes("@") && text[at - 1] === "「" && text[at + x.length] === "」" ? x : nameIn(people, x)));
 /** 文の中の id だけを名前に替える。アドレスは、文が言っている中身のことがあるので残す。名前の後に添えた id は、同じ人を 2 度言うだけなので消す。 */
 export function withoutIds(people: Named[], text: string): string {
   const named = text.replace(WORD, (x) => (x.includes("@") ? x : nameIn(people, x)));

@@ -6,9 +6,10 @@
 // Judge に「起きてほしい摩擦の答え」は渡さない。渡すのは記録だけ。
 import { z } from "zod";
 import { collectScreens, screenFinding, SCREEN_SYSTEM } from "./screen-review.ts";
-import { describeIssue, recheckTrial, type IssueCheck } from "./recheck.ts";
+import { describeIssue, recheckTrial, spentLine, type IssueCheck } from "./recheck.ts";
 import { askChecked, askJson, schemas, retryNote } from "./judge-json.ts";
 import { hasPace, readWork } from "./burden.ts";
+import { countLines } from "./burden-compare.ts";
 import { findBurdens, type FoundBurden } from "./burden-find.ts";
 import { extractJson } from "./actions.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
@@ -16,7 +17,7 @@ import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
 import { lostIn, readTrial, type TrialRecord } from "./issue-finds.ts";
 import { causeKeysOfFindings, extractCauseKey, type CauseHints, type CauseKey } from "./cause-key.ts";
 import { RECORD_VERSION, type Metrics } from "./analyze.ts";
-import { withoutIds, withOutsiders, type Named } from "./names.ts";
+import { staffOf, withoutIds, withOutsiders, type Named } from "./names.ts";
 import { formatLongDate } from "./schema.ts";
 import type { WorldParts } from "./parts.ts";
 import { ShownSchema, showsAsk } from "./shows.ts";
@@ -140,6 +141,8 @@ export interface Cluster {
   trials: number[];
   /** members は初回だけ。見直し分と、題が合わず数から外した回は、試行番号と根拠を別に残す。 */
   rechecks?: (IssueCheck & { trial: number })[];
+  /** 見直しで直した、現場で聞くこと。無ければ、初めの指摘の asks をそのまま使う。 */
+  asks?: Finding["asks"];
   not_reached?: number;
   unknown?: number;
   k: number;
@@ -149,6 +152,9 @@ export interface Cluster {
   cause_keys?: string[];
   signatures?: string[];
 }
+
+/** 手間か疲れ 1 件。rechecks は、まとまりと同じ見直しの結果で、1 日を見せた試行も入る。見直しの無い前の判定には無い。 */
+export type Burden = Omit<FoundBurden, "work"> & { trial: number; id?: string; rechecks?: Cluster["rechecks"] };
 
 export function failedTrials(j: RunJudgement) {
   return j.trials.filter(t => t.status === "failed" || t.llm?.error);
@@ -174,7 +180,7 @@ export interface RunJudgement {
   trials: TrialJudgement[];
   clusters: Cluster[];
   /** 手間と疲れ（trial は、1 日を見せた試行）。人の時間が記録に無ければ無い。 */
-  burdens?: (Omit<FoundBurden, "work"> & { trial: number })[];
+  burdens?: Burden[];
   llm: { calls: number; cost_usd: number; wall_ms: number; error?: string };
 }
 
@@ -483,7 +489,7 @@ function addUsage(acc: TrialJudgement["llm"], r: LlmResult) {
 const actionTypeOf = (s: ActorStepRecord) => (s.action && typeof s.action === "object" ? ((s.action as any).type as string | undefined) : undefined);
 
 /**
- * 重さを、effect と、挙げた手の数・記録で測った失った時間（課題の一覧と同じ lostIn）で決める。
+ * 重さを、effect と、挙げた手の数・記録で測った失った時間（課題の一覧と同じ lostIn。一番長く失った社員 1 人の分）で決める。
  * high = 越えられなかった（その後の手が少ない）・人に頼んだ（頼む手がある）・間違いや抜けが残った（挙げたファイルがその後に書き直されていない）・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。
  * effect の主張が記録で確かめられないときは、数字だけで決める。
  */
@@ -491,7 +497,7 @@ export function decideSeverity(f: Pick<Finding, "effect" | "work_process_kind" |
   if (f.effect === "screen_only") return { severity: "low", detour: { steps: 0, minutes: 0 }, basis: "画面の矛盾のみ。遠回りなし" };
   const { steps } = record;
   const listed = steps.filter((s) => f.steps.includes(s.step));
-  const detour = { steps: listed.length, minutes: Math.round(Math.max(...Object.values(lostIn(record, f))) * 10) / 10 };
+  const detour = { steps: listed.length, minutes: Math.round(Math.max(0, ...[...staffOf(record.trace.people)].flatMap((id) => Object.values(lostIn(record, f, id)))) * 10) / 10 };
   const actor = f.actor && steps.some((s) => s.actor === f.actor) ? f.actor : listed[listed.length - 1]?.actor;
   const mine = steps.filter((s) => s.actor === actor).sort((a, b) => a.step - b.step);
   const lastListed = Math.max(0, ...listed.filter((s) => s.actor === actor).map((s) => s.step));
@@ -1309,10 +1315,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
       });
       attachClusterKeys(own, found);
     }
-    if (whole && stores.length > 1 && !usage.error) {
-      await recheckClusters(stores, own, found, llm, opts.parts, usage);
-      if (usage.error) clusters.length = 0;
-    }
+    let costs: Burden[] = [];
     if (whole && !usage.error && stores.every(hasPace)) {
       const account = (r: LlmResult) => {
         usage.calls++;
@@ -1320,10 +1323,17 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
         usage.wall_ms += r.wallMs;
       };
       try {
-        burdens = [...(burdens ?? []), ...(await findBurdens(stores.map((t) => readWork(t)), llm, account)).map(({ work, ...b }) => ({ ...b, trial: own[work].trial! }))];
+        const before = burdens?.length ?? 0;
+        costs = (await findBurdens(stores.map((t) => readWork(t)), llm, account)).map(({ work, ...b }, i) => ({ id: `b${before + i + 1}`, ...b, trial: own[work].trial! }));
+        burdens = [...(burdens ?? []), ...costs];
       } catch (e) {
         usage.error = `手間と疲れを調べられなかった（${(e as Error).message}）`;
       }
+    }
+    // まとまりも、1 日を見て挙がった手間・疲れも、画面に出す前に同じ見直しを通す。1 回だけなら、まとまりは確かめる段で済んでいる
+    if (whole && !usage.error) {
+      await recheckClusters(stores, own, stores.length > 1 ? found : [], llm, opts.parts, usage, costs);
+      if (usage.error) clusters.length = 0;
     }
   }
   opts.onStep?.();
@@ -1337,29 +1347,39 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
 }
 
 const TITLE_SYSTEM = `あなたは課題の題を直す係です。同じ仕事を何回か繰り返した記録から見つかった「課題」と、その課題が起きた回ごとの記録の抜き書きを受け取ります。
-題は、起きた回数と並べて画面に出ます。読む人は「この題のことが、その回の全部で起きた」と読みます。今の題は、どれかの回の記録と合っていません。
+題は、起きた回数と並べて画面に出ます。読む人は「この題のことが、その回の全部で起き、ほかの回では起きなかった」と読みます。今の題は、どれかの回の記録と合っていないか、起きたとした回と起きていないとした回に分かれています。回は 1 回ずつ別々に確かめたので、同じことが、回によって起きた・起きていないと違う見方で決められていることがあります。
 
-回には印が付いています。「見つけた」「起きた」は困りごとが起きた回、「起きていないとした」は、今の題では起きていないとされた回です。
+回には印が付いています。「見つけた」「起きた」は困りごとが起きた回、「起きていないとした」は、今の題では起きていないとされた回です。「挙がった」は、1 日の並びを見て挙がっただけで、まだ記録で確かめていない回です。
 
 課題ごとに、次の順で決めます。
-1. common: 「見つけた」「起きた」の回を全部見比べ、もとの題の困りごとのうち、その全部の回で起きたことを書く。一部の回だけのこと（日付・数・人・物・場所・順番・していないこと）は入れない。
-2. title: common を、もとの題と同じくらいの長さの 1 文にする。「見つけた」「起きた」の回の全部で、そのまま本当になること。
+1. common: 「見つけた」「起きた」「挙がった」の回を全部見比べ、もとの題の困りごとのうち、その全部の回で起きたことを書く。一部の回だけのこと（日付・数・人・物・場所・順番・していないこと）は入れない。
+2. title: common を、もとの題と同じくらいの長さの 1 文にする。「見つけた」「起きた」「挙がった」の回の全部で、そのまま本当になること。
+   - 抜き書きにした手が無い動き（開き直した・見比べた など）と、開いていない・写していない物の名前は、題に残さない。知っていることや決まりに書いてあるだけの動きも同じ。
    - もとの題の、全部の回で本当の言葉はそのまま使い、違う所だけを全部の回で本当の言い方に替えるか、落とす。どの回の抜き書きにも無いことを足さない。
    - どの仕事の何がどうなって困ったかが、題だけで分かるように書く。
    - 回を諦めてよいのは、全部の回に合わせると何が困ったのかが分からない題（「書類に誤りがある」のような、どの職場にも言える文）にしかならないときだけ。
-     そのときは合わない回を諦め、残りの回で本当になる題にする。「見つけた」回の少なくとも 1 つは残す。
+     そのときは合わない回を諦め、残りの回で本当になる題にする。「見つけた」回があれば、少なくとも 1 つは残す。
+   - 「見つけた」回が無く、もとの題の困りごとがどの回でも起きていなければ、別の困りごとに作り替えない。もとの題をそのまま書き、全部の回を holds: false にする。
+   - 「困る人」が書いてあれば、題も text も、その人に起きたことにする。ほかの人の話だけになる回は holds: false にする。
+   - 起きた回の「今の題と違う所」が全部「無し」なら、もとの題を 1 字も変えずに書く。
    - 「起きていないとした」回に合わせて題を変えない。「または」「など」で違うことを並べない。回や回数に触れない。
 3. trials: 書いた title を、渡された全部の回の抜き書きと 1 回ずつ、言葉ごとに照らす。
    reason に、その回で実際に起きたことを短く書く。title の全部がその回でそのまま本当なら holds を true、1 か所でも違うか抜き書きで確かめられなければ false。
-   「起きていないとした」回も同じに照らし、書いた title の困りごとがその回でも起きていれば true。
+   「起きていないとした」回も同じに照らし、書いた title の困りごとがその回でも起きていれば true。起きた回とは、同じ見方で比べる。起きた回で題のことだとした手・文・数と、同じことがこの回にもあれば true。量が違う・早く済んだ・ほかの手間の方が大きい、は false の理由にしない。false にするなら、起きた回とどこが違うかを reason に書く。
+   「この記録で数えた量」と「数えた量」がある回は、題が言う量・割合・割り込みの数を、その数で決める。
+4. text と asks: 「一緒に出す文」が付いた課題だけ書く。もとの説明と聞くことから、記録と違う所と、書いた title に合わない所だけを落とす。文の一部だけが違えば、そこだけを落としてつなぐ。落とすと何に困るのかが分からなくなる所だけは、抜き書きの手と事実にそのまま書いてある言い方に直す（順番・数・相手・していないことを、自分で組み立てない）。ほかの文は 1 字も変えずに写し、新しいことを足さない。説明が無ければ text は空文字 ""。
+   asks は、もとの聞くことと同じ数を、同じ順に書く。どれも、記録に無い動き・物・結末（「いつ決めましたか」と聞いて、決めたことにする など）を前提にしない、事実で答えられる 1 つの問いにする。聞く相手は変わらないので、その人が自分で知っているかしたことを聞く。
 
 答えは JSON だけ（前後に説明を書かない）。全部の課題に、渡された全部の回を 1 つずつ答える:
-{"titles":[{"id":"c1","common":"…","title":"…","trials":[{"trial":1,"reason":"…","holds":true}]}]}`;
+{"titles":[{"id":"c1","common":"…","title":"…","text":"…","asks":["…"],"trials":[{"trial":1,"reason":"…","holds":true}]}]}`;
 
-const TitlesSchema = z.object({ titles: z.array(z.object({ id: z.string(), title: z.string(), trials: z.array(z.object({ trial: z.number(), reason: z.string().default(""), holds: z.boolean() })) })) });
+const TitlesSchema = z.object({ titles: z.array(z.object({ id: z.string(), title: z.string(), text: z.string().default(""), asks: z.array(z.string()).default([]), trials: z.array(z.object({ trial: z.number(), reason: z.string().default(""), holds: z.boolean() })) })) });
 
-/** 場面まで進んだ 1 回。as は、挙げた回・見直して起きたとした回・起きていないとした回。differs は、題のうちこの回では本当でない所。 */
-interface Scene { trial: number; as: "見つけた" | "起きた" | "起きていないとした"; observed: string; differs: string; facts: string[]; steps: number[] }
+/** 場面まで進んだ 1 回。as は、確かめて挙げた回・1 日を見て挙がった回・見直して起きたとした回・起きていないとした回。differs は、題のうちこの回では本当でない所。untold は、この回のこととして出す文のうち記録と違う所。 */
+interface Scene { trial: number; as: "見つけた" | "挙がった" | "起きた" | "起きていないとした"; observed: string; differs: string; untold?: string; facts: string[]; steps: number[] }
+
+/** 題か、一緒に出す文に、起きた回の記録と違う所があるか。 */
+const misses = (hs: Scene[]) => hs.some(h => (h.as !== "起きていないとした" && h.differs) || h.untold);
 
 /** その回の根拠になった手と事実の行。 */
 function citedRows(rows: TimelineRow[], facts: FactBase[], h: Scene): string {
@@ -1367,20 +1387,32 @@ function citedRows(rows: TimelineRow[], facts: FactBase[], h: Scene): string {
   return rows.filter((r) => (r.kind === "step" ? steps.has(r.step!) : h.facts.includes(r.id!))).map((r) => (r.text.length > 3000 ? `${r.text.slice(0, 3000)}…（以下略）` : r.text)).join("\n");
 }
 
+const isBurden = (x: Cluster | Burden): x is Burden => "spans" in x;
+const spentBy = (x: Burden) => ({ actor: x.actor, cases: [...new Set(x.spans.map(s => s.case))] });
+
 /**
- * 模擬の都合を除く課題を、試行ごとに 1 回でまとめて聞き、起きた回数と題をそろえる。
+ * 模擬の都合を除く課題と、手間・疲れを、試行ごとに 1 回でまとめて聞き、起きた回数と題をそろえる。
  * 挙がらなかった試行には起きたかを、起きた試行の全部には題がそのまま本当かを聞く。題と違う回があれば題を言い直し、それでも違う回は数えない。
+ * 手間・疲れは 1 回の 1 日の並びから挙がっただけなので、その回でも起きたかから聞く。題と一緒に出す文（説明と聞くこと）も、その文の元の回の記録と照らす。
  */
-export async function recheckClusters(stores: RecordStore[], results: TrialJudgement[], clusters: Cluster[], llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
-  const issues = clusters.filter(c => c.cause !== "simulation_artifact");
+export async function recheckClusters(stores: RecordStore[], results: TrialJudgement[], clusters: Cluster[], llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"], burdens: Burden[] = []) {
+  const real = clusters.filter(c => c.cause !== "simulation_artifact");
+  const issues: (Cluster | Burden)[] = [...real, ...burdens];
   const trialOf = (i: number) => results[i].trial ?? i + 1;
   const findingOf = (m: Cluster["members"][number]) => results.find(t => t.trial === m.trial)?.findings[m.index];
-  const questions = issues.map(cluster => ({ key: cluster.id, title: cluster.title, description: describeIssue([{ cluster, findings: cluster.members.flatMap(m => findingOf(m) ?? []) }]) }));
-  const scenes = new Map<Cluster, Scene[]>(issues.map(c => [c, []]));
+  const told = (x: Cluster | Burden) => isBurden(x)
+    ? { trial: x.trial, text: x.text, asks: [x.ask], to: [x.actor], who: x.actor }
+    : { trial: x.members[0]?.trial, text: "", asks: (x.members.map(findingOf)[0]?.asks ?? []).map(a => a.text), to: (x.members.map(findingOf)[0]?.asks ?? []).map(a => a.to), who: x.cause === "work_process" ? x.members.map(findingOf)[0]?.actor : undefined };
+  const questions = issues.map(x => ({ ...(told(x).who ? { who: told(x).who } : {}), ...(isBurden(x) ? { spent: spentBy(x) } : { screen: x.members.flatMap(m => findingOf(m)?.evidence.quotes?.length ? [findingOf(m)!.evidence.quotes!] : [])[0] }), key: x.id!, title: x.title, description: isBurden(x) ? `- ${x.text}` : describeIssue([{ cluster: x, findings: x.members.flatMap(m => findingOf(m) ?? []) }]) }));
+  const scenes = new Map<Cluster | Burden, Scene[]>(issues.map(c => [c, []]));
   for (const [i, store] of stores.entries()) {
     if (!questions.length) break;
     const trial = trialOf(i);
-    const check = await recheckTrial(store, questions, llm, parts, questions.length);
+    const asked = questions.map((q, k) => {
+      const { trial: of, text, asks, to } = told(issues[k]);
+      return of === trial && (text || asks.length) ? { ...q, told: [...text.split(/(?<=。)/), ...asks.map((a, i) => `聞くこと（${to[i]} へ）: ${a}`)].map(x => x.trim()).filter(Boolean) } : q;
+    });
+    const check = await recheckTrial(store, asked, llm, parts, asked.length);
     usage.calls += check.llm.calls;
     usage.cost_usd += check.llm.cost_usd;
     usage.wall_ms += check.llm.wall_ms;
@@ -1388,12 +1420,19 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
       usage.error = `試行 ${trial} の割合を判定できなかった（${check.llm.error}）`;
       return;
     }
-    for (const { differs = "", shows, ...answer } of check.results) {
+    for (const { differs = "", untold, shows, ...answer } of check.results) {
       const c = issues.find(c => c.id === answer.key)!;
+      if (isBurden(c)) {
+        const own = trial === c.trial, occurred = answer.result === "occurred";
+        (c.rechecks ??= []).push({ ...answer, trial, ...(own && occurred && shows ? { shows } : {}) });
+        if (own) scenes.get(c)!.push({ trial, as: "挙がった", observed: c.text, differs: occurred ? differs : differs || answer.reason || "確かめられなかった", ...(untold ? { untold } : {}), facts: answer.facts, steps: [] });
+        else if (answer.facts.length) scenes.get(c)!.push({ trial, as: occurred ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, steps: [] });
+        continue;
+      }
       const f = c.members.filter(m => m.trial === trial).map(findingOf)[0];
       // 挙げた回は、起きたことが確かめてある。見直しで起きたと言えなければ、題と違う疑いがあるとして題を直す係に回す
       if (f && shows) f.evidence.shows = shows;
-      if (f) scenes.get(c)!.push({ trial, as: "見つけた", observed: f.observed, differs: answer.result === "occurred" ? differs : differs || answer.reason || "確かめられなかった", facts: [...new Set([...f.evidence.facts, ...answer.facts])], steps: f.steps });
+      if (f) scenes.get(c)!.push({ trial, as: "見つけた", observed: f.observed, differs: answer.result === "occurred" ? differs : differs || answer.reason || "確かめられなかった", ...(untold ? { untold } : {}), facts: [...new Set([...f.evidence.facts, ...answer.facts])], steps: f.steps });
       else {
         (c.rechecks ??= []).push({ ...answer, trial });
         if (answer.facts.length) scenes.get(c)!.push({ trial, as: answer.result === "occurred" ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, steps: [] });
@@ -1401,12 +1440,12 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
     }
   }
   try {
-    await retitle(stores, results, new Map([...scenes].filter(([, hs]) => hs.some(h => h.as !== "起きていないとした" && h.differs))), llm, parts, usage);
+    await retitle(stores, results, new Map([...scenes].filter(([, hs]) => misses(hs) || new Set(hs.map(h => h.as === "起きていないとした")).size > 1)), told, llm, parts, usage);
   } catch (e) {
     usage.error = `題を全部の回に合わせられなかった（${(e as Error).message}）`;
     return;
   }
-  for (const c of issues) {
+  for (const c of real) {
     c.trials = [...new Set([...c.members.map(m => m.trial), ...(c.rechecks ?? []).filter(r => r.result === "occurred").map(r => r.trial)])].sort((a, b) => a - b);
     c.k = c.trials.length;
     c.not_reached = c.rechecks?.filter(r => r.result === "not_reached").length ?? 0;
@@ -1416,17 +1455,21 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
   }
 }
 
-/** 題と違う回のある課題の題を、全部の回の記録を並べて 1 回で言い直す。起きた回は、言い直した題がそのまま本当の回だけにする。 */
-async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: Map<Cluster, Scene[]>, llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
+/**
+ * 題と違う回のある課題と、起きた回と起きていないとした回に分かれた課題を、全部の回の記録を並べて 1 回で見比べる。違う所があれば題を言い直す。
+ * 起きた回は、その題がそのまま本当の回だけにする。見直しは 1 回ずつ別々に聞くので、並べないと、同じことを回によって違う見方で数える。
+ */
+async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: Map<Cluster | Burden, Scene[]>, told: (x: Cluster | Burden) => { trial: number; text: string; asks: string[]; to: string[]; who?: string }, llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
   if (!wrong.size) return;
   const records = new Map(stores.map((store, i) => {
     const [facts, steps] = [readJsonl<FactBase>(store, "facts.jsonl"), readJsonl<ActorStepRecord>(store, "actors.jsonl")];
-    return [results[i].trial ?? i + 1, { facts, rows: timelineWithScreens(store, worldOf(store), parts, facts, steps).rows }] as const;
+    return [results[i].trial ?? i + 1, { facts, rows: timelineWithScreens(store, worldOf(store), parts, facts, steps).rows, work: hasPace(store) ? readWork(store) : undefined }] as const;
   }));
-  const prompt = [...wrong].map(([c, hs]) => [`## ${c.id}: ${c.title}`, ...hs.map(h => {
-    const { rows, facts } = records.get(h.trial)!;
-    return [`### 回 ${h.trial}（${h.as}）`, `起きたこと: ${h.observed}`, `今の題と違う所: ${h.differs || "無し"}`, "記録の抜き書き:", citedRows(rows, facts, h)].join("\n");
-  })].join("\n\n")).join("\n\n");
+  const prompt = [...wrong].map(([c, hs]) => [c, hs, told(c)] as const).map(([c, hs, say]) => [`## ${c.id}: ${c.title}${say.who ? `\n困る人: ${say.who}` : ""}`, ...hs.map(h => {
+    const { rows, facts, work } = records.get(h.trial)!;
+    const counted = isBurden(c) && work ? [spentLine(work, spentBy(c)).trim(), countLines(work)] : [];
+    return [`### 回 ${h.trial}（${h.as}）`, `起きたこと: ${h.observed}`, `今の題と違う所: ${h.differs || "無し"}`, ...counted, "記録の抜き書き:", citedRows(rows, facts, h)].join("\n");
+  }), ...(say.text || say.asks.length ? [[`### 一緒に出す文（回 ${say.trial} のこと）`, `説明: ${say.text || "無し"}`, ...say.asks.map((a, i) => `聞くこと ${i + 1}（${say.to[i]} へ）: ${a}`), `記録と違う所: ${hs.find(h => h.untold)?.untold ?? "無し"}`].join("\n")] : [])].join("\n\n")).join("\n\n");
   const answers = await askChecked(llm, { actorId: "judge-title", responseSchema: schemas["judge-title"], system: TITLE_SYSTEM, prompt }, r => {
     usage.calls++;
     usage.cost_usd += r.costUsd;
@@ -1440,17 +1483,27 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
       if (!t) throw new Error(`${c.id} の回 ${h.trial} の答えが無い`);
       return { ...h, holds: t.holds, reason: t.reason };
     });
-    if (!each.some(h => h.as === "見つけた" && h.holds)) throw new Error(`${c.id} の題が、見つけた回のどれでも本当でない`);
-    return { c, title: a.title.trim(), each };
+    if (!isBurden(c) && !each.some(h => h.as === "見つけた" && h.holds)) throw new Error(`${c.id} の題が、見つけた回のどれでも本当でない`);
+    const say = told(c), asks = a.asks.map(x => x.trim()).filter(Boolean);
+    if (each.some(h => h.holds) && (asks.length !== say.asks.length || (say.text && !a.text.trim()))) throw new Error(`${c.id} の text が無いか、asks の数がもとの聞くこと（${say.asks.length} つ）と違う`);
+    return { c, title: a.title.trim(), text: a.text.trim(), asks, each };
   }));
-  for (const { c, title, each } of answers) {
-    c.title = title;
+  for (const { c, title, text, asks, each } of answers) {
+    const first = !isBurden(c) && results.find(t => t.trial === c.members[0].trial)?.findings[c.members[0].index];
+    // 回が分かれただけの課題は、起きた回をそろえるだけで、合っている題は言い直さない
+    if (misses(each)) {
+      c.title = title;
+      if (isBurden(c)) Object.assign(c, text && asks.length ? { text, ask: asks[0] } : {});
+      else if (first && first.asks?.length === asks.length && asks.length) c.asks = first.asks.map((a, i) => ({ ...a, text: asks[i] }));
+    }
     for (const h of each) {
       const check = c.rechecks?.find(r => r.trial === h.trial);
+      // 場面まで進んでいない回・確かめられなかった回は、題が合わなくても「起きなかった」にしない
+      if (check && !h.holds && ["not_reached", "unknown"].includes(check.result)) continue;
       if (check) Object.assign(check, { reason: h.reason, result: h.holds ? "occurred" : "not_occurred" });
-      else if (!h.holds) (c.rechecks ??= []).push({ key: c.id, trial: h.trial, result: "not_occurred", facts: h.facts, reason: h.reason });
+      else if (!h.holds) (c.rechecks ??= []).push({ key: c.id!, trial: h.trial, result: "not_occurred", facts: h.facts, reason: h.reason });
     }
-    if (each.every(h => h.holds || h.as !== "見つけた")) continue;
+    if (isBurden(c) || each.every(h => h.holds || h.as !== "見つけた")) continue;
     c.members = c.members.filter(m => each.some(h => h.trial === m.trial && h.holds));
     attachClusterKeys(results, [c]);
     c.severity = SEVERITIES.find(s => c.members.some(m => results.find(t => t.trial === m.trial)?.findings[m.index]?.severity === s)) ?? c.severity;

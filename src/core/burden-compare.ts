@@ -1,6 +1,6 @@
 // 2 つの職場の、どちらの手間と疲れが重いか。渡された物の全部・人の 1 日の並び・数えた量を並べて AI に見せ、効き方を判断させる。
 // 負担の種類は決めておかない。渡された物が全く同じなら、AI に聞かずに差が無いと言う。
-import { BURDENS, countBurden, finished, loadOf, summarizeBurden, type BurdenOf, type BurdenSummary, type Counted, type Load, type Work } from "./burden.ts";
+import { BURDENS, countBurden, dayAsRecorded, finished, loadOf, summarizeBurden, type BurdenOf, type BurdenSummary, type Counted, type Load, type Work } from "./burden.ts";
 import { askChecked } from "./judge-json.ts";
 import type { LlmProvider } from "./llm.ts";
 import { pool } from "./pool.ts";
@@ -31,6 +31,8 @@ interface DayLine {
   actor: string;
   text: string;
   slot?: { from: number; to: number; case: string };
+  /** その間にした手。 */
+  hands?: string;
 }
 
 /** 負担が真ん中の回の、人ごとの 1 日の並び。work は、その回が渡した works の何番目か。 */
@@ -43,6 +45,8 @@ export function dayOf(all: Work[]): { work: number; names: Map<string, string>; 
       const during = slots.find((s) => s.from < m.t && m.t < s.to);
       return { actor, t: m.t, order: 0, text: `${clock(m.t)} ${title(m.case)}の連絡が届く${during ? `（${title(during.case)}の途中）` : ""}` };
     });
+    // 前の仕事の終わりと次の仕事の始まりは同じ時刻になるので、用件も見て付ける
+    const hands = work.hands.get(actor)!.map((h) => ({ slot: slots.findLast((s) => s.case === h.case && s.from <= h.t), text: `${clock(h.t)} ${h.text}` }));
     for (const [i, s] of slots.entries()) {
       const free = i ? s.from - slots[i - 1].to : 0;
       if (free >= MIN) out.push({ actor, t: slots[i - 1].to, order: 2, text: `${clock(slots[i - 1].to)}–${clock(s.from)} 手が空く（${Math.round(free / MIN)} 分）` });
@@ -55,23 +59,34 @@ export function dayOf(all: Work[]): { work: number; names: Map<string, string>; 
         ...away.map((x) => `席を離れて「${x.name}」${x.min} 分`),
       ].join("、");
       const again = slots.slice(0, i).some((x) => x.case === s.case);
-      out.push({ actor, t: s.from, order: 1, slot: { from: s.from, to: s.to, case: s.case }, text: `${clock(s.from)}–${clock(s.to)} ${title(s.case)}${again ? "に戻る" : "に取りかかる"}（${what}）` });
+      out.push({ actor, t: s.from, order: 1, slot: { from: s.from, to: s.to, case: s.case }, hands: hands.filter((h) => h.slot === s).map((h) => h.text).join("、"), text: `${clock(s.from)}–${clock(s.to)} ${title(s.case)}${again ? "に戻る" : "に取りかかる"}（${what}）` });
     }
     return out.sort((x, y) => x.t - y.t || x.order - y.order).map(({ t, order, ...line }) => line);
   });
   return { work: all.indexOf(work), names: new Map(work.world.actors.map((a) => [a.id, a.name])), lines };
 }
 
-/** 1 日の並びを文にする。numbered なら、仕事に当たっている行に 1 からの番号を付ける。 */
+/** 1 日の並びを文にする。numbered なら、仕事に当たっている行に 1 からの番号と、その間にした手を付ける。 */
 export function dayText({ names, lines }: ReturnType<typeof dayOf>, numbered = false): string {
   let n = 0;
   return lines.flatMap((x, i) => [
     ...(x.actor === lines[i - 1]?.actor ? [] : [`${names.get(x.actor)}の 1 日`]),
     `- ${numbered && x.slot ? `[${++n}] ` : ""}${x.text}`,
+    ...(numbered && x.hands ? [`  手: ${x.hands}`] : []),
   ]).join("\n");
 }
 
 export const countText = (counts: Counted[]) => counts.filter((c) => c.value).map((c) => `${BURDENS[c.of]} ${c.value} ${c.unit === "min" ? "分" : c.of === "due" ? "つ" : "回"}`).join("、");
+
+/** 1 回の 1 日の、人ごとの量と、数に入れた割り込みの時刻。全員を足した値だけを渡すと、1 人の分として説明に書かれる。 */
+export const countLines = (w: Work): string => {
+  const { names } = dayOf([w]);
+  return w.days.flatMap((d) => {
+    const text = countText(countBurden([{ ...w, days: [d] }]));
+    const cut = dayAsRecorded(w, d.actor).interruptions.map((x) => clock(x.at)).join("・");
+    return text ? [`数えた量（${names.get(d.actor)}）: ${text}${cut ? `（途中で届いたのは ${cut}）` : ""}`] : [];
+  }).join("\n");
+};
 
 // ---- 聞く ----
 

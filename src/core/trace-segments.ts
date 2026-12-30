@@ -6,6 +6,8 @@ import type { TraceInput } from "./trace-input.ts";
 import { topicOf } from "./work-flow.ts";
 
 const MIN = 60_000;
+/** 件名の中の、物を指す語。漢字かカタカナの続き、英数字の番号。 */
+const WORD = /[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*|[\p{Script=Han}々]{2,}|[\p{Script=Katakana}ー]{2,}/gu;
 /** これだけ手が空けば、続けて当たったとはみなさない（休みとみなす長さと同じ）。 */
 export const BREAK_MIN = 10;
 
@@ -43,6 +45,36 @@ export function segments(trace: WorkTrace, input: TraceInput) {
     const said = text(key);
     return said.includes(path) || (stem.length > 1 && said.replace(/[~\w.-]*\/[^\s、。「」（）()]+/g, " ").includes(stem));
   };
+  /** 文が、書類や画面の場所を言っているか。日付の「12/30」は場所ではない。 */
+  const PLACE = /(?<!\d)\/[^\s、。「」（）()]|\/[^\s\d、。「」（）()]/;
+  /** その文が、書類の入っているフォルダーを、フォルダーとして挙げているか（中の別の書類の場所は除く）。 */
+  const inFolder = (said: string, path: string) => {
+    const dir = path.slice(0, path.lastIndexOf("/") + 1);
+    return dir.length > 1 && said.split(dir).slice(1).some((rest) => !rest || /^[\s、。「」（）()]/.test(rest));
+  };
+  /** 何かを読んで、そのまま今の用件の連絡に返事をしたか。前の仕事で使った書類でも、返事のために読み直したもの。 */
+  const answering = (key: string | null, next: ActorStepRecord[]) => {
+    const then = next.find((s) => (s.action as Action | null)?.type !== "read_file")?.action as Action | null | undefined;
+    return key !== null && then?.type === "send_mail" && topicOf(then.subject) === topicOf(cases.find((c) => c.key === key)!.title);
+  };
+  /** 「確認する」のように、することを言う語。どの用件にも出てくるので、物の名前と扱わない。 */
+  const said = messages.map((m) => m.text).join(" ").normalize("NFKC");
+  const isAct = (w: string) => ["", "を"].some((o) => ["し", "する", "すれ", "いたし", "致し", "お願い", "ください", "下さい"].some((v) => said.includes(w + o + v)));
+  /** 件名が挙げている物（人・会社の名前、番号、仕事の名前）が、知っている用件のうち 1 つの初めの連絡にだけ出てくれば、その用件。今の用件にだけ出てくる物も挙げていれば、今の用件のまま。 */
+  const named = (subject: string, known: string[], current: string | null) => {
+    const words = [...new Set(subject.normalize("NFKC").match(WORD) ?? [])].map((w) => w.replace(/[様氏殿]$/, "")).filter((w) => w.length > 1 && !isAct(w) && !/^\d{1,3}$/.test(w));
+    const first = known.map((key) => {
+      const m = messages.find((x) => x.id === cases.find((c) => c.key === key)!.messages[0])!;
+      const by = m.from ?? m.actor;
+      return { key, said: [people.find((p) => p.id === by)?.name ?? by, m.subject, m.text].join("\n").normalize("NFKC") };
+    });
+    const only = (ws: string[]) => ws.flatMap((w) => { const of = first.filter((x) => x.said.includes(w)); return of.length === 1 ? of[0].key : []; });
+    const [codes, all] = [only(words.filter((w) => /\d/.test(w))), only(words)]; // 番号は名前より確か
+    const count = (key: string | null) => (codes.length ? codes : all).filter((k) => k === key).length;
+    const best = known.toSorted((x, y) => count(y) - count(x));
+    if (count(current)) return current!;
+    return best.length && count(best[0]) > (best[1] ? count(best[1]) : 0) ? best[0] : undefined;
+  };
   const segmentOf = (actor: string, key: string | null): Segment => {
     let seg = trace.segments.find((x) => x.actor === actor && x.case === key);
     if (!seg) trace.segments.push((seg = { id: "s" + trace.segments.length, actor, case: key, steps: [], spans: [], demand: { pace: noPace(), wait: 0, away: 0, returns: 0 } }));
@@ -72,6 +104,8 @@ export function segments(trace: WorkTrace, input: TraceInput) {
       const direct = st.current && text(st.current).includes(path);
       if (direct || (mentions(st.current, path) && (!all.length || st.touched.has(path)))) return st.current;
       const loose = all.length ? all : st.known.filter((k) => base.length > 3 && text(k).includes(base));
+      // 物の名前がどの用件にも無く、今の用件が書類の場所を 1 つも言っていなければ、置き場のフォルダーを言っている用件のもの
+      if (!loose.length && st.current && !PLACE.test(text(st.current))) return st.known.findLast((k) => inFolder(text(k), path)) ?? st.current;
       return !loose.length || (st.current && loose.includes(st.current)) ? st.current : loose.at(-1)!;
     };
     const write = a?.type === "write_file" ? a.path : a?.type === "copy_file" || a?.type === "move_file" ? a.dst : undefined;
@@ -80,17 +114,22 @@ export function segments(trace: WorkTrace, input: TraceInput) {
       if (m) st.current = meet(m);
     } else if (write) {
       const before = st.known.find((k) => k !== st.current && outputs.get(k)?.has(write));
-      const named = names(write);
-      st.current = named === st.current && before && !mentions(st.current, write) ? before : named;
+      const at = names(write);
+      st.current = at === st.current && before && !mentions(st.current, write) ? before : at;
       if (st.current) outputs.set(st.current, (outputs.get(st.current) ?? new Set()).add(write));
-    } else if (a?.type === "read_file") st.current = names(a.path);
+    } else if (a?.type === "read_file") st.current = answering(st.current, st.next) ? st.current : names(a.path);
     else if (a?.type === "send_mail") {
       const topic = topicOf(a.subject);
       const to = [a.to].flat().map((x) => people.find((p) => p.mail === x || p.id === x)?.id ?? x);
-      const same = st.known.filter((k) => topicOf(cases.find((c) => c.key === k)!.title) === topic);
+      // 同じ件名のやり取りは、初めの連絡だけでなく、途中で社員が付けた件名でも続く
+      const same = st.known.filter((k) => cases.find((c) => c.key === k)!.messages.some((id) => topicOf(messages.find((m) => m.id === id)!.subject ?? "") === topic));
       const from = [...st.met].map((id) => messages.find((m) => m.id === id)!).filter((m) => to.includes(m.from ?? m.actor ?? "")).map((m) => caseOf.get(m.id)!);
-      st.current = same.at(-1) ?? ((st.current && from.includes(st.current)) || !from.length ? st.current : from.at(-1)!);
+      // 件名の後ろに言葉を足した返事（「〜（確認の結果）」）は、元の件名の続き
+      const within = st.known.filter((k) => topicOf(cases.find((c) => c.key === k)!.title).length >= 4 && topic.startsWith(topicOf(cases.find((c) => c.key === k)!.title)));
+      st.current = same.at(-1) ?? within.at(-1) ?? named(a.subject, st.known, st.current) ?? ((st.current && from.includes(st.current)) || !from.length ? st.current : from.at(-1)!);
     }
+    // 声には件名が無いので、話した中の物の名前と番号で見る
+    else if (a?.type === "say") st.current = named(a.text, st.known, st.current) ?? st.current;
     if (write || a?.type === "read_file") st.touched.add(write ?? (a as { path: string }).path);
     stepCase.set(s.step, st.current);
     return arrived;
