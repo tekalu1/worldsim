@@ -26,7 +26,7 @@ async function api(p, body) {
   const r = await fetch('/api' + p, opt);
   let j = null;
   try { j = await r.json(); } catch (_) { /* 本文なし */ }
-  if (!r.ok) throw new Error((j && j.error) || 'HTTP ' + r.status);
+  if (!r.ok) throw Object.assign(new Error((j && j.error) || 'HTTP ' + r.status), { status: r.status });
   return j;
 }
 const shotUrl = (run, trial, name) => '/api/run/' + enc(run) + '/trial/' + trial + '/shot/' + enc(name) + '?token=' + enc(TOKEN);
@@ -395,10 +395,10 @@ function pickWorld(id) {
   if (!fit.some((s) => s.id === state.scenario)) state.scenario = fit.length && fit[0].intake ? fit[0].id : null;
 }
 /** 選んだ条件で前にかかった実時間（ミリ秒）の真ん中の値。最後まで流れた、同じ World・LLM・試行回数の Run から出す。同じ Scenario の Run があれば、それだけを見る。無ければ null */
-function usualWall() {
+function usualWall(days) {
   const ix = state.index, defs = runDefs(), w = defs.worlds.find((d) => d.id === state.world) || {};
   const world = w.name, scenario = (defs.scenarios.find((d) => d.id === state.scenario) || {}).name;
-  const like = ix.runs.filter((r) => r.wall_ms && !r.branch && (r.intake || null) === (w.intake || null) && r.world === world && r.llm === state.llm && r.n === state.n), same = like.filter((r) => r.scenario === scenario);
+  const like = ix.runs.filter((r) => r.wall_ms && !r.branch && (r.intake || null) === (w.intake || null) && r.world === world && r.llm === state.llm && r.n === state.n), same = like.filter((r) => (days ? String(r.days || [1]) === String(days) : r.scenario === scenario));
   const ms = (same.length ? same : like).map((r) => r.wall_ms).sort((a, b) => a - b), mid = ms.length >> 1;
   return ms.length ? (ms.length % 2 ? ms[mid] : (ms[mid - 1] + ms[mid]) / 2) : null;
 }
@@ -963,7 +963,8 @@ function ensureVisible(x) {
 }
 
 function renderTransport() {
-  const nums = trialNumbers();
+  // 資料から作った職場の Run は、試行ではなく 1 日を帯で切り替える。番号は、同じ 1 日を何回か動かしたときだけ
+  const nums = (intake.flow() && intake.reps()) || trialNumbers();
   if (!nums.includes(state.trial)) state.trial = nums[0];
   const r = curRunView();
   $('trialSeg').innerHTML = nums.map((n) => {
@@ -973,7 +974,7 @@ function renderTransport() {
     const oc = state.trace && state.trace.run === state.runId ? outcomeOf(state.trace.cluster, n) : '';
     return '<button type="button" class="tnum" role="tab" data-trial="' + n + '" aria-selected="' + (n === state.trial) + '" title="' + esc(stop ? '終わり方: ' + stop : '') + '">#' + n + (oc ? ' <span class="oc">' + OUTCOME[oc] + '</span>' : '') + '</button>';
   }).join('');
-  $('trialSeg').hidden = intake.flow() && (nums.length < 2 || (!curTrace() && intake.once()));
+  $('trialSeg').hidden = intake.flow() && nums.length < 2;
   $('btnSpeed').textContent = state.speed + 'x';
   $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
   document.querySelectorAll('[data-set="n"]').forEach((b) => { b.textContent = 'N=' + state.n; });
@@ -1026,7 +1027,7 @@ const weightBar = ({ kind, weight: w }) => (w == null ? '' : '<span class="wt k-
 function issueRow(rv, is, no) {
   const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id, sized = !(onPaper(is) && is.size.unit === 'trials');
   return '<div class="fr-row is' + (is.seen ? ' o' : '') + '" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '">' + noHtml(no) + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + guessMark(is) + '</span>' + (is.seen ? seenMark(is.seen) : '') +
-    '<span class="ps">' + (is.actor ? hurtHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + esc(is.work || '') + '</span><span class="vl">' + (sized ? sizeHtml(rv, is) + weightBar(is) : '') + '</span>' +
+    '<span class="ps">' + (is.actor ? hurtHtml(rv, is.actor) : '') + '</span><span class="cause" title="' + esc(is.work || '') + '">' + (is.said ? '<span class="said">' + si('i-say', '') + esc(personOf(rv, is.said.from).name) + si('i-jump', '', 'から') + esc(is.said.to.map((id) => personOf(rv, id).name).join('・')) + '</span>' : esc(is.work || '')) + '</span><span class="vl">' + (sized ? sizeHtml(rv, is) + weightBar(is) : '') + '</span>' +
     (is.refs.length ? '<button type="button" class="ib" data-jump-is="' + esc(is.id) + '" title="Studio でこの時刻を開く"><svg class="i"><use href="#i-jump"/></svg></button>' : '<span></span>') + '</div>';
 }
 /** 課題の一覧の番号 */
@@ -1876,10 +1877,11 @@ async function jumpTo(ev) {
 }
 
 /* --- Run / Analyze の実行 --- */
-async function startJob(path, body) {
+/** instead: 前の Run に足せないと断られたときに、代わりに流す物 */
+async function startJob(path, body, instead) {
   state.jobMsg = null;
   try {
-    const j = await api(path, body);
+    const j = await api(path, body).catch((e) => { if (e.status !== 409 || !instead) throw e; return api(path, instead); });
     state.job = j;
     pollJob(j.id);
   } catch (e) { state.jobMsg = { text: String(e.message || e) }; }
@@ -1893,8 +1895,17 @@ function pollJob(id) {
     try {
       const j = await api('/job/' + enc(id));
       await loadIndex();
+      const ran = state.job && state.job.id === j.id && state.job.kind === 'run' && j.kind === 'analyze';
       state.job = j;
-      const run = j.kind === 'run' && runEntry(j.run_id) ? j.run_id : null, reading = j.kind === 'intake';
+      // 何日かをまとめて流す Run は、始まった試行から開く
+      const born = j.days && j.progress && j.progress.trials ? j.progress.trials.find((t) => t.day) : null, run = j.kind === 'run' && runEntry(j.run_id) && (!j.days || born) ? j.run_id : null, reading = j.kind === 'intake';
+      if (run && born && state.shown !== run) state.want = born.trial;
+      if (ran) {
+        runCache.delete(j.run_id); evCache.clear();
+        // 見に行く前に 1 日が終わっていれば、ここで開く
+        if (state.shown !== j.run_id) { const t = (await loadRun(j.run_id)).trials.filter((x) => j.days && x.day === j.days[0]).at(-(j.n || 1)); state.want = t ? t.trial : null; state.shown = j.run_id; await openRun(j.run_id, 'studio'); } else if (j.run_id === state.runId) await followRun(j.run_id);
+        if (j.status === 'running') keepFocus(renderAll);
+      }
       if (j.status === 'running') {
         // 記録ができ始めたら 1 回だけ開き、見ている間は描き足す
         if (run && state.shown !== run) { state.shown = run; await openRun(run, 'studio'); } else {
@@ -1923,13 +1934,14 @@ function pollJob(id) {
   tick();
 }
 
-/** 流し始めたら true */
-function doRun() {
+/** 流し始めたら true。plan は、資料から作った職場で動かす 1 日（まとめて動かし、続けて課題を探す） */
+function doRun(plan) {
   if (state.starting || jobRunning() || !state.world || !state.scenario) return false;
   state.starting = true;
   renderNext();
-  const day = runDefs().scenarios.find((s) => s.id === state.scenario);
-  startJob('/run', { ...(day.intake ? { intake: day.intake, day: day.day } : { world: state.world, scenario: state.scenario }), n: state.n, llm: state.llm });
+  const day = runDefs().scenarios.find((s) => s.id === state.scenario), set = { n: state.n, llm: state.llm };
+  if (plan) { const own = { intake: day.intake, analyze: true, ...set }; startJob('/run', { ...own, days: plan.days, ...(plan.add_to ? { add_to: plan.add_to } : {}) }, plan.add_to ? { ...own, days: plan.all } : null); }
+  else startJob('/run', { ...(day.intake ? { intake: day.intake, day: day.day } : { world: state.world, scenario: state.scenario }), ...set });
   return true;
 }
 

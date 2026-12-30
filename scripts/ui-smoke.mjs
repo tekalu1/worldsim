@@ -14,6 +14,8 @@ const { office } = await import(pathToFileURL(path.join(ROOT, "dist/src/embed/of
 const { actorTuning, createProvider } = await import(pathToFileURL(path.join(ROOT, "dist/src/llm/index.js")).href);
 const { makeFixture, addPhase2bFixture, addPhase3dFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/studio-fixture.js")).href);
 const { serveIntakeAi } = await import(pathToFileURL(path.join(ROOT, "dist/test/intake-ai.js")).href);
+const { fake, WORKS } = await import(pathToFileURL(path.join(ROOT, "dist/test/days-ai.js")).href);
+const { addDay, intake } = await import(pathToFileURL(path.join(ROOT, "dist/src/intake.js")).href);
 const { addIssuesFixture } = await import(pathToFileURL(path.join(ROOT, "dist/test/issues-fixture.js")).href);
 
 const shotsIdx = process.argv.indexOf("--shots");
@@ -644,6 +646,132 @@ async function passStop(theme) {
   await ctx.close();
 }
 
+/** 1 日が 3 つあり、まだの仕事が 1 つ残る職場。2 つ目の 1 日は、AI の回数の上限ですぐに止まる。 */
+async function placeOfDays(root) {
+  const folder = path.join(root, "資料"), o = { provider: fake(), log: () => {} };
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "手順.md"), `${WORKS.join("\n")}\n返事は当日中にする。\n`);
+  const made = await intake(folder, { ...o, base: path.join(root, ".worldsim", "intake"), name: "uketsuke", days: 1 });
+  const [a, b] = made.jobs.filter((j) => j.day === null);
+  await addDay(made.dir, [a.id], o);
+  fs.appendFileSync(path.join(made.dir, "jobs.jsonl"), `${JSON.stringify({ ...b, id: "j20", name: "あとで足す仕事" })}\n`);
+  await addDay(made.dir, [b.id], o);
+  const day2 = path.join(made.dir, "scenario-2.yaml"), text = fs.readFileSync(day2, "utf8");
+  if (!/max_llm_calls: *\d+/.test(text)) throw new Error("上限の欄が無い");
+  fs.writeFileSync(day2, text.replace(/max_llm_calls: *\d+/, "max_llm_calls: 1"));
+}
+
+async function passDays(theme) {
+  console.log(`\n[いくつかの 1 日を、まとめて動かす: ${theme}]`);
+  const root6 = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke-days-")), was = { ...process.env };
+  await placeOfDays(root6);
+  const ai = await serveIntakeAi();
+  Object.assign(process.env, ai.env);
+  const srv6 = await serveStudio({ port: 0, root: root6 });
+  const { ctx, page, errs } = await newPage(browser, srv6.url, { theme, width: 1280, height: 800 });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `days-${theme}-${n}.png`), animations: "disabled" }); };
+  const key = (k) => page.locator(`[data-k="${k}"]`), main = (t) => page.locator(`[data-k="main"]:has-text("${t}")`), count = (sel) => page.locator(sel).count();
+  const bands = async () => (await page.locator("#wFoot .dy .st").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()), press = async (t) => { await main(t).waitFor(); await page.waitForTimeout(SWAP); await key("main").focus(); await page.keyboard.press("Enter"); };
+  const wide = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth), here = () => page.locator('#wHead [aria-selected="true"]').getAttribute("data-wtab"), done = () => page.waitForFunction(() => document.querySelector('#wHead [data-wtab="list"][aria-selected="true"]') && !window.__studio.state.job && !window.__studio.state.starting, null, { timeout: 60000 });
+  const asked = [], YET = "まだ動かしていない";
+  page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/run") { const b = r.postDataJSON(); asked.push([b.days, b.analyze, !!b.add_to]); } });
+  try {
+    await page.waitForSelector("#wPlace .clip");
+    eq("1 日ごとに帯が出て、まだの日だと分かる", [await bands(), await key("d-1").getAttribute("aria-pressed")], [[YET, YET, YET], "true"]);
+    check("足に、1 日に入れた仕事の数と、全部の数が出る", /仕事 \d+ \/ \d+/.test(await key("jobs").innerText()), await key("jobs").innerText());
+    const mailOf = () => page.locator("#wPlace .lane > .clip").first().innerText(), m1 = await mailOf();
+    await key("d-3").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction((m) => document.querySelector("#wPlace .lane > .clip").innerText !== m, m1);
+    eq("帯を押すと、その 1 日に替わる", [await key("d-3").getAttribute("aria-pressed"), await key("d-1").getAttribute("aria-pressed")], ["true", "false"]);
+    await shot("place");
+
+    // ---------- まとめて動かす → 止まる → 続けて探す → 止める → もう一度 → 一覧 ----------
+    ai.allow.other = 0; ai.allow.judge = 0;
+    await press("Run");
+    await page.waitForFunction(() => document.querySelectorAll("#wFoot .dy.is-live").length === 3 && document.querySelector('#wHead [data-wtab="run"][aria-selected="true"]'), null, { timeout: 60000 });
+    eq("Run を 1 回押すと、3 つの 1 日がまとめて動き出し、続けて課題を探すまでを頼む", [asked, await here(), await count("[data-k=jobs]")], [[[[1, 2, 3], true, false]], "run", 0]);
+    await shot("running");
+    delete ai.allow.other; ai.release(); ai.allow.judge = 0;
+    await page.waitForSelector("#wFoot .acts .prog", { timeout: 60000 });
+    for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
+    const after = await bands();
+    check("上限で止まった 1 日だけに、止まった時刻が出る", after.length === 3 && after[0] === "終わった" && /^\d\d:\d\d で止まった/.test(after[1]) && after[2] === "終わった", JSON.stringify(after));
+    check("道にも、何日のうち何日が止まったかが出る", (await key("t-run").innerText()).includes("1 / 3"), await key("t-run").innerText());
+    eq("動き終わると、続けて課題を探し、進みと「止める」が出る", [(await page.locator("#wFoot .acts").innerText()).includes("課題を探している"), await count("#wFoot .acts .prog:not(.build)"), await main("止める").count()], [true, 1, 1]);
+    await shot("finding");
+    await press("止める");
+    await main("課題を探す").waitFor({ timeout: 60000 });
+    eq("探すのを止めると、AI の呼び出しが残らず、もう一度探せる", [ai.waiting(), await here(), await bands()], [0, "run", after]);
+    await key("d-2").click();
+    await page.waitForSelector("#tlBody .unsent");
+    check("帯を押すと、その 1 日の時間の軸に替わり、止まった理由が出る", (await page.locator("#tlBody .unsent").first().innerText()).includes("上限 AI 1 回"), await page.locator("#tlBody .unsent").first().innerText());
+    await shot("cut");
+    ai.release();
+    await press("課題を探す");
+    await done();
+    eq("見つけ終えると一覧が開き、青いボタンは残らない", [await here(), await count('#wFoot [data-k="main"]')], ["list", 0]);
+    await shot("list");
+
+    // ---------- 残りの仕事を選んで 1 日を足す → その日だけ動かす → 一覧 ----------
+    await key("jobs").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#drBody .j-row[data-job]");
+    eq("まだの仕事と、1 日に入れた仕事が分かれて並ぶ", [await page.locator("#drBody .j-row[data-job] .nm").allInnerTexts(), await count("#drBody .jd")], [["あとで足す仕事"], 3]);
+    await page.locator("#drBody .j-row[data-job]").focus();
+    await page.keyboard.press("Enter");
+    eq("選ぶと、足が、選んだ数と、送る先の付いたボタンになる", [await page.locator("#wFoot .g").first().innerText(), await key("main").innerText()], ["仕事 1 / 6", "fake に送って 1 日を足す"]);
+    await shot("jobs");
+    ai.allow.build = 0;
+    await press("1 日を足す");
+    await page.waitForSelector("#wFoot .is-making");
+    eq("足している間は、その 1 日が帯に並び、一覧はそのまま見られる", [(await page.locator("#wFoot .is-making").innerText()).trim(), await here()], ["1 日を足している", "list"]);
+    await shot("adding");
+    ai.release();
+    await page.waitForFunction(() => !document.querySelector("#wFoot .is-making") && document.querySelector('[data-k="main"][data-act="run"][aria-disabled="false"]'), null, { timeout: 60000 });
+    asked.length = 0;
+    await press("Run");
+    await page.waitForFunction(() => document.querySelector('[data-k="main"][data-act="stop"]'), null, { timeout: 60000 });
+    await done();
+    eq("足した日だけを前の Run に足して動かし、一覧は 1 つにまとまる", [asked, await count("#listRuns .item")], [[[[4], true, true]], 1]);
+    await shot("list-4");
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => { window.__studio.state.browserOpen = false; window.__studio.state.open.analyze = false; window.__studio.renderAll(); });
+    const slim = [await wide()];
+    for (const t of ["run", "place"]) { await key("t-" + t).click(); slim.push(await wide()); await shot("narrow-" + t); }
+    eq("360 幅でも、1 日が 4 つある職場の面が横にはみ出さない", slim, [0, 0, 0]);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // ---------- 直した 1 日 ----------
+    await key("d-3").click();
+    await page.waitForSelector("#wFix select");
+    await page.locator("#wFix select").first().selectOption({ index: 0 });
+    await page.waitForFunction((t) => [...document.querySelectorAll("#wFoot .dy .st")].filter((e) => e.textContent.trim() === t).length === 1, YET);
+    const fixed = await bands();
+    eq("直した 1 日だけが、まだ動かしていない日に戻る", [fixed[0], fixed[2], fixed[3]], ["終わった", YET, "終わった"]);
+    asked.length = 0; ai.allow.other = 0;
+    await press("Run");
+    await page.waitForSelector("#wFoot .dy.is-live", { timeout: 60000 });
+    eq("直した後は、前の Run に混ぜずに、全部の日を新しい Run にする", asked, [[[1, 2, 3, 4], true, false]]);
+    await page.waitForFunction(() => window.__studio.state.main === "run");
+    await press("止める");
+    await main("Run").waitFor({ timeout: 60000 });
+    check("人が止めた後は、続けて課題を探さず、もう一度動かせる", (await bands()).some((t) => t.includes("止めた")) && (await count("#wFoot .acts .prog")) === 0, JSON.stringify(await bands()));
+    ai.release();
+    await shot("halted");
+  } catch (e) {
+    const now = await page.evaluate(() => [document.getElementById("ctxName").innerText, document.getElementById("wFoot").innerText]).catch(() => []);
+    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false, now.join(" / "));
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `days-${theme}-FAILED.png`) }).catch(() => {});
+  }
+  check(`コンソールのエラー・警告・失敗した要求が 0（${theme}）`, errs.length === 0, errs.join(" / "));
+  await ctx.close();
+  await srv6.close();
+  await ai.close();
+  process.env = was;
+  await fs.promises.rm(root6, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
 async function passIntake(theme) {
   console.log(`\n[資料から職場を作る: ${theme}]`);
   const root5 = fs.mkdtempSync(path.join(os.tmpdir(), "worldsim-ui-smoke-intake-")), sample = path.join(ROOT, "examples/meeting-room");
@@ -786,6 +914,7 @@ async function passIntake(theme) {
     await main("止める").waitFor();
     for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
     eq("直した職場を、そのまま動かせる", ai.waiting() > 0, true);
+    await page.waitForSelector('#wHead [data-wtab="run"][aria-selected="true"]', { timeout: 60000 });
     await page.waitForSelector("#wFoot .dy.is-live");
     eq("動き出すと、道が Run へ進み、足は「止める」のまま", [await road(), await focused()], ["src say place run* -list", "main"]);
     await shot("live");
@@ -799,9 +928,13 @@ async function passIntake(theme) {
     eq("止めると、AI の呼び出しが残らず、止めた 1 日が出る", [ai.waiting(), /止めた/.test(await band()), await count("#wFoot .dy.is-stopped")], [0, true, 1]);
     await shot("halted");
     ai.release();
+    ai.allow.judge = 0;
     await page.waitForTimeout(SWAP);
     await main("Run").click();
-    await main("止める").waitFor();
+    await page.waitForSelector("#wFoot .acts .prog", { timeout: 60000 });
+    for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
+    await page.waitForTimeout(SWAP);
+    await main("止める").click();
     await main("課題を探す").waitFor({ timeout: 60000 });
     await page.waitForSelector("#tlBody .clip");
     eq("最後まで動くと、帯が伸び切り、連絡が全部届いた形になる", [await band(), await count("#wFoot .dy .mt.in"), await count("#tlBody .gone")], ["終わった", 2, 0]);
@@ -819,9 +952,11 @@ async function passIntake(theme) {
     check("時間の軸の、止まった先に、理由と届いていない連絡が並ぶ", after.length === 2 && after[0].trim() === "上限 AI 600 回" && after[1].includes("09:20") && after[1].includes("届いていない"), JSON.stringify(after));
     await shot("cut");
     for (const f of [meta5, mets5]) fs.writeFileSync(f.file, f.was);
+    ai.allow.judge = 0;
     await main("課題を探す").focus();
     await page.keyboard.press("Enter");
-    await page.waitForSelector("#wFoot .acts .prog.build");
+    await page.waitForSelector("#wFoot .acts .prog");
+    ai.release();
     await page.waitForSelector("#anBody .fr-row.is", { timeout: 60000 });
     await page.waitForFunction(() => !document.querySelector("#wFoot .prog"));
     eq("見つけ終えると、続けて課題の一覧が開く", [await road(), (await count("#anBody .fr-row.is")) > 0], ["src say place run list*", true]);
@@ -1242,6 +1377,8 @@ try {
   await passStop("light");
   await passIntake("dark");
   await passIntake("light");
+  await passDays("dark");
+  await passDays("light");
   for (const k of Object.keys(aiEnv)) delete process.env[k];
   await passBare();
   await passOld();
