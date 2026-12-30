@@ -4,14 +4,15 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { decide, renderCompare, type CompareResult } from "../src/core/compare.ts";
-import { causeText, occurrenceText, rateDeltaText } from "../src/core/human.ts";
+import { causeText, lackParts, lackText, occurrenceText, rateDeltaText } from "../src/core/human.ts";
+import type { Lack } from "../src/core/issues.ts";
 import { renderRunDigest } from "../src/core/run-analysis.ts";
 import type { RunAggregate } from "../src/core/run-analysis.ts";
 
 /** 画面の JavaScript から、文を作る関数だけを抜き出して動かす。 */
 function studioFunctions<T>(want: string): T {
   const src = fs.readFileSync("studio/studio.js", "utf8");
-  const from = ["const esc0 =", "const esc =", "const si =", "const sevIcon =", "function clusterSev(", "const rateParts =", "const OUTCOME =", "const outcomeOf =", "const rateTxt =", "function decisionHtml("];
+  const from = ["const esc0 =", "const esc =", "const si =", "const sevIcon =", "function clusterSev(", "const rateParts =", "const ratedOf =", "const OUTCOME =", "const outcomeOf =", "const rateTxt =", "function decisionHtml("];
   const code = from.map((head) => {
     const at = src.indexOf(`\n${head}`) + 1;
     assert.ok(at, head);
@@ -148,6 +149,50 @@ test("digest.md は回数と原因の種類を人が読む書き方にする", (
   assert.match(md, /- 評価役: c1\. 送信ボタンが押せない（画面 \/ medium）/);
   assert.match(md, /- 聞く（a）: 返事はいつ来ましたか/);
   assert.doesNotMatch(md, /app_ux|場面未到達 3/);
+});
+
+const LACKS: [Lack, string][] = [
+  [{ of: "word", word: "締め切り" }, "「締め切り」が無い"],
+  [{ of: "open", who: "a" }, "青木は開いていない"],
+  [{ of: "open", who: "a", before: "見積もり" }, "青木は、「見積もり」を書く前に開いていない"],
+  [{ of: "open", who: "a", after: "write" }, "青木は、書いた後に開いていない"],
+  [{ of: "open", who: "a", after: "rewrite", before: "見積もり" }, "青木は、書き直した後、「見積もり」を書くまでに開いていない"],
+  [{ of: "send", from: "a", to: "北町事務機" }, "青木 → 北町事務機 連絡なし"],
+  [{ of: "send", from: "a", to: "b", word: "数", both: true, before: "見積もり" }, "青木 ↔ 馬場 「数」の連絡なし（「見積もり」を書く前）"],
+];
+const nameOf = (id: string) => ({ a: "青木", b: "馬場" })[id] ?? id;
+
+test("「無い」ことの言い方は、画面と文書で同じになる", () => {
+  const line = fs.readFileSync("studio/studio.js", "utf8").match(/^const lackParts = [\s\S]*?\n\};\n/m);
+  assert.ok(line);
+  const ui = vm.runInNewContext(`${line[0]}lackParts`, {}) as typeof lackParts;
+  for (const [l, want] of LACKS) {
+    assert.equal(lackText(l, nameOf), want);
+    assert.deepEqual([...ui(l, nameOf)], lackParts(l, nameOf));
+  }
+});
+
+test("digest.md は「無い」ことを、書類や連絡の文の外に書く", () => {
+  const aggregate = { run_id: "r", n: 1, completed: 1, completion_min: [], goals: [], cost: {}, retries_per_trial: [] } as unknown as RunAggregate;
+  const people = [{ id: "a", name: "青木" }, { id: "b", name: "馬場" }], none = { of: "send", from: "a", to: "b" };
+  const md = (evidence: object) => {
+    const issues = asIssue({ id: "c9", title: "控えが 2 つある", trials: [1], n: 1 }, "gap");
+    Object.assign(issues.issues[0], { evidence, cluster: undefined });
+    return renderRunDigest("r", { aggregate, clusters: [], issues, specs: null } as never, { model: "m", trials: [] } as never, people as never).match(/- 記録: .*/)?.[0];
+  };
+  const doc = (title: string, lacks?: object[]) => ({ title, place: "file", fields: [{ text: "3 箱" }], ...(lacks && { lacks }) });
+  assert.equal(md({ type: "docs", trial: 1, actor: "a", times: 1, sources: [doc("注文", [{ of: "word", word: "締め切り" }, none])], outputs: [{ doc: doc("控え", [none]), min: 3, act: "type" }] }), "- 記録: 「注文」（「締め切り」が無い） → 「控え」3 分 / 青木 → 馬場 連絡なし（trial 1）");
+  const mail = { from: "a", to: "b", at: 9 * 3600_000, text: "3 箱です", place: "mail", ref: { trial: 1, facts: [] } };
+  // 開いていないことが印でもう出ていれば、2 度は書かない
+  assert.equal(md({ type: "messages", trial: 1, people: ["a", "b"], list: [{ ...mail, seen: null, lacks: [{ of: "open", who: "b" }, none] }, { ...mail, from: "b", to: "a", lacks: [{ of: "open", who: "a", before: "控え" }] }] }), "- 記録: 09:00 青木→馬場「3 箱です」（開いていない） / 09:00 馬場→青木「3 箱です」（青木は、「控え」を書く前に開いていない） / 青木 → 馬場 連絡なし（trial 1）");
+});
+
+test("digest.md は、違う 1 日を 1 回ずつ動かした数を「日」で書く", () => {
+  const aggregate = { run_id: "r", n: 3, completed: 2, completion_min: [], goals: [], cost: {}, retries_per_trial: [] } as unknown as RunAggregate;
+  const cluster = { id: "c1", title: "返事を待つ", cause: "work_process", severity: "low", members: [], trials: [1, 3], k: 2, n: 3 };
+  const md = (eachDay: boolean) => renderRunDigest("r", { aggregate, clusters: [cluster], issues: asIssue(cluster, "gap"), specs: null } as never, { model: "m", trials: [] } as never, [], undefined, eachDay);
+  assert.match(md(true), /完了: 3 日中 2 日（[\s\S]*返事を待つ — 3 日中 2 日（/);
+  assert.match(md(false), /完了: 3 回中 2 回（[\s\S]*返事を待つ — 3 回中 2 回（/);
 });
 
 test("digest.md は work_process の種類と、自動テストを作らなかった理由も人が読む書き方にする", () => {

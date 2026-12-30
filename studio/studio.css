@@ -108,6 +108,7 @@ svg.si{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-wid
 .item:hover{background:var(--surface-hover);color:var(--ink-strong)}
 .item[aria-current="true"]{background:var(--surface-sel);color:var(--ink-strong)}
 .item .nm{overflow:hidden;text-overflow:ellipsis}
+.item .dn{flex:none;margin-left:calc(-1 * var(--space-2))}
 .item .meta{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:var(--fs-caption);font-feature-settings:"tnum"}
 
 /* main */
@@ -310,6 +311,7 @@ body{font-family:var(--font)}
 .apps .item .nm{overflow:hidden;text-overflow:ellipsis}
 .sub-note{font-size:var(--fs-caption);color:var(--ink-body);margin-top:var(--space-2)}
 .fact-list{display:flex;flex-direction:column;gap:2px;margin-top:var(--space-3)}
+.lab.which{margin-top:var(--space-4)}
 .fact-list .fl{display:grid;grid-template-columns:52px 150px minmax(0,1fr);gap:var(--space-2);font-size:var(--fs-caption);color:var(--ink-body)}
 .fact-list .fl .ty{color:var(--ink-strong)}
 .fact-list .fl .sm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -495,9 +497,15 @@ body{font-family:var(--font)}
 .cmp-head.an{margin-bottom:var(--space-4)}
 .k-effort{color:var(--track-3)} .k-strain{color:var(--track-4)} .k-doubt{color:var(--track-6)} .k-gap{color:var(--track-5)} .k-app{color:var(--track-2)}
 .seg svg.si{vertical-align:-2px;margin-right:4px}
-.fr-row.is{grid-template-columns:20px 18px minmax(0,1fr) 84px minmax(72px,.28fr) 164px 28px;min-height:36px;padding-top:2px;padding-bottom:2px}
+.fr-row.is{grid-template-columns:20px 68px minmax(0,1fr) 84px minmax(72px,.2fr) 164px 28px;min-height:36px;padding-top:2px;padding-bottom:2px}
 /* どこで見つけた課題か（資料から作った職場の Run だけ） */
-.fr-row.is.o{grid-template-columns:20px 18px minmax(0,1fr) 40px 84px minmax(72px,.28fr) 164px 28px}
+.fr-row.is.o{grid-template-columns:20px 68px minmax(0,1fr) 40px 84px minmax(72px,.2fr) 164px 28px}
+@container (min-width: 720px) and (max-width: 859px){
+  .fr-row.is{grid-template-columns:20px 70px minmax(0,1fr) 76px minmax(60px,.16fr) 156px 28px;column-gap:var(--space-2)}
+  .fr-row.is.o{grid-template-columns:20px 70px minmax(0,1fr) 38px 76px minmax(60px,.16fr) 156px 28px}
+}
+/* 種類。印と言葉を、どの行でも同じ幅で */
+.kd{display:flex;align-items:center;gap:6px;font-size:var(--fs-small);line-height:16px;color:var(--ink-body);white-space:nowrap}
 .fr-row.is .nm svg.sm3{width:15px;height:15px;margin-left:6px;vertical-align:-2px}
 .or{display:grid;grid-template-columns:16px 16px;gap:6px;align-items:center;color:var(--ink-strong)}
 .or svg{width:16px;height:16px}
@@ -530,7 +538,32 @@ body{font-family:var(--font)}
 .sure i{width:4px;border-radius:var(--radius-xs);background:var(--surface-clip)}
 .sure i:nth-child(1){height:5px}.sure i:nth-child(2){height:8px}.sure i:nth-child(3){height:12px}
 .sure i.on{background:var(--ink-blue)}
-.asks{display:flex;flex-direction:column;gap:var(--space-5);max-width:760px;padding:0 var(--space-3)}
+/* 聞くこと: 課題ごとに、題 → 相手と質問。番号・種類・題は、一覧の行と同じ位置 */
+.asks{display:flex;flex-direction:column;gap:var(--space-1);container-type:inline-size}
+.ask-g{display:grid;grid-template-columns:20px 68px minmax(150px,280px) minmax(0,1fr);gap:var(--space-1) var(--space-3);align-items:baseline;max-width:960px;padding:var(--space-2) var(--space-3);border-radius:var(--radius-s);font-size:var(--fs-body);color:var(--ink-strong);cursor:pointer;transition:background-color var(--dur-fast) var(--ease-out)}
+.ask-g:hover{background:var(--surface-hover)}
+.ask-g[aria-current="true"]{background:var(--surface-sel)}
+.ask-g .no{margin:0;font-size:var(--fs-small);color:var(--ink-body);text-align:right}
+.ask-g>.nm{grid-column:3/5;font-weight:var(--fw-semibold)}
+.ask-g>.nm svg.sm3{width:15px;height:15px;margin-left:6px;vertical-align:-2px}
+.to{grid-column:3;display:flex;align-items:flex-start;gap:6px;min-width:0;font-size:var(--fs-small);color:var(--ink-body)}
+.to>svg{flex:none;margin-top:2px}
+.to>span{min-width:0;overflow-wrap:anywhere}
+.to b{margin:0 4px 0 2px;font-weight:var(--fw-medium);color:var(--ink-strong)}
+.to small{font-size:var(--fs-small)}
+.qs{grid-column:4;display:flex;flex-direction:column;gap:var(--space-1)}
+@media (min-width: 720px){.cmp-head.an .chips.by{flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}}
+.chips.by .chip{flex:none}
+.cmp-head.an:has(.by>:nth-child(5)) .meta{display:none}
+.chip .nw{max-width:8em;margin-right:-2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@container (max-width: 599px){
+  .ask-g{grid-template-columns:20px minmax(0,1fr);column-gap:var(--space-2);row-gap:var(--space-1);padding-left:var(--space-1)}
+  .ask-g>.no{grid-row:1}
+  .ask-g>.nm{grid-column:2;grid-row:1}
+  .ask-g>.kd{grid-column:2;grid-row:2}
+  .ask-g>.to{grid-column:2;margin-top:var(--space-1)}
+  .ask-g>.qs{grid-column:2}
+}
 .who-h{display:flex;align-items:center;gap:var(--space-2);font-size:var(--fs-lead);font-weight:var(--fw-semibold);color:var(--ink-strong)}
 .who-h{flex-wrap:wrap;row-gap:0}
 .who-h .nw{flex:none;max-width:100%}
@@ -541,7 +574,6 @@ body{font-family:var(--font)}
 .who-h small{font-size:var(--fs-small);font-weight:var(--fw-regular);color:var(--ink-body)}
 .ask-row{display:flex;align-items:flex-start;gap:var(--space-2);width:calc(100% + 16px);margin:0 -8px;padding:6px var(--space-2);border-radius:var(--radius-s);font-size:var(--fs-body);color:var(--ink-strong);text-align:left;transition:background-color var(--dur-fast) var(--ease-out)}
 button.ask-row:hover{background:var(--surface-hover)}
-button.ask-row[aria-current="true"]{background:var(--surface-sel)}
 .ask-row svg.si{margin-top:5px}
 .ask-row .no{flex:none;width:20px;line-height:calc(var(--fs-body) * var(--lh-body))}
 
@@ -571,6 +603,17 @@ button.ask-row[aria-current="true"]{background:var(--surface-sel)}
 .hand svg{align-self:center}
 
 /* 書類から書類へ */
+/* 書類の枠の外: 記録に無かったこと */
+.lk{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--space-2);font-size:var(--fs-small);color:var(--ink-body)}
+.lk b{font-weight:var(--fw-semibold);color:var(--ink-strong)}
+.lk .pn{display:inline-flex;align-items:center;gap:4px;color:var(--ink-strong)}
+.lk svg.ln{flex:none;width:72px;height:12px;fill:none;stroke:var(--line-structure);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.lk svg.ln .x{stroke:var(--meter-over);stroke-width:2}
+.cl{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:var(--space-1)}
+.cl .card{flex:none}
+.cl .lk{padding-left:10px;flex-wrap:nowrap;align-items:flex-start}
+.cl .lk svg{flex:none;margin-top:2px}
+.srcs .cl{flex:none}
 .cards{display:flex;align-items:safe center;gap:var(--space-1);overflow-x:auto}
 .srcs,.outs{display:flex;flex-direction:column;gap:6px;flex:1 1 0;min-width:0}
 .outs{flex-basis:56px}
@@ -728,14 +771,15 @@ button.rl-l:hover{background:var(--surface-hover)}
 .app.drawer-open .drawer.in{animation:rise var(--dur-base) var(--ease-out)}
 
 @container (max-width: 719px){
-  .fr-row.is{grid-template-columns:20px 18px max-content minmax(0,1fr) 164px 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
-  .fr-row.is>.nm{grid-column:3/6;grid-row:1;-webkit-line-clamp:3}
+  .fr-row.is{grid-template-columns:20px 68px max-content minmax(0,1fr) 164px 28px;row-gap:0;padding-top:6px;padding-bottom:6px}
+  .fr-row.is>.nm{grid-column:2/6;grid-row:1;-webkit-line-clamp:3}
+  .fr-row.is>.kd{grid-column:2;grid-row:2}
   .fr-row.is>.ps{grid-column:3;grid-row:2}
   .fr-row.is>.cause{grid-column:4;grid-row:2;-webkit-line-clamp:1}
   .fr-row.is>.vl{grid-column:5;grid-row:2}
   .fr-row.is>.ib{grid-column:6;grid-row:1/3}
-  .fr-row.is.o{grid-template-columns:20px 18px max-content max-content minmax(0,1fr) 164px 28px}
-  .fr-row.is.o>.nm{grid-column:3/7}
+  .fr-row.is.o{grid-template-columns:20px 68px max-content max-content minmax(0,1fr) 164px 28px}
+  .fr-row.is.o>.nm{grid-column:2/7}
   .fr-row.is.o>.or{grid-column:3;grid-row:2}
   .fr-row.is.o>.ps{grid-column:4}
   .fr-row.is.o>.cause{grid-column:5}
@@ -744,12 +788,13 @@ button.rl-l:hover{background:var(--surface-hover)}
 }
 /* さらに狭ければ、大きさを人・仕事の下の行へ */
 @container (max-width: 479px){
-  .fr-row.is{grid-template-columns:20px 18px minmax(0,max-content) minmax(0,1fr) 28px}
-  .fr-row.is>.nm{grid-column:3/5}
+  .fr-row.is{grid-template-columns:20px 68px minmax(0,max-content) minmax(0,1fr) 28px}
+  .fr-row.is>.nm{grid-column:2/5}
   .fr-row.is>.vl{grid-column:3/5;grid-row:3;justify-self:start;width:164px}
   .fr-row.is>.ib{grid-column:5;grid-row:1/4}
-  .fr-row.is.o{grid-template-columns:20px 18px max-content minmax(0,max-content) minmax(0,1fr) 28px}
-  .fr-row.is.o>.nm,.fr-row.is.o>.vl{grid-column:3/6}
+  .fr-row.is.o{grid-template-columns:20px 68px max-content minmax(0,max-content) minmax(0,1fr) 28px}
+  .fr-row.is.o>.nm{grid-column:2/6}
+  .fr-row.is.o>.vl{grid-column:3/6}
   .fr-row.is.o>.ib{grid-column:6}
 }
 @media (min-width: 560px) and (max-width: 959px){
@@ -818,6 +863,7 @@ button.rl-l:hover{background:var(--surface-hover)}
 .w-head{flex:none;display:flex;align-items:center;gap:var(--space-3);min-height:52px;padding:var(--space-3) var(--space-5) var(--space-2)}
 .w-head .fr-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .w-head .sp{flex:1}
+.w-head .meta{font-size:var(--fs-small);color:var(--ink-body);white-space:nowrap}
 .w-head .chip,.w-head .seg button{white-space:nowrap}
 .w-body{flex:1;min-height:0;overflow:auto;padding:var(--space-1) var(--space-5) var(--space-5);container-type:inline-size}
 .w-body.bigput{padding:var(--space-1) var(--space-3) var(--space-3)}
@@ -1115,7 +1161,7 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
 .fl .oline{order:2;margin:0;padding:0;gap:var(--space-1)}
 .fl .sp{order:3}
 .fl :is(.seg,.btn){order:4}
-.main:has(>.w-foot:is(.bar,.top))>.w-head{min-height:0;padding-bottom:0}
+.main:has(>.w-foot:is(.bar,.top))>.w-head,.w-head:has(>[role="status"]){min-height:0;padding-bottom:0}
 
 /* 根拠を開いている間は、1 行にする */
 @media (min-width: 720px){
@@ -1141,8 +1187,9 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
 .unsent.l svg.si{margin:0 -7px 0 0}
 
 /* 声の連絡は、だれからだれへで示す */
-.said{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.said svg.si{width:13px;height:13px}
+.said{word-break:keep-all}
+.said svg.si{width:13px;height:13px;margin:0 4px;vertical-align:-2px}
+.said svg.si:first-child{margin-left:0}
 
 /* 仕事の全部 */
 .dr-head .seg:empty{display:none}
@@ -1211,3 +1258,27 @@ button.j-row[aria-disabled="true"]{opacity:.45;cursor:default}
   .is-making .prog::after,.acts .prog::after{display:none}
   .is-making .prog i,.acts .prog i{width:40%;background:var(--line-structure)}
 }
+
+/* 読み込みの間の仮の形 */
+.sk{display:inline-block;max-width:100%;height:12px;border-radius:var(--radius-xs);background:var(--surface-clip);vertical-align:middle;animation:sk 1600ms var(--ease-organic) infinite alternate}
+.chips .sk,.oline .sk{flex:none;border-radius:var(--radius-s)}
+/* 幅が足りなくても、待っていることは出す */
+.app:not(.no-browser) .cmp-head.an:has(.sk) .meta,.cmp-head.an:has(.sk) .meta{display:block;flex:none}
+/* 「読み込み中…」は道の行の右。入り切らない幅では、絞り込みの行の空いた所 */
+.fl .meta{order:3}
+@media (min-width: 1060px){.app .main .cmp-head.an.fl:has(.sk) .meta{display:none}}
+@media (max-width: 1059px){.w-head .meta{display:none}}
+@media (min-width: 720px) and (max-width: 1059px){.fl:has(.sk) .oline{flex:none}.fl .meta{order:6;margin-left:auto}}
+@media (max-width: 719px){.cmp-head.an:has(.sk) .meta{order:1}}
+.fr-row .sk{display:block}
+.fr-row.is:has(.sk)>span{display:flex;align-items:center;min-height:18px}
+.fr-row.is:has(.sk)>.nm{min-height:21px}
+.item .nm:has(.sk){flex:1}
+.fr-row .no .sk{margin-left:auto}
+.seg>.sk{border-radius:var(--radius-xs)}
+.card .sk{height:10px}
+.who-h:has(.sk){min-height:26px}
+.wq{flex:1;display:flex;flex-direction:column;gap:12px;padding-top:6px}
+#anBody[aria-busy="true"] .fr-row,.card:has(.sk),.item:has(.sk){cursor:default;pointer-events:none}
+@keyframes sk{from{opacity:.55}to{opacity:1}}
+@media (prefers-reduced-motion: reduce){.sk{animation:none}}

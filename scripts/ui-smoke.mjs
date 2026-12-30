@@ -442,6 +442,11 @@ const OUT = VIEW.days.find((d) => d.trial === 1 && d.actor === "takahashi").acts
 const TRIPS = { ...structuredClone(UNSEEN), id: "trips", kind: "effort", actor: "takahashi", title: "物を運ぶたびに席を立つ", size: { of: "away", value: 70, unit: "min" }, counted: OUT, evidence: { type: "messages", trial: 1, people: ["takahashi"], list: [{ own: "takahashi", at: OUT[0].from, text: "届いた品を運ぶ", act: "away" }] } };
 const WRITER = { ...structuredClone(VIEW.issues.find((x) => x.size.of === "find")), id: "writer", actor: "ito", title: "ほかの人が書いた返事を待っている" };
 VIEW.issues.push(VOICE, TRIPS, WRITER);
+// 1 つの課題の中に、同じ人への同じ問いが 2 回あることがある（ほかの課題との重なりは、上の写しにある）
+VIEW.issues[3].asks.push({ ...VIEW.issues[3].asks[0] });
+const asksOf = (x) => x.asks.filter((a, i) => x.asks.findIndex((b) => b.to === a.to && b.text === a.text) === i);
+// 説明が、初めの回でない回の話のことがある
+VIEW.issues.find((x) => x.note).note.trial = 2;
 fs.writeFileSync(path.join(fx3.runsDir, "fx-issues", "analysis.json"), JSON.stringify(ANALYSIS));
 {
   // 比べる相手は、同じ記録の写し。天秤の傾きは、比較の結果の burden だけを替えて見る
@@ -468,6 +473,7 @@ const BARE = VIEW.issues.find((x) => x.kind === "gap" && x.refs[0].steps.length)
   const sum = path.join(dir, "summary.json");
   fs.writeFileSync(sum, JSON.stringify({ ...JSON.parse(fs.readFileSync(sum, "utf8")), world: "elsewhere", scenario: "another_day" }));
 }
+const OLD_LACK = "佐藤から高橋への連絡が無い", LACKING = VIEW.issues.find((x) => x.evidence.outputs?.some((o) => o.doc.lacks)); // 書類に無かったことのある課題
 // 数えた位置と、矢印の分が何の量かを持たない、前の版の分析。1 日が複数ある Run の課題（その 1 日を動かしたのは 1 回だけ）も 1 つ入れる
 {
   const dir = path.join(fx3.runsDir, "fx-old"), old = structuredClone(VIEW);
@@ -475,6 +481,8 @@ const BARE = VIEW.issues.find((x) => x.kind === "gap" && x.refs[0].steps.length)
   for (const x of old.issues) {
     delete x.counted;
     for (const o of x.evidence.outputs ?? []) delete o.of;
+    // 「無い」ことの欄も無く、書類の文の中にある
+    for (const d of [...(x.evidence.sources ?? []), ...(x.evidence.outputs ?? []).map((o) => o.doc)]) if (d.lacks) { d.fields.push({ text: OLD_LACK, words: [[0, OLD_LACK.length]] }); delete d.lacks; }
     if (x.size.unit === "trials") Object.assign(x, { n: 1, trials: [2] });
   }
   fs.writeFileSync(path.join(dir, "analysis.json"), JSON.stringify({ ...ANALYSIS, aggregate: { ...ANALYSIS.aggregate, run_id: "fx-old" }, issues: old }));
@@ -519,6 +527,8 @@ async function passOld() {
     eq("何の量か分からない矢印の分は、出さない", [await page.locator("#fig .hop").count(), await page.locator("#fig .hop .sz").count()], [3, 0]);
     const app = VIEW.issues.find((x) => x.size.unit === "trials");
     eq("1 日が複数ある Run では、その 1 日を動かした回数で言う", [(await texts(`#anBody [data-is="${app.id}"] .vl`))[0], await page.locator(`#anBody [data-is="${app.id}"] .runs i`).evaluateAll((l) => l.map((e) => e.className)), await page.locator("#ctxName .ctx-n").innerText()], ["同じ 1 日を 1 回中 1 回", ["on"], "（3 回）"]);
+    await open(LACKING);
+    eq("「無い」ことの欄が無い分析では、今までどおり書類の文として出す", [(await texts("#fig .card .fld")).filter((t) => t === OLD_LACK).length, await page.locator("#fig .lk").count()], [3, 0]);
     eq("画面のエラーが出ない", errs, []);
   } catch (e) {
     check(`操作の途中で止まった（前の版の分析）: ${String(e.message).split("\n")[0]}`, false);
@@ -711,6 +721,7 @@ async function passDays(theme) {
     await press("課題を探す");
     await done();
     eq("見つけ終えると一覧が開き、青いボタンは残らない", [await here(), await count('#wFoot [data-k="main"]')], ["list", 0]);
+    eq("違う 1 日を 1 回ずつ動かした数は「日」で言う", await page.locator("#ctxName .ctx-n").innerText(), "（3 日）");
     await shot("list");
 
     // ---------- 残りの仕事を選んで 1 日を足す → その日だけ動かす → 一覧 ----------
@@ -774,6 +785,19 @@ async function passDays(theme) {
     ai.release();
     await done();
     eq("開き直した後も、見つけ終えるとその Run の一覧が開く", [await page.evaluate(() => window.__studio.state.runId), await here()], [finding, "list"]);
+
+    // ---------- 道の行がある Run の返事を待つ間 ----------
+    const top = () => page.evaluate(() => ["#wHead .path", "#anBody .fr-row.is", "#anBody .fr-row.is .nm", "#anBody .seg"].map((s) => document.querySelector(s)?.getBoundingClientRect().top ?? null)), hold = {}, gate = new Promise((r) => { hold.open = r; });
+    const at = new URL(page.url()); at.searchParams.set("run", finding); at.searchParams.set("mode", "analyze");
+    await page.route(`**/api/run/${finding}`, async (route) => { await gate; await route.continue(); });
+    await page.goto(at.toString());
+    await page.waitForSelector("#wHead .path");
+    const early = [await top(), await page.locator("[role=status]:visible").allInnerTexts(), await page.locator("#wHead [role=status]").isVisible(), await key("t-list").getAttribute("aria-label")];
+    await shot("wait");
+    hold.open();
+    await page.waitForSelector("#anBody [data-is]");
+    const late = await top();
+    eq("待つ間も道の行と課題の数があり、「読み込み中…」はその右。中身が来ても位置は動かない", [early[1], early[2], early[3], early[0].every((y, i) => late[i] === null || Math.abs(y - late[i]) <= 3)], [["読み込み中…"], true, await key("t-list").getAttribute("aria-label"), true]);
   } catch (e) {
     const now = await page.evaluate(() => [document.getElementById("ctxName").innerText, document.getElementById("wFoot").innerText]).catch(() => []);
     check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false, now.join(" / "));
@@ -1117,6 +1141,68 @@ async function passOrigins(theme) {
   await ctx.close();
 }
 
+/** 返事を待つ間と、返事が失敗し続ける時 */
+async function passWait(theme) {
+  console.log(`\n[返事を待つ間: ${theme}]`);
+  const hold = {}, gate = new Promise((r) => { hold.open = r; }), known = { on: true };
+  const { ctx, page, errs } = await newPage(browser, srv3.url, { theme, run: "fx-issues", width: 1280, height: 800, before: async (page) => {
+    await page.route("**/api/index", async (route) => { const res = await route.fetch(), json = await res.json(); if (!known.on) for (const r of json.runs) delete r.issues; await route.fulfill({ response: res, json }); });
+    await page.route("**/api/run/fx-issues", async (route) => { await gate; await route.continue(); });
+  } });
+  const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `wait-${theme}-${n}.png`), animations: "disabled" }); };
+  const top = () => page.evaluate(() => ["#anBody .fr-row.is", "#anBody .fr-row.is .kd", "#anBody .fr-row.is .nm", "#anBody .fr-row.is .vl", "#anBody .seg", "#drawer", "#drBody .next"].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top]; }));
+  const run = "**/api/run/fx-issues", calls = { n: 0 };
+  try {
+    await page.waitForSelector("#anBody .fr-row .sk");
+    const boxed = await page.evaluate(() => Math.ceil(document.querySelector("#anBody").parentElement.clientHeight / 36));
+    eq("待つ間は、課題の数だけ（画面に入る分まで）仮の行を出す", [await page.locator("#anBody .fr-row.is").count() >= Math.min(VIEW.issues.length, boxed) && await page.locator("#anBody .fr-row.is").count() <= VIEW.issues.length, await page.locator("#anBody [role=status]").innerText(), await page.locator("#anBody").getAttribute("aria-busy")], [true, "読み込み中…", "true"]);
+    eq("左の一覧は、先に来た返事から出る", await page.locator('#listRuns [data-run="fx-issues"] .meta').innerText(), String(VIEW.issues.length));
+    const was = await top();
+    await shot("rows");
+    hold.open();
+    await page.waitForSelector("#anBody [data-is]");
+    const now = await top(), far = Math.max(...was.map(([x, y], i) => Math.max(Math.abs(x - now[i][0]), Math.abs(y - now[i][1]))));
+    eq("中身が来ても、行・種類・題・大きさ・引き出しの位置は動かない（3px まで）", [far <= 3, await page.locator(".sk").count(), await page.locator("#anBody").getAttribute("aria-busy")], [true, 0, "false"]);
+    eq("課題の数が分かる Run は、一覧で課題の印と数を出し、重さの印を出さない", await page.locator('#listRuns [data-run="fx-issues"] .meta use').evaluateAll((l) => l.map((e) => e.getAttribute("href"))), ["#k-find"]);
+    check(`待つ間のエラーが 0（${theme}）`, errs.length === 0, errs.join(" / "));
+    // 数の無い、前の版の返事
+    known.on = false;
+    await page.unroute(run);
+    await page.route(run, () => {});
+    await page.reload();
+    await page.waitForSelector("#anBody .fr-row .sk");
+    await page.waitForSelector('#listRuns [data-run="fx-issues"]');
+    eq("課題の数が無ければ、仮の行は 6 つ", await page.locator("#anBody .fr-row.is").count(), 6);
+    known.on = true;
+    // ---------- 失敗し続ける ----------
+    await page.unroute(run);
+    await page.route(run, (route) => { calls.n++; return route.fulfill({ status: 500, json: { error: "読めない記録" } }); });
+    await page.reload();
+    const again = page.locator('.view.on [data-act="reload"]');
+    await again.waitFor();
+    const first = calls.n;
+    await page.evaluate(async () => { for (let i = 0; i < 20; i++) { window.__studio.renderAll(); await new Promise((r) => setTimeout(r, 40)); } });
+    eq("失敗したら、描き直しても取り直さず、理由と「もう一度」を出す", [calls.n - first, await page.locator("#anBody .empty").innerText().then((t) => t.split(/\s*\n\s*/)), await page.locator(".sk:visible").count()], [0, ["読めなかった", "読めない記録", "もう一度"], 0]);
+    await shot("missed");
+    await page.click('#modeSeg [data-mode="studio"]');
+    await page.waitForTimeout(400);
+    eq("Studio でも、取り直さずに同じ面を出す", [calls.n - first, await page.locator("#viewStudio .empty .t").innerText()], [0, "読めなかった"]);
+    await page.click('#modeSeg [data-mode="analyze"]');
+    await again.click();
+    await page.waitForFunction((n) => document.querySelector('.view.on [data-act="reload"]') && n, 1);
+    await page.waitForTimeout(400);
+    eq("「もう一度」を押した時だけ、1 回取り直す", calls.n - first, 1);
+    await page.unroute(run);
+    await again.click();
+    await page.waitForSelector("#anBody [data-is]");
+    eq("返事が戻れば、課題の一覧になる", [await page.locator("#anBody .fr-row.is").count(), await page.locator("#app.drawer-open").count()], [VIEW.issues.length, 1]);
+  } catch (e) {
+    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `wait-${theme}-FAILED.png`) }).catch(() => {});
+  }
+  await ctx.close();
+}
+
 const INTERRUPT = VIEW.issues.find((x) => x.size.of === "interrupt");
 const WORD = { copy: "写す", type: "書く", find: "探す", wait: "待つ", away: "席を立つ", interrupt: "割り込み", due: "締め切り", late: "18 時過ぎ", ways: "読み方", asked: "聞かれる", blocked: "同じ 1 日を" };
 const NAMES = { watanabe: "渡辺", sato: "佐藤", takahashi: "高橋", ito: "伊藤", kato: "加藤" };
@@ -1183,7 +1269,7 @@ async function passIssues(theme) {
       await page.click(`#anBody [data-is="${x.id}"]`);
       if (!(await page.locator(`#fig ${x === TRIPS ? ".trips .up" : FIG[x.evidence.type]}`).count())) bad.push(`${x.id} の根拠`);
       const no = String(VIEW.issues.indexOf(x) + 1), asks = await page.locator("#drBody .next .ask-row").evaluateAll((l) => l.map((e) => [e.querySelector(".no").textContent, e.lastElementChild.textContent].join()));
-      if (JSON.stringify(asks.sort()) !== JSON.stringify(x.asks.map((a) => [no, a.text].join()).sort())) bad.push(`${x.id} の質問`);
+      if (JSON.stringify(asks.sort()) !== JSON.stringify(asksOf(x).map((a) => [no, a.text].join()).sort())) bad.push(`${x.id} の質問`);
       if ((await text("#drTitle .no")) !== no || (await text("#drTitle .tt")) !== x.title) bad.push(`${x.id} の題`);
       // 絵の右上は、一覧と同じ数。続けて働いた長さは、絵の棒の長さで言う
       const size = (await page.locator(`#anBody [data-is="${x.id}"] .sz`).innerText()).trim(), big = x.evidence.type === "source" || x.evidence.type === "screen" ? size : (await page.locator("#fig .big .sz").innerText()).trim();
@@ -1207,6 +1293,14 @@ async function passIssues(theme) {
     await wholeQuotes("1280 幅");
     check("書類が 5 つ並んでも、1280 幅では送らずに全部見える", await page.evaluate(() => { const box = document.querySelector("#fig .cards").getBoundingClientRect(), all = [...document.querySelectorAll("#fig .card")].map((e) => e.getBoundingClientRect()); return all.length === 5 && box.bottom <= innerHeight && all.every((r) => r.top >= box.top - 1 && r.bottom <= box.bottom + 1); }));
     await shot("quotes");
+    // ---------- 記録に無かったこと ----------
+    await page.click(`#anBody [data-is="${LACKING.id}"]`);
+    eq("連絡が無いことは、書類の枠の外に、だれからだれへの線で 1 回だけ出る", [await page.locator("#fig .lk:has(.ln)").evaluateAll((l) => l.map((e) => [...e.querySelectorAll(".pn, b")].map((x) => x.textContent))), await page.locator("#fig .card .lk").count()], [[["佐藤", "高橋", "連絡なし"]], 0]);
+    eq("その物に無い言葉・開いていないことは、その物の枠のすぐ下に出る", await page.locator("#fig .cl").evaluateAll((l) => l.map((e) => [e.querySelector(".card .cd-h").textContent, e.querySelector(".card + .lk").textContent])), [["前に作った表", "佐藤は開いていない"], ["見比べる表", "「北町事務機」が無い"]]);
+    await page.locator("#fig .outs .card").first().click();
+    eq("書類の窓には、書類に書いてある文だけが出る", await page.locator("#lbBody .kv .v").allTextContents(), LACKING.evidence.outputs[0].doc.fields.map((f) => f.text));
+    await page.keyboard.press("Escape");
+    await shot("lacks");
     await page.click(`#anBody [data-is="${VIEW.issues.find((x) => x.kind === "app").id}"]`);
     await imgLoaded(page, "#fig .cap img");
     await page.click("#fig .cap");
@@ -1279,6 +1373,7 @@ async function passIssues(theme) {
     await page.click('#drTabs [data-tab="detail"]');
     await page.waitForFunction((note) => document.querySelector("#drBody").textContent.includes(note), noted.note.text, { timeout: 5000 });
     check("課題の説明は Detail に出る", true);
+    eq("Detail の事実は、説明の回の物で、どの回かが付く", await text("#drBody .which"), `#${noted.note.trial}`);
     await shot("note");
 
     // ---------- キーボード ----------
@@ -1295,19 +1390,32 @@ async function passIssues(theme) {
 
     // ---------- 聞くこと ----------
     await page.click('#anBody [data-pane="ask"]');
-    const all = VIEW.issues.flatMap((x) => x.asks);
-    eq("聞くことは、人ごとにまとまる", [await page.locator("#anBody .ask-row").count(), await page.locator("#anBody .who-h").count()], [all.length, new Set(all.map((a) => a.to)).size]);
-    const noOf = new Map(VIEW.issues.map((x, i) => [x.id, String(i + 1)]));
-    check("問いに、課題の一覧と同じ番号が付く", (await page.locator("#anBody .ask-row").evaluateAll((l) => l.map((r) => [r.dataset.is, r.firstElementChild.className, r.firstElementChild.textContent]))).every(([id, c, no]) => c === "no tnum" && no === noOf.get(id)));
-    await page.locator("#anBody .ask-row").nth(3).click();
-    eq("一覧と引き出しで、選んでいる課題の問いだけに印が付く", await page.locator('#anBody .ask-row[aria-current="true"]').evaluateAll((l) => [...new Set(l.map((e) => e.dataset.is))]), [await page.locator("#anBody .ask-row").nth(3).getAttribute("data-is")]);
-    eq("問いを押すと、その番号の課題が下に開く", await text("#drTitle .tt"), VIEW.issues[Number(await page.locator("#anBody .ask-row .no").nth(3).textContent()) - 1].title);
+    const asked = VIEW.issues.filter((x) => x.asks.length), all = VIEW.issues.flatMap(asksOf), groups = () => page.locator("#anBody .ask-g").evaluateAll((l) => l.map((e) => [e.querySelector(".no").textContent, e.querySelector(".kd").textContent, e.querySelector(".nm").textContent, ...[...e.querySelectorAll(".qs span")].map((q) => q.textContent)]));
+    const KIND = { effort: "手間", strain: "疲れ", doubt: "迷い", gap: "行き違い", app: "アプリ" }, tos = [...new Set(all.map((a) => a.to))];
+    /** 画面と同じ順: 課題の中では、相手ごと */
+    const want = (to) => asked.map((x) => [x, asksOf(x).filter((a) => !to || a.to === to)]).filter(([, l]) => l.length).map(([x, l]) => [String(VIEW.issues.indexOf(x) + 1), KIND[x.kind], x.title, ...[...new Set(l.map((a) => a.to))].flatMap((t) => l.filter((a) => a.to === t).map((a) => a.text))]);
+    eq("聞くことは、課題ごとに、一覧と同じ番号・種類・題でまとまる。1 つの課題の同じ問いは 1 回だけ", await groups(), want());
+    eq("相手の名前と数で絞れる", (await page.locator("#anBody [data-to]").evaluateAll((l) => l.map((e) => [e.dataset.to, Number(e.textContent.match(/\d+$/)[0])]))), [["all", all.length], ...tos.map((t) => [t, all.filter((a) => a.to === t).length])]);
+    await page.click(`#anBody [data-to="${tos[1]}"]`);
+    eq("相手を選ぶと、その人への問いだけになる", [await groups(), await page.evaluate(() => document.activeElement.dataset.to)], [want(tos[1]), tos[1]]);
+    const copy = async () => {
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await page.click('#anBody [data-act="copy-asks"]');
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()) !== "");
+      return (await page.evaluate(() => navigator.clipboard.readText())).split(/\r?\n/);
+    };
+    const one = await copy();
+    check("Copy は、今見えている相手の分だけ", one.filter((l) => /^\S.*（.*）$/.test(l) && !/^(- |\d)/.test(l)).length === 1 && one[0].startsWith(NAMES[tos[1]]), one.join(" / ").slice(0, 120));
+    await page.click('#anBody [data-to="all"]');
+    await page.locator("#anBody .ask-g").nth(2).click();
+    eq("まとまりを押すと、その課題が下に開き、そのまとまりだけに印が付く", [await text("#drTitle .tt"), await page.locator('#anBody .ask-g[aria-current="true"]').evaluateAll((l) => l.map((e) => e.dataset.is))], [asked[2].title, [asked[2].id]]);
+    await page.locator("#anBody .ask-g").nth(2).focus();
+    await page.keyboard.press("ArrowDown");
+    eq("聞くことでも、↓ で次の課題へ移る", [await cur(), await page.evaluate(() => document.activeElement.dataset.is)], [asked[3].id, asked[3].id]);
     await page.keyboard.press("Escape");
-    await page.click('#anBody [data-act="copy-asks"]');
-    await page.waitForFunction(() => document.querySelector('#anBody [data-act="copy-asks"]').textContent.includes("Copied"));
-    const copied = await page.evaluate(() => navigator.clipboard.readText());
-    const lines = copied.split(/\r?\n/);
-    check("質問を人ごとに、番号を付けた文字でコピーできる", VIEW.issues.every((x, i) => x.asks.every((a) => lines.includes(`- ${i + 1}: ${a.text}`))) && lines.includes("高橋（総務）"), copied.slice(0, 80));
+    const lines = await copy(), uniq = [...new Set(all.map((a) => `${a.to}|${a.text}`))];
+    eq("Copy は、同じ人への同じ問いを 1 回だけ書く", lines.filter((l) => l.startsWith("- ")).sort(), uniq.map((k) => "- " + k.split("|")[1]).sort());
+    check("Copy は、相手・課題の番号と題・問いの順", lines[0] === "高橋（総務）" && lines[1] === `1. ${VIEW.issues[0].title}` && lines[2] === `- ${VIEW.issues[0].asks[0].text}`, lines.slice(0, 3).join(" / "));
     await shot("asks");
     await page.click('#anBody [data-pane="list"]');
 
@@ -1398,6 +1506,8 @@ try {
   for (const k of Object.keys(aiEnv)) delete process.env[k];
   await passBare();
   await passOld();
+  await passWait("dark");
+  await passWait("light");
   await passOrigins("dark");
   await passOrigins("light");
   await passIssues("dark");
