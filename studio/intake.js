@@ -2,7 +2,7 @@
    studio.js から部品（kit）を受け取り、#viewIntake と引き出しを描く。読むのは /api/intake/<名前> の形だけ（src/studio-intake.ts）。 */
 window.studioIntake = (kit) => {
 'use strict';
-const { $, esc, si, api, state, small, parseTc, fmtM, minTxt, hlYaml, headsW, gridHtml, rulerHtml, redraw, TOKEN } = kit;
+const { $, esc, roleSuffix, si, api, state, small, parseTc, fmtM, minTxt, hlYaml, headsW, gridHtml, rulerHtml, redraw, TOKEN } = kit;
 const enc = encodeURIComponent, HOUR = 3600000, MIN = 60000;
 const ic = (id) => '<svg class="i" aria-hidden="true"><use href="#' + id + '"/></svg>';
 const at = (name, rest) => '/intake/' + enc(name) + (rest || '');
@@ -561,7 +561,7 @@ function renderPlace(m) {
     // 狭い画面では、時刻の無い仕事を軸の横ではなく上に置く
     const jobsH = 8 + CLIP * l.jobs.length, laneH = 8 + CLIP * Math.max(ends.length, 1), h = narrow ? jobsH + laneH : Math.max(jobsH, laneH), top = narrow ? jobsH : 0;
     mid.set(l.a.id, { y: y + top, h: h - top, clips }); y += h + 6;
-    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button" class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(nameTip(l.a) + ' ' + l.a.role) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + wasHtml(l.a) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
+    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button" class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(nameTip(l.a) + roleSuffix(l.a.role)) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + wasHtml(l.a) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
       '<div class="p-body"><div class="p-jobs">' + l.jobs.map((j) => clipHtml(j, n++, '')).join('') + '</div>' +
       '<div class="lane" style="width:' + (axis + TAIL) + 'px"><div class="ax" style="width:' + axis + 'px">' + gridHtml(m.from, m.to, axis) + '</div>' + clips.map((c) => clipHtml(c, n++, 'left:' + c.left.toFixed(1) + 'px;top:' + (7 + c.k * CLIP) + 'px')).join('') + '</div></div></div>';
   }).join('');
@@ -619,10 +619,10 @@ function detail(id) {
     const m = markOf(basis[p]), f = fixOf(p), was = V.before[p], ok = m === 'g' ? '<button type="button" class="btn" data-k="dok-' + esc(p) + '" data-ok="' + esc(p) + '">' + ic('i-check') + '合っている</button>' : '';
     return '<div class="edit"><div class="lab">' + mk(m) + MARK[m][1] + (f ? '（時刻）' : '') + '</div>' + (m === 'g' ? whyLine(basis[p].why) : '') + (f ? '<span class="rowf">' + clockSelect(f, 'ds-' + p) + ok + '</span>' : actor ? textForm('data-value="' + esc(p) + '"', actor.name + 'の仕事', actor.goal) + ok : ok) + (was !== undefined ? undoBtn('data-unvalue="' + esc(p) + '"') : '') + '</div>';
   }).join('');
-  const text = ev ? lineOf(ev) : one ? nameTip(one) + '（' + one.role + '）' : all ? all.label : fixOf(key) ? fixOf(key).label + ' ' + fixOf(key).value : b.text;
+  const text = ev ? lineOf(ev) : one ? nameTip(one) + roleSuffix(one.role) : all ? all.label : fixOf(key) ? fixOf(key).label + ' ' + fixOf(key).value : b.text;
   const file = /^services\.(.+)\.files\[(\d+)\]$/.exec(key), content = ev ? ev.body : file ? D.place.world.infrastructure.services[file[1]].files[Number(file[2])].content : '';
   const inside = content ? '<div class="pane"><div class="lab">' + (ev && ev.who ? esc(ev.who) : '中身') + '</div><div class="doc">' + esc(content) + '</div></div>' : '';
-  return { mark: weakest(paths.map((p) => markOf(basis[p]))), title: text, head: one && esc(one.name) + wasHtml(one) + '（' + esc(one.role) + '）', html: quotesPane(said) + inside + (edits ? '<div class="pane">' + edits + '</div>' : ''), yaml: true };
+  return { mark: weakest(paths.map((p) => markOf(basis[p]))), title: text, head: one && esc(one.name) + wasHtml(one) + esc(roleSuffix(one.role)), html: quotesPane(said) + inside + (edits ? '<div class="pane">' + edits + '</div>' : ''), yaml: true };
 }
 let yaml = null; // { key, text }
 function yamlPane() {

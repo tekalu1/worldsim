@@ -549,7 +549,7 @@ body{font-family:var(--font)}
 .to{grid-column:3;display:flex;align-items:flex-start;gap:6px;min-width:0;font-size:var(--fs-small);color:var(--ink-body)}
 .to>svg{flex:none;margin-top:2px}
 .to>span{min-width:0;overflow-wrap:anywhere}
-.to b{margin:0 4px 0 2px;font-weight:var(--fw-medium);color:var(--ink-strong)}
+.to b{margin-left:2px;font-weight:var(--fw-medium);color:var(--ink-strong)}
 .to small{font-size:var(--fs-small)}
 .qs{grid-column:4;display:flex;flex-direction:column;gap:var(--space-1)}
 @media (min-width: 720px){.cmp-head.an .chips.by{flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}}
@@ -566,7 +566,7 @@ body{font-family:var(--font)}
 }
 .who-h{display:flex;align-items:center;gap:var(--space-2);font-size:var(--fs-lead);font-weight:var(--fw-semibold);color:var(--ink-strong)}
 .who-h{flex-wrap:wrap;row-gap:0}
-.who-h .nw{flex:none;max-width:100%}
+.who-h .nw{flex:none;max-width:100%;overflow-wrap:anywhere}
 .rl-w{flex:none;font-size:var(--fs-small);font-weight:var(--fw-regular);color:var(--ink-body)}
 .fig-top .big .wd{font-size:var(--fs-body)}
 .drawer.is .dr-head .seg,.drawer.is .dr-head .btn{flex:none;white-space:nowrap}

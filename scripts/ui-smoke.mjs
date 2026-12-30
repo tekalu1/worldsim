@@ -444,6 +444,9 @@ const WRITER = { ...structuredClone(VIEW.issues.find((x) => x.size.of === "find"
 VIEW.issues.push(VOICE, TRIPS, WRITER);
 // 1 つの課題の中に、同じ人への同じ問いが 2 回あることがある（ほかの課題との重なりは、上の写しにある）
 VIEW.issues[3].asks.push({ ...VIEW.issues[3].asks[0] });
+// 職場の外の相手には役がない
+const outside = "受付窓口";
+VIEW.issues[3].asks.push({ to: outside, text: "いつ受け付けますか。" });
 const asksOf = (x) => x.asks.filter((a, i) => x.asks.findIndex((b) => b.to === a.to && b.text === a.text) === i);
 // 説明が、初めの回でない回の話のことがある
 VIEW.issues.find((x) => x.note).note.trial = 2;
@@ -1335,6 +1338,8 @@ async function passIssues(theme) {
       const docs = [...five.evidence.sources, ...five.evidence.outputs.map((o) => o.doc)].flatMap((d) => d.fields);
       eq(`${at}で、引用の全部が出て、決め手の言葉だけに印が付く`, [await page.locator("#fig .fld").allTextContents(), await page.locator("#fig .fld mark").allTextContents()], [docs.map((f) => f.text), docs.map((f) => f.text.slice(...f.words[0]))]);
     };
+    const first = VIEW.issues[0].asks[0].to;
+    const withRole = `${NAMES[first]}（総務）`;
     const FIG = { docs: ".cards .card", messages: ".mq .mr", day: ".day .lane .clip", source: ".rule .rl-l", screen: ".cap img" };
     const bad = [];
     for (const x of VIEW.issues) {
@@ -1347,7 +1352,11 @@ async function passIssues(theme) {
       const size = (await page.locator(`#anBody [data-is="${x.id}"] .sz`).innerText()).trim(), big = x.evidence.type === "source" || x.evidence.type === "screen" ? size : (await page.locator("#fig .big .sz").innerText()).trim();
       if (big !== (x === TRIPS ? size.replace("席を立つ", `席を立つ ${OUT.length} 回で`) : size)) bad.push(`${x.id} の大きさ ${size} / ${big}`);
       if (x.evidence.type !== "source" && x.evidence.type !== "screen" && (await page.locator("#fig .fig-top").evaluate((e) => [e.querySelector("use").getAttribute("href"), e.querySelector(".rl-w").textContent, e.querySelector(".nw").textContent].join())) !== ["#k-hurt", "困っている人", NAMES[x.actor]].join()) bad.push(`${x.id} の困っている人`);
-      if (!(await page.locator("#drBody .who-h").evaluateAll((l) => l.every((e) => e.querySelector("use").getAttribute("href") === "#k-askto" && e.querySelector(".rl-w").textContent === "聞く相手")))) bad.push(`${x.id} の聞く相手`);
+      const heads = page.locator("#drBody .who-h");
+      if (!(await heads.evaluateAll((l) => l.every((e) => e.querySelector("use").getAttribute("href") === "#k-askto" && e.querySelector(".rl-w").textContent === "聞く相手")))) bad.push(`${x.id} の聞く相手`);
+      const names = await heads.locator(".nw").allTextContents();
+      if (x.asks.some((a) => a.to === first) && !names.includes(withRole)) bad.push(`${x.id} の名前と役`);
+      if (x.asks.some((a) => a.to === outside) && !names.includes(outside)) bad.push(`${x.id} の役のない相手`);
     }
     eq("全部の課題で、根拠の絵・次に聞くこと・番号・一覧と同じ数・困っている人と聞く相手が出る", bad, []);
     eq("数の前に、何の数かの 1 語が付く", await page.locator("#anBody .fr-row.is .vl").evaluateAll((l) => l.map((e) => e.querySelector(".wd")?.textContent ?? null)), VIEW.issues.map((x) => WORD[x.size.of] ?? null));
@@ -1467,6 +1476,8 @@ async function passIssues(theme) {
     /** 画面と同じ順: 課題の中では、相手ごと */
     const want = (to) => asked.map((x) => [x, asksOf(x).filter((a) => !to || a.to === to)]).filter(([, l]) => l.length).map(([x, l]) => [String(VIEW.issues.indexOf(x) + 1), KIND[x.kind], x.title, ...[...new Set(l.map((a) => a.to))].flatMap((t) => l.filter((a) => a.to === t).map((a) => a.text))]);
     eq("聞くことは、課題ごとに、一覧と同じ番号・種類・題でまとまる。1 つの課題の同じ問いは 1 回だけ", await groups(), want());
+    const recipients = await page.locator("#anBody .ask-g .to").allTextContents();
+    check("聞くことでも、役があれば名前の直後にかっこで付ける", [withRole, outside].every((name) => recipients.includes("聞く相手 " + name)), recipients.join(" / "));
     eq("相手の名前と数で絞れる", (await page.locator("#anBody [data-to]").evaluateAll((l) => l.map((e) => [e.dataset.to, Number(e.textContent.match(/\d+$/)[0])]))), [["all", all.length], ...tos.map((t) => [t, all.filter((a) => a.to === t).length])]);
     await page.click(`#anBody [data-to="${tos[1]}"]`);
     eq("相手を選ぶと、その人への問いだけになる", [await groups(), await page.evaluate(() => document.activeElement.dataset.to)], [want(tos[1]), tos[1]]);
@@ -1486,6 +1497,7 @@ async function passIssues(theme) {
     eq("聞くことでも、↓ で次の課題へ移る", [await cur(), await page.evaluate(() => document.activeElement.dataset.is)], [asked[3].id, asked[3].id]);
     await page.keyboard.press("Escape");
     const lines = await copy(), uniq = [...new Set(all.map((a) => `${a.to}|${a.text}`))];
+    check("Copy も役がなければ名前だけ", lines.includes(outside));
     eq("Copy は、同じ人への同じ問いを 1 回だけ書く", lines.filter((l) => l.startsWith("- ")).sort(), uniq.map((k) => "- " + k.split("|")[1]).sort());
     check("Copy は、相手・課題の番号と題・問いの順", lines[0] === "高橋（総務）" && lines[1] === `1. ${VIEW.issues[0].title}` && lines[2] === `- ${VIEW.issues[0].asks[0].text}`, lines.slice(0, 3).join(" / "));
     await shot("asks");
