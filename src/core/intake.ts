@@ -1,6 +1,6 @@
 // 職場の資料から言えることを並べ、事実か推測かを決める所。AI の返事はここを通ってから使う（AI への聞き方は intake-ask.ts、置き場は src/intake.ts）。
 import type { Job } from "./intake-jobs.ts";
-import { parseClock, type Scenario, type World } from "./schema.ts";
+import { DEFAULT_DATE, parseClock, weekdayOf, type Scenario, type World } from "./schema.ts";
 import { wordsAt } from "./shows.ts";
 
 /** 資料 1 件。中身は別に持つ。 */
@@ -258,6 +258,8 @@ function worldItems(world: World): Record<string, string> {
 
 function dayItems(world: World, scenario: Scenario): Record<string, string> {
   const out: Record<string, string> = {};
+  const date = scenario.date ?? DEFAULT_DATE;
+  out.date = `仕事の日は ${date}（${weekdayOf(date)}）`;
   out.start = `仕事は ${scenario.start} に始まる`;
   out.stop = `仕事は ${scenario.stop.at} に終わる`;
   (scenario.goals ?? []).forEach((g, i) => (out[`goals[${i}]`] = `仕事: ${g.name}`));
@@ -314,7 +316,7 @@ export interface PaperReport {
   /** 今の模擬では動かせない仕事。 */
   cannot: { what: string; why: string }[];
   /** 資料にある仕事の全部。先に動かす順。day が null の物は、まだ動かしていない。 */
-  jobs?: (Pick<Job, "id" | "name" | "day" | "cannot"> & { /** 関わる人・役割（架空の名前）。前に作った職場には無い。 */ who?: string[] })[];
+  jobs?: (Pick<Job, "id" | "name" | "day" | "cannot" | "later"> & { /** 関わる人・役割（架空の名前）。前に作った職場には無い。 */ who?: string[] })[];
   /** 1 日ごとの、作った時刻（ミリ秒）。前に作った職場には無い。 */
   made?: number[];
   /** 困りごと → 動かして見つけた課題の題。評価が終わった後に付ける。 */

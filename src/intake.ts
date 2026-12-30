@@ -6,12 +6,12 @@ import path from "node:path";
 import { stringify } from "yaml";
 import { CostBudget, withBudget } from "./core/budget.ts";
 import { checkBasis, checkQuotes, dayKey, fakeNames, hasSurname, IntakeError, itemsOf, leaks, locate, masker, namesake, openGuesses, settle, unknowns, type Basis, type Claim, type PaperReport, type PaperTrouble, type Place as Where, type Progress, type RawClaim, type Source } from "./core/intake.ts";
-import { buildOffice, copyPicture, findJobs, isSaid, matchTroubles, OTHER, readSource, sameJobs, sortClaims, splitJobs, type Draft } from "./core/intake-ask.ts";
+import { buildOffice, checkPlacements, copyPicture, findJobs, isSaid, matchTroubles, OTHER, readSource, sameJobs, sortClaims, splitJobs, type Draft } from "./core/intake-ask.ts";
 import { DAY_CHARS, nextDay, pagesOf, pick, rankJobs, type Job, type Page, type Sorted } from "./core/intake-jobs.ts";
 import { NoAnswerError } from "./core/judge-json.ts";
 import type { LlmProvider, LlmResult } from "./core/llm.ts";
 import { pool } from "./core/pool.ts";
-import { DEFAULT_DATE, parseClock, type Scenario, type World } from "./core/schema.ts";
+import { DEFAULT_DATE, parseClock, weekdayOf, type Scenario, type World } from "./core/schema.ts";
 import { ValidationError } from "./core/validate.ts";
 import { beat } from "./alive.ts";
 import { office } from "./embed/office.ts";
@@ -166,6 +166,8 @@ function assemble(d: Draft, pages: Page[], names: { fakes: string[]; written: st
     const same = o.org === p.org && hasSurname(o.name, p.name.split(/\s+/)[0]);
     if (same !== (o.id === p.id && o.org === p.org)) throw new Error(same ? `${p.name} は、前に連絡をくれた ${o.name}。id は ${o.id} にする` : `id ${o.id} は、前に連絡をくれた ${o.name} の物。${p.name} には、別の id を付ける`);
   }
+  if (weekdayOf(d.date.at) !== d.date.weekday) throw new Error(`date.weekday は ${d.date.at} の曜日（${weekdayOf(d.date.at)}）と合わない。カレンダーで確かめて直す`);
+  if (d.date.at !== DEFAULT_DATE && !d.date.from.length) throw new Error(`いつもの日（${DEFAULT_DATE}）と違う日にするときは、date.from にその日にする根拠の番号を付ける`);
   const start = parseClock(d.start.at), stop = parseClock(d.stop.at);
   if (stop <= start) throw new Error("stop は start より後にする");
   const events = [...d.events].sort((a, b) => parseClock(a.time.at) - parseClock(b.time.at));
@@ -179,7 +181,7 @@ function assemble(d: Draft, pages: Page[], names: { fakes: string[]; written: st
   const day = parseScenario(
     {
       name: n ? `${world.name}（${n + 1} つ目の 1 日）` : world.name,
-      date: DEFAULT_DATE,
+      date: d.date.at,
       start: d.start.at,
       stop: { at: d.stop.at },
       goals: tasks.map(({ t, when }) => ({ name: t.name, when: { message_exists: when } })),
@@ -193,6 +195,7 @@ function assemble(d: Draft, pages: Page[], names: { fakes: string[]; written: st
     },
     world,
   );
+  grounds[`${key}date`] = d.date;
   grounds[`${key}start`] = d.start;
   grounds[`${key}stop`] = d.stop;
   tasks.forEach(({ t }, i) => (grounds[`${key}goals[${i}]`] = t));
@@ -605,19 +608,22 @@ async function makeDay(desk: Desk, today: Job[], many: boolean, was?: Place): Pr
   const input = {
     sources: use.pages.map(hide).map((p) => ({ title: p.path, date: p.source.date, text: p.text, shared: p.source.type === "file" })),
     named: use.named.filter((p) => p.source.type === "file").map((p) => mask(p.path)),
-    claims: use.claims.map((c) => ({ id: c.id, kind: c.kind, text: mask(c.text) })),
+    claims: use.claims.map((c) => ({ id: c.id, kind: c.kind, text: mask(c.text), quotes: c.from.map((f) => mask(f.quote)).filter(Boolean) })),
     jobs: today, date: DEFAULT_DATE, many,
-    ...(was ? { place: { name: was.world.name, room: was.world.topology.locations[0].name, people: was.world.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, org: fromMail(actorMail(was.world, a))?.[2] ?? "", goal: a.goal, knows: a.initial_knowledge.slice(2) })), outsiders: outsidersOf(was), files: sharedFiles(was.world).map((f) => f.path).filter((f) => !papers.some((p) => p.path === f)) } } : {}),
+    ...(was ? { place: { name: was.world.name, room: was.world.topology.locations[0].name, people: was.world.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, org: fromMail(actorMail(was.world, a))?.[2] ?? "", goal: a.goal, knows: a.initial_knowledge.slice(2) })), outsiders: outsidersOf(was), files: sharedFiles(was.world).map((f) => f.path).filter((f) => !papers.some((p) => p.path === f)), days: was.days.map((d) => ({ date: d.date ?? DEFAULT_DATE, weekday: weekdayOf(d.date ?? DEFAULT_DATE) })) } } : {}),
   };
-  sent("組み立てる", [...new Set(use.pages.map((p) => p.source.id))], input.sources.reduce((n, s) => n + s.text.length, 0) + input.claims.reduce((n, c) => n + c.text.length, 0));
+  sent("組み立てる", [...new Set(use.pages.map((p) => p.source.id))], input.sources.reduce((n, s) => n + s.text.length, 0) + input.claims.reduce((n, c) => n + c.text.length + c.quotes.join("").length, 0));
   const names = { fakes: Object.values(readObject<Record<string, string>>(path.join(desk.dir, "names.json")) ?? {}), written: [...pages, ...usable].flatMap((x) => mask(x.text).split("\n")) };
   let made!: ReturnType<typeof assemble>;
   // 渡していない実在の名前を、AI が自分の知識で書くことがある。資料の名前と同じように替える
-  const draft = eachText(await buildOffice(llm, input, account, (d) => {
+  const draft = eachText(await buildOffice(llm, input, account, async (d) => {
     // AI が考えた名前が、資料の実在の名前と同じことがある。そのまま替えると、その人の架空の名前になり、別の人が 1 人に重なる
     const real = [...d.people.map((p) => p.name), ...d.events.map((e) => e.sender_name)].find((n) => mask(n) !== n);
     if (real) throw new Error(`名前「${real}」は使えない。資料に出てくる名前か、ほかの名前にする`);
-    made = assemble(eachText(d, mask), papers, names, was);
+    const masked = eachText(d, mask);
+    const violations = await checkPlacements(llm, { ...masked, jobs: input.jobs, later: masked.jobs.filter((j) => j.later).map((j) => j.id), claims: input.claims }, account);
+    if (violations.length) throw new Error(`置いた日付・時刻が資料と食い違う: ${violations.map((v) => `${v.key}（${v.reason}${v.quotes.length ? `。引用: ${v.quotes.join(" / ")}` : ""}）`).join("、")}。時刻か日付を直す。どう置いても合わせられないときだけ、その項目の guess に合わせられない理由を書く`);
+    made = assemble(masked, papers, names, was);
   }), mask);
 
   // 事実と言えるのは、確かめた引用だけから言える項目
@@ -650,8 +656,19 @@ async function makeDay(desk: Desk, today: Job[], many: boolean, was?: Place): Pr
   if (mask(text) !== text) throw new IntakeError("name_left", "実在の名前が職場に残った。もう一度取り込む");
   const n = (was?.days.length ?? 0) + 1;
   for (const j of today) {
-    if (draft.tasks.some((t) => t.job === j.id)) j.day = n;
-    else j.cannot = draft.jobs.find((x) => x.id === j.id)!.cannot;
+    const row = draft.jobs.find((x) => x.id === j.id)!;
+    if (draft.tasks.some((t) => t.job === j.id)) {
+      j.day = n;
+      delete j.cannot;
+      delete j.later;
+    } else if (row.later) {
+      j.day = null;
+      delete j.cannot;
+      j.later = row.cannot || "その日の曜日・日付に合わない";
+    } else {
+      j.cannot = row.cannot;
+      delete j.later;
+    }
   }
   return { place: { world, days: [...(was?.days ?? []), day], basis }, draft };
 }
@@ -677,11 +694,15 @@ function finish(desk: Desk, place: Place, jobs: Job[], old: PaperReport | undefi
         if (!guess(k) && !guess(`${k}.at`)) return [];
         return [{ path: guess(k) ? k : `${k}.at`, event: e.id, ...(a.subject ? { subject: a.subject } : {}), text: `${e.at} の「${a.subject ?? e.action.kind}」`, ask: guess(k) ? `「${a.subject}」のような連絡は、実際に届きますか。だれから、何時ごろ、どんな中身ですか。` : `「${a.subject}」のような連絡は、何時ごろ届きますか。` }];
       })),
+      ...days.flatMap((s, n) => {
+        const k = `${dayKey(n)}date`;
+        return guess(k) && (s.date !== DEFAULT_DATE || (basis[k]?.from.length ?? 0) > 0) ? [{ path: k, text: `仕事の日 ${s.date}`, ask: `仕事の日は ${s.date}（${weekdayOf(s.date ?? DEFAULT_DATE)}）で合っていますか。` }] : [];
+      }),
       ...files.flatMap((f, i) => (guess(`services.${SHARED}.files[${i}]`) ? [{ path: `services.${SHARED}.files[${i}]`, file: f.path, text: `書類「${f.path}」`, ask: `「${f.path}」にあたる書類は、実際にありますか。どんな欄がありますか。` }] : [])),
       ...world.actors.flatMap((a, i) => [{ k: "goal", text: a.goal }, ...a.initial_knowledge.map((text, n) => ({ k: `initial_knowledge[${n}]`, text }))].filter((x) => x.k === "goal" || x.text.startsWith(DUTY)).flatMap(({ k, text }) => (guess(`actors[${i}].${k}`) ? [{ path: `actors[${i}].${k}`, actor: a.id, text: `${a.name}の仕事の中身`, ask: `${a.name}の仕事は「${text.replace(DUTY, "")}」で合っていますか。` }] : []))),
     ],
     cannot: [...(old?.cannot ?? []), ...draft.cannot].filter((x, i, xs) => xs.findIndex((y) => y.what === x.what) === i),
-    jobs: jobs.map(({ id, name, who, day, cannot }) => ({ id, name, day, who: who.map(mask), ...(cannot ? { cannot } : {}) })),
+    jobs: jobs.map(({ id, name, who, day, cannot, later }) => ({ id, name, day, who: who.map(mask), ...(cannot ? { cannot } : {}), ...(later ? { later } : {}) })),
     made: days.map((_, i) => old?.made?.[i] ?? Date.now()),
   };
   put(at("world.yaml"), stringify(world));

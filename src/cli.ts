@@ -265,7 +265,7 @@ async function main(): Promise<number> {
     const list = () => {
       const left = made.jobs.filter((j) => j.day === null);
       if (left.length) console.log(`まだ動かしていない仕事 ${left.length} 件（資料にある ${made.jobs.length} 種類のうち。--add で選んで足す）:`);
-      for (const j of left) console.log(`  ${j.id}. ${j.name}${j.cannot ? `（動かせなかった: ${j.cannot}）` : ""}`);
+      for (const j of left) console.log(`  ${j.id}. ${j.name}${j.cannot ? `（動かせなかった: ${j.cannot}）` : j.later ? `（ほかの日にする: ${j.later}）` : ""}`);
     };
     console.error(`読み取り ${Math.round(made.llm.wall_ms / 1000)} 秒・AI ${made.llm.calls} 回・送った量 ${made.llm.sent_chars.toLocaleString("en")} 字`);
     if (values["no-run"]) return (list(), console.log(`OK: ${["world.yaml", ...made.days.map((_, i) => dayFile(i))].map((f) => path.join(made.dir, f)).join(", ")}`), 0);

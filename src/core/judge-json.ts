@@ -65,14 +65,14 @@ export async function askJson(llm: LlmProvider, req: LlmRequest, account: (r: Ll
 export class NoAnswerError extends Error {}
 
 /** 返事の中身まで確かめる段用。呼び出しの失敗と、read が投げた返事は、同じ文面で聞き直す。 */
-export async function askChecked<T>(llm: LlmProvider, req: LlmRequest, account: (r: LlmResult) => void, read: (json: any) => T, tries = 4): Promise<T> {
+export async function askChecked<T>(llm: LlmProvider, req: LlmRequest, account: (r: LlmResult) => void, read: (json: any) => T | Promise<T>, tries = 4): Promise<T> {
   let why = "";
   for (let i = 0; i < tries; i++) {
     const r = await llm.complete(req);
     account(r);
     try {
       if (r.error) throw new Error(r.error);
-      return read(extractJson(r.text));
+      return await read(extractJson(r.text));
     } catch (e) {
       why = (e as Error).message;
     }
