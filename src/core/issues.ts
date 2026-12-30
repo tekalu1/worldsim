@@ -390,14 +390,14 @@ function eventsOf(records: TrialRecord[], run: RunJudgement): Weighed[] {
     j.clusters.filter(artifact).map(refsOf),
     byTrial,
   );
-  // 規則か評価役が、同じ人の同じ量をもう挙げていれば（手間は、手の半分以上も重なれば）、新しい課題にせず説明だけ添える
+  // 規則か評価役が、同じ人の同じ量をもう挙げていれば（手間は、手の半分以上も重なれば）、新しい課題にせず説明だけ添える。その課題が挙げていない回の話は、根拠を見せられないので添えない
   const all = [...events];
   for (const w of (j.burdens ?? []).flatMap((b) => fromBurden(b, records, ok) ?? [])) {
     const { kind, actor, size, refs, title, note } = w.issue;
     const mine = marksOf(byTrial, refs);
     const at = events.findIndex(({ issue: x }) => x.kind === kind && x.actor === actor && x.size.of === size.of && (kind === "strain" || overlap(marksOf(byTrial, x.refs), mine) >= SAME_EVENT));
     if (at < 0) all.push(w);
-    else if (!all[at].issue.note) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note!, text: `${title}。${note!.text}` } } };
+    else if (!all[at].issue.note && all[at].issue.refs.some((r) => r.trial === note!.trial)) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note!, text: `${title}。${note!.text}` } } };
   }
   return all;
 }
