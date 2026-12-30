@@ -125,9 +125,9 @@ test("アプリが自分で送ったメールが届くと、宛先の人が起�
 });
 
 /** 同じ部屋の 3 人。青木だけが自分から動き、ほかの 2 人はメールか声で起きる。 */
-async function voices(to: string | undefined, text: string, extra: object[] = []) {
+async function voices(to: string | undefined, text: string, extra: object[] = [], third = "千葉 実") {
   const w = world();
-  w.actors.push({ ...structuredClone(w.actors[1]), id: "chiba", name: "千葉 実", workstation: "ws-c" });
+  w.actors.push({ ...structuredClone(w.actors[1]), id: "chiba", name: third, workstation: "ws-c" });
   w.infrastructure.workstations["ws-c"] = { ...structuredClone(w.infrastructure.workstations["ws-b"]), mail: "c@example.test" };
   const scenario = parseScenario({ name: "voices", start: "09:00", events: extra, goals: [], stop: { at: "10:00" } }, w, parts);
   const store = new MemoryStore();
@@ -145,6 +145,14 @@ test("人あての声で手を止めるのは、その人と、名前の出た�
   assert.deepEqual((await voices("馬場さん", "千葉さんの分も一緒に送ります")).woke, ["baba", "chiba"]);
   assert.deepEqual((await voices(undefined, "あとで案を送ります")).woke, ["baba", "chiba"]);
   assert.deepEqual((await voices("経理の人", "あとで案を送ります")).woke, ["baba", "chiba"], "誰のことか決まらない声は、全員が気にする");
+});
+
+test("1 文字の名字は、敬称か役職が付いていれば呼ばれたと分かり、ほかの語の中の 1 文字では手を止めない", async () => {
+  const woke = async (text: string, name = "林 健太") => (await voices("馬場さん", text, [], name)).woke;
+  for (const text of ["林さんの分も一緒に送ります", "これは林課長に見せます", "林 健太の分です"]) assert.deepEqual(await woke(text), ["baba", "chiba"], text);
+  for (const text of ["山林の地図を送ります", "小林さんの分も送ります", "林の写真を送ります"]) assert.deepEqual(await woke(text), ["baba"], text);
+  assert.deepEqual(await woke("森さんにも送ります", "森"), ["baba", "chiba"]);
+  assert.deepEqual(await woke("森林の写真を送ります", "森"), ["baba"]);
 });
 
 test("ほかの人あての声は、次に手を打つときに、いつ・誰への声だったかと一緒に見る", async () => {
