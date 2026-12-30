@@ -198,8 +198,11 @@ function findPerson(world: World, called: string): World["actors"][number] | und
   return hit.length === 1 ? hit[0] : undefined;
 }
 
-/** 文の中で、その人の名前（名字だけ・下の名前だけも）が呼ばれているか。1 文字の部分は、ほかの語に当たるので見ない。 */
-const namedIn = (text: string, name: string) => [name, ...name.split(/\s+/).filter((x) => x.length > 1)].some((x) => text.includes(x));
+/** 1 文字の名前を、呼ばれたと分かる続き方。 */
+const CALLED = "(?=さん|さま|様|氏|君|くん|ちゃん|先生|課長|部長|係長|主任)";
+/** 文の中で、その人の名前（名字だけ・下の名前だけも）が呼ばれているか。1 文字の名前は、ほかの語の一部に当たるので、敬称か役職が続くときだけ。 */
+const namedIn = (text: string, name: string) =>
+  [name, ...name.split(/\s+/)].some((x) => ([...x].length > 1 ? text.includes(x) : /^\p{L}$/u.test(x) && new RegExp(`(?<!\\p{Script=Han})${x}${CALLED}`, "u").test(text)));
 
 export class ActorRuntime implements EngineActor {
   readonly id: string;
