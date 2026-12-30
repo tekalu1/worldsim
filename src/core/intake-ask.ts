@@ -196,7 +196,8 @@ const BUILD = `あなたは、ある職場の資料と、そこから言える�
 - date: 模擬する日。weekday はその日の曜日。資料にある曜日・出勤日・日付・締め切りと、今日動かす仕事が合う日を選ぶ。合う日がいくつもあるときは、渡した候補の日に近い平日を選ぶ。
 - start と stop: 模擬する時間の始まりと終わり。連絡が届いてから仕事が最後まで進む、2〜3 時間の一続きにする。資料にある時刻・時間帯・開いている時間・締め切り・前後の決まりと合う範囲にする。
 - 資料のうち「共有フォルダーに置く」と付いたものは、原文のまま自動で置かれる。files には、仕事に要るのに資料に無い書類だけを書く（空の様式や一覧など。無ければ空）。拡張子は .md .txt .csv。
-- events: その日に届く連絡（kind は mail）。sender と to は people の id。people に居ない人なら、sender に好きな英小文字の id を、sender_name に所属と名前を書く。その人に、職場の人（people に入れなかった人も）と同じ名字を名乗らせない（本文と署名でも）。資料でも同じ名字の別人なら、下の名前まで書くか、名前を出さずに所属と役割（「A社の担当」など）で書く。本文は、送る人が実際に書くとおりの文にする。添えた・出した・置いたと書く書類や、仕事をするのに見る記録は、要る中身を本文か files に書く（中身の無い書類のことを書かない）。ここに置いた連絡は自動で届くので、送る人の goal に、それを送る仕事を書かない。仕事が最後まで進むだけの連絡を、その時間の中に置く。件数・時刻・時間帯・日付が資料にあれば、それに合わせる。連絡の控えにある日時は、その連絡を置く日時と合わせる。人の留守（absence と return。to に 1 人の id）は、今日の留守が資料に書いてあるときだけ。
+- events: その日に届く連絡（kind は mail）。sender と to は people の id。people に居ない人なら、sender に好きな英小文字の id を、sender_name に所属と名前を書く。その人に、職場の人（people に入れなかった人も）と同じ名字を名乗らせない（本文と署名でも）。資料でも同じ名字の別人なら、下の名前まで書くか、名前を出さずに所属と役割（「A社の担当」など）で書く。本文は、送る人が実際に書くとおりの文にする。添えた・出した・置いたと書く書類や、仕事をするのに見る記録は、要る中身を本文か files に書く（中身の無い書類のことを書かない）。ここに置いた連絡は自動で届くので、送る人の goal に、それを送る仕事を書かない。仕事が最後まで進むだけの連絡を、その時間の中に置く。件数・時刻・時間帯・日付が資料にあれば、それに合わせる。連絡の控えにある日時は、その連絡を置く日時と合わせる。前後の幅（「〜の 1 時間前」「〜の 30 分後」）が書かれた連絡は、その幅に合う時刻に置き、早めすぎたり遅れたりしない。「までに」「より前に」「まで」と書かれたものだけ、その前でよい。人の留守（absence と return。to に 1 人の id）は、今日の留守が資料に書いてあるときだけ。
+- 控えの日時が引用から抜けていても、原文で確かめる。別の日の連絡を今日の連絡として写さない。ほかの日が必要なら jobs の later を使う。
 - jobs: 「今日の仕事」の一覧の全部を id で書く。どの仕事も、資料にある実際の件か、資料に合う例の 1 件で、今日動かす。日数のかかる仕事は、今日進む分を動かす。押印・画面での登録・訪問のように一部だけができない仕事は、その部分を下の cannot に書き、残りを動かす。動かす仕事は、jobs の cannot を空にする。曜日・出勤日・日付・締め切りの決まりが date と合わず、ほかの日にすべき仕事は later を true にし、cannot にその理由を書いて、tasks には入れない。later の仕事は、このあと別の 1 日として作り直す。中身のほとんどがメール・ファイル・声ではできない仕事だけ、動かさずに、jobs の cannot に理由を書く。一覧に無い仕事は、今日には入れない。
 - tasks: 今日の仕事を、済んだと言える区切りごとに。job は、もとの「今日の仕事」の id。done は、それが済んだと言える連絡の送り手と受け手（people の id か、events に出てくる外の人の id。events に出てこない相手や、決まらないときは空の文字）と、本文に必ず入る短い言葉（無ければ空の並び）。
 - cannot: メール・ファイル・声では動かせない仕事（紙の受け渡し・電話・専用の画面・体を使う作業）と、その理由。
@@ -262,11 +263,13 @@ export async function buildOffice(llm: LlmProvider, input: BuildInput, account: 
 const PlacementSchema = z.strictObject({ violations: z.array(z.strictObject({ key: z.string().min(1), reason: z.string().min(1), quotes: z.array(z.string()).max(5) })) });
 export type PlacementViolation = z.infer<typeof PlacementSchema>["violations"][number];
 export interface PlacementInput {
+  sources: BuildInput["sources"];
   date: Draft["date"];
   start: Draft["start"];
   stop: Draft["stop"];
   events: Draft["events"];
   people: Draft["people"];
+  tasks: Draft["tasks"];
   jobs: Pick<Job, "id" | "name" | "who">[];
   later: string[];
   claims: { id: string; kind: string; text: string; quotes: string[] }[];
@@ -275,19 +278,23 @@ export interface PlacementInput {
 const PLACEMENT = `あなたは、職場の資料からの引用と、模擬する 1 日に置いた日付・時刻を見比べ、両立しない置き方だけを指摘します。
 - 両立しないとは、引用に書かれた時刻・時間帯・曜日・日付・出勤や休み・開いている時間・締め切り・前後関係と、置いた日時または始まりから終わりの範囲が合わないこと。
 - 引用に無いことだけでは指摘しない。時間帯やおおよその時刻を示す言葉は、厳密な時刻に直さず、その時間帯の外なら食い違いとする。
-- 連絡の控えに書かれた日時は、その連絡を置く日時と合わせる。別の日時に置けば食い違いとする。
+- 「〜の 1 時間前」「〜の 30 分後」のように前後の幅が書かれた連絡は、その幅に合わない時刻（早すぎる時刻も）なら食い違いとする。「までに」「より前に」「まで」と書かれたものだけ、前の時刻でよい。
+- 連絡ごとに、件名と内容で控えの原文を探し、引用に無くても原文の日時と照合する。別の日時に置けば食い違いとする。新しい連絡や、過去の連絡への返事は区別する。
 - date の曜日は、渡した週間の暦で確かめる。仕事に必要な人が、その曜日や時刻に居ないなら食い違いとする。
 - 置き方をどう変えても合わせられない決まりだけは、その項目の guess に合わせられない理由が明確に書いてあれば violations に入れない。合わせられるのに guess で逃げているものは入れる。
 - violations には key と、何と何が食い違うかの reason、根拠になる引用を quotes に写す。無ければ空。`;
 
 /** 組み立てた日付・時刻が、引用と両立するかを確かめる。 */
 export async function checkPlacements(llm: LlmProvider, input: PlacementInput, account: Account): Promise<PlacementViolation[]> {
-  const event = (e: Draft["events"][number], i: number) => `event-${i}: ${input.date.at} ${e.time.at} / ${e.kind} / 差出人: ${e.sender_name} / 宛先: ${e.to.join("、")} / 件名: ${e.subject} / time_guess: ${e.time.guess || "無し"} / event_guess: ${e.guess || "無し"}`;
+  const event = (e: Draft["events"][number], i: number) => `event-${i}: ${input.date.at} ${e.time.at} / ${e.kind} / 差出人: ${e.sender_name} / 宛先: ${e.to.join("、")} / 件名: ${e.subject} / 本文: ${e.body} / time_guess: ${e.time.guess || "無し"} / event_guess: ${e.guess || "無し"}`;
   const keys = new Set(["date", "start", "stop", ...input.events.map((_, i) => `event-${i}`)]);
+  const doing = new Set(input.tasks.map((t) => t.job));
+  const jobLine = (j: PlacementInput["jobs"][number]) => `${j.id} ${j.name}${j.who.length ? `（${j.who.join("・")}）` : ""}${input.later.includes(j.id) ? "（この 1 日には入れず、ほかの日にする）" : doing.has(j.id) ? "" : "（この 1 日には入れない）"}`;
   const prompt = fence([
     { title: "週間の暦", text: calendar(input.date.at) },
+    ...input.sources.filter((s) => !s.shared).map(({ title, text }) => ({ title, text })),
     { title: "言えることと引用", text: input.claims.map((c) => `${c.id} [${c.kind}] ${c.text}${c.quotes.length ? `\n  引用: ${c.quotes.map((q) => q.replace(/\s+/g, " ")).join(" / ")}` : ""}`).join("\n") },
-    { title: "今日の仕事", text: input.jobs.map((j) => `${j.id} ${j.name}${j.who.length ? `（${j.who.join("・")}）` : ""}${input.later.includes(j.id) ? "（この 1 日には入れず、ほかの日にする）" : ""}`).join("\n") },
+    { title: "今日の仕事", text: input.jobs.map(jobLine).join("\n") },
     { title: "職場の人", text: input.people.map((p) => `${p.id}: ${p.name}（${p.role}）`).join("\n") },
     { title: "置いた日時", text: [`date: ${input.date.at}（${input.date.weekday}） / guess: ${input.date.guess || "無し"}`, `start: ${input.start.at} / guess: ${input.start.guess || "無し"}`, `stop: ${input.stop.at} / guess: ${input.stop.guess || "無し"}`, ...input.events.map(event)].join("\n") },
   ]);
