@@ -1064,13 +1064,13 @@ button.rl-l:hover{background:var(--surface-hover)}
 div.dy{padding-left:0;padding-right:0}
 button.dy:hover{background:var(--surface-3)}
 button.dy[aria-pressed="true"]{background:var(--surface-3)}
-.dh,.dl2,.dy .st{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+.dh,.dl2,.dy .st,.jd .st{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
 .dh{line-height:20px}
 .dh .nm{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dh .mo{flex:none}
 .dy .st{flex:none;margin-left:auto;gap:4px;color:var(--ink-strong);font-weight:var(--fw-medium)}
 .dy .st b{font-weight:var(--fw-semibold)}
-.dy .ms{display:inline-flex;align-items:center;gap:4px;margin-left:var(--space-2)}
+.dy .ms,.jd .ms{display:inline-flex;align-items:center;gap:4px;margin-left:var(--space-2)}
 .dl2{font-size:var(--fs-caption)}
 .tr{position:relative;flex:1;height:6px;border-radius:var(--radius-xs);background:var(--surface-field)}
 .tr i{display:block;height:100%;border-radius:var(--radius-xs);background:var(--line-structure);transform-origin:0 50%;transition:transform 1500ms linear}
@@ -1079,9 +1079,13 @@ button.dy[aria-pressed="true"]{background:var(--surface-3)}
 .tr .mt.in{background:var(--ink-strong)}
 .tr .mt.no{background:var(--meter-hot)}
 button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(--surface-3)}
+.is-making .prog{flex:none;height:6px;margin:5px 0}
 .acts{flex:0 1 auto;margin-left:auto;display:flex;align-items:center;gap:var(--space-3)}
 .acts .set{display:flex;gap:2px}
 .acts .prog{flex:none;width:120px}
+.w-foot .jb{padding:0 var(--space-3);background:transparent;font-size:var(--fs-small);gap:6px}
+.jb .vb{margin-right:-6px}
+.w-foot .jb:hover,.w-foot .jb[aria-pressed="true"]{background:var(--surface-3)}
 
 /* 課題の一覧では、一覧の高さを使わない所に置く。広ければ、道の行の右の空き */
 .w-foot.top{position:absolute;z-index:4;top:var(--space-3);right:var(--space-5);height:32px;margin:0;padding:0;background:transparent;flex-wrap:nowrap;gap:var(--space-2)}
@@ -1098,6 +1102,8 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
 .bar .dy :is(.nm,.mo){display:none}
 .bar .dh{flex:none}
 .bar .dl2{flex:1}
+.bar .is-making .prog{flex:1;width:auto;min-width:0;margin:0}
+.days.one .is-making{width:200px}
 .bar .acts{flex:none}
 .app .w-foot .days.one{flex:0 1 auto;display:flex}
 .dy.fold{flex:none;flex-direction:row;align-items:center;height:32px;padding:0 var(--space-2)}
@@ -1134,7 +1140,33 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
 .unsent.l{flex-direction:row-reverse;transform:translateX(-100%)}
 .unsent.l svg.si{margin:0 -7px 0 0}
 
+/* 声の連絡は、だれからだれへで示す */
+.said{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.said svg.si{width:13px;height:13px}
+
+/* 仕事の全部 */
+.dr-head .seg:empty{display:none}
+.pane.jobs{padding:var(--space-3)}
+.pane.jobs>.lab{padding:0 var(--space-2)}
+.jl{display:flex;flex-direction:column;gap:2px}
+.j-row{display:grid;grid-template-columns:14px minmax(0,1fr) auto;align-items:center;gap:var(--space-3);width:100%;min-height:34px;padding:4px var(--space-2);border-radius:var(--radius-s);text-align:left;font-size:var(--fs-small);color:var(--ink-body)}
+.j-row.in{grid-template-columns:minmax(0,1fr) auto;min-height:28px}
+button.j-row:hover{background:var(--surface-hover)}
+button.j-row[aria-pressed="true"]{background:var(--surface-sel)}
+button.j-row[aria-disabled="true"]{opacity:.45;cursor:default}
+.j-row .nm{color:var(--ink-strong);font-size:var(--fs-body);line-height:1.45;overflow-wrap:anywhere}
+.j-row.no .nm{color:var(--ink-body)}
+.j-row .wh svg.si{margin-right:4px;vertical-align:-2px}
+.j-row .wh{max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jd+.jd{margin-top:var(--space-4)}
+.jd .st>.tnum:first-child{margin-right:var(--space-2)}
+.jd .st{padding:0 var(--space-2);min-height:24px;gap:4px;font-size:var(--fs-small);color:var(--ink-body)}
+.fd{position:relative;display:flex;align-items:center;margin:0 0 var(--space-2)}
+.fd svg.si{position:absolute;left:10px}
+.fd input{flex:1;min-width:0;height:32px;padding:0 var(--space-3) 0 32px;background:var(--surface-field);border-radius:var(--radius-s);color:var(--ink-strong);font-size:var(--fs-body)}
+
 @media (max-width: 1059px){.app.drawer-open button.dy .dl2 .tnum{display:none}.bar .dy+.dy .dl2 .tnum,.bar .dy:has(+.dy) .dl2 .tnum{display:none}.fl .oline{order:5;flex:1 0 100%}}
+@media (max-width: 1159px){.bar .dy:has(~.is-making) .dl2 .tnum{display:none}}
 @media (min-width: 1060px) and (max-width: 1239px){.fl{column-gap:var(--space-2)}.fl .sp,.fl .seg svg{display:none}.fl .seg{margin-left:auto}.fl .chip{padding:0 5px}.fl .seg button{padding:0 var(--space-2)}.fl .oline [data-seen="all"][aria-pressed="true"]{display:none}.fl .oline{order:2;flex:none}}
 @media (min-width: 720px) and (max-width: 1239px){button.dy .ms{display:none}}
 @media (max-width: 719px){
@@ -1149,19 +1181,33 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
   button.dy .ms{margin-left:2px}
   .path button:not([aria-selected="true"]) :is(.tx,.mo){display:none}
   .w-foot .btn-primary,.w-foot .btn{flex:1 1 auto}
+  .w-foot .jb{flex:none;padding:0 var(--space-2)}
   .send{min-width:24px}
+  .jb .vb{display:none}
   .days{flex:1 0 100%;grid-template-columns:minmax(0,1fr);gap:2px}
   .days{max-height:128px}
+  .is-making{order:-1}
   .acts{flex:1 0 100%;flex-wrap:wrap;gap:var(--space-2)}
   .fl :is(.seg,.btn){order:0}
   .w-foot.bar{gap:0;justify-content:space-between;right:104px;padding:0 0 0 2px}
+  .w-foot.bar .jb{padding:0 var(--space-1)}
+  .w-foot.bar .jb>svg:first-child{display:none}
+  .days.one .is-making{width:136px;gap:var(--space-2)}
+  .days.one:has(.is-making) .fold{display:none}
   .w-foot.bar .dy .st{white-space:nowrap}
   .w-foot.bar .days,.w-foot.bar .acts{flex:0 1 auto}
   .w-foot.bar .dy.fold{padding:0 var(--space-1)}
+  .w-foot.bar .is-making{position:relative}
+  .w-foot.bar .is-making .prog{position:absolute;left:var(--space-1);right:var(--space-1);bottom:0;width:auto;margin:0}
   .app.drawer-open .w-foot.bar{display:flex}
+  .app.drawer-open:has(.pane.jobs) .w-foot{display:flex}
+  .app.drawer-open:has(.pane.jobs) .w-foot:has(.days):not(.bar){display:none}
+  .pane.jobs{flex:none;overflow:visible}
+  .dr-body:has(.pane.jobs){flex-direction:column;overflow:auto}
+  .j-row .wh{max-width:84px}
 }
 @media (prefers-reduced-motion: reduce){
   .send .d:first-of-type{opacity:1;left:calc(50% - 9px)}
-  .acts .prog::after{display:none}
-  .acts .prog i{width:40%;background:var(--line-structure)}
+  .is-making .prog::after,.acts .prog::after{display:none}
+  .is-making .prog i,.acts .prog i{width:40%;background:var(--line-structure)}
 }

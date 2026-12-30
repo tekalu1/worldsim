@@ -27,12 +27,13 @@ const LACK = ['no_task', 'no_readable'];
 /* ================= 状態 ================= */
 /** D: いま開いている取り込みの中身。null なら、まだ何も入れていない */
 let D = null, sending = null, queue = Promise.resolve(), watch = null;
-const fresh = () => ({ tab: 'src', mark: 'all', src: null, bad: false, drTab: 'src', day: 0, refused: [], redo: [], first: true, back: null, before: {}, replace: null, seen: [] });
+const fresh = () => ({ tab: 'src', mark: 'all', src: null, bad: false, drTab: 'src', day: 0, refused: [], redo: [], first: true, back: null, before: {}, replace: null, seen: [], pick: [], find: '' });
 let V = fresh();
 const texts = new Map(); // 取り込み|資料 -> 原文
-const touched = new Map(); // 取り込み -> この画面で最後に直した時刻
 const on = () => state.mode === 'studio' && (state.main === 'intake' || !state.runId);
 const job = () => (state.job && state.job.kind === 'intake' && state.job.intake === state.intake ? state.job : null);
+/** 1 日を足している間、足している仕事の id */
+const adding = () => { const j = state.job; return D && j && j.status === 'running' && j.kind === 'intake' && j.intake === D.name && j.jobs ? j.jobs : null; };
 const running = () => !!D && D.state === 'running';
 const idOf = (name, day) => 'intake:' + name + (day ? ':' + day : '');
 const rowOf = (name) => ((state.index && state.index.intakes) || []).find((x) => x.name === name);
@@ -163,47 +164,72 @@ function recordOf(run) {
 /** 1 日の終わり方。最後まで・AI の回数の上限で途中まで・人が止めた・失敗した */
 const END = { done: ['i-ok', 'c-ok', '終わった'], cut: ['i-warn', 'c-hot', '止まった'], stopped: ['i-stop', '', '止めた'], failed: ['i-err', 'c-over', '失敗した'] };
 const endOf = (why) => (/^(stop_time|quiescent|stop_condition|checkpoint_done)/.test(why) ? 'done' : /^limit/.test(why) ? 'cut' : why === 'aborted' ? 'stopped' : 'failed');
-/** 試行が動かした 1 日の番号。1 日だけの Run も、何日かをまとめた Run（試行 1 つが 1 日）もある */
+/** 流している、この職場の Run */
+const runJob = () => { const j = state.job; return j && j.status === 'running' && j.kind === 'run' && j.intake === D.name ? j : null; };
+/** 試行が動かした 1 日の番号。番号の無い前の記録では、Scenario の名前で引く */
 function dayNo(run, t) {
+  if (t.day) return t.day;
   const days = D.place.days, name = (t.run_meta && t.run_meta.scenario) || run.scenario, i = days.findIndex((d) => d.name === name);
   return i >= 0 ? i + 1 : days.length > 1 ? t.trial : 1;
 }
-/** 作り直した・直した後の職場には、前の Run の結果を重ねない */
-const stale = (run) => on() && Math.max((rowOf(D.name) || {}).updated || 0, touched.get(D.name) || 0) > run.mtime;
+/** 1 日ごとの、最後に直した時刻と、最後に動かした時刻 */
+const markOfDay = (n) => ((rowOf(D.name) || { days: [] }).days[n - 1]) || {};
+/** その 1 日を、最後に作った・直した時刻。これより前の記録は、今の職場の物ではない */
+const since = (n) => Math.max(markOfDay(n).edited_at || 0, (D.place.paper.made || [])[n - 1] || 0);
+const lineOfTrial = (rv, n) => ((rv.summary && rv.summary.trials) || []).find((t) => t.trial === n) || {};
+const beganAt = (run, rv, t) => lineOfTrial(rv, t.trial).loaded || Date.parse((t.run_meta || {}).wall_start_iso) || run.mtime;
 /** 1 回の試行が、どこまで動いたか */
-function endAt(run, t, from, to) {
-  const meta = t.run_meta || {}, cut = (t.metrics && t.metrics.cut) || null, x = { trial: t.trial, state: 'live', at: from, people: [], missed: cut ? cut.missed.filter((m) => m.kind === 'mail').length : 0 };
+function endAt(run, rv, t, from, to) {
+  const meta = t.run_meta || {}, line = lineOfTrial(rv, t.trial), cut = (t.metrics && t.metrics.cut) || null, x = { trial: t.trial, began: beganAt(run, rv, t), state: 'live', at: from, people: [], missed: cut ? cut.missed.filter((m) => m.kind === 'mail').length : 0 };
   if (meta.stop_reason) { x.state = endOf(meta.stop_reason); x.at = x.state === 'done' ? to : Number.isFinite(meta.virtual_end_ms) ? Math.min(to, meta.virtual_end_ms) : null; }
-  else if (!run.running) { x.state = run.stopped ? 'stopped' : 'failed'; x.at = null; }
-  else if (run.id === state.runId && t.trial === state.trial && kit.curTrial()) x.at = Math.max(from, Math.min(to, kit.curTrial().last));
+  else if (!run.running || line.status) { x.state = run.stopped ? 'stopped' : 'failed'; x.at = null; }
+  if (x.state === 'failed' && line.at) x.at = Math.min(to, parseTc(line.at));
   if (cut && x.state === 'done') { x.state = 'cut'; x.people = cut.people; } // 1 日は終わりまで動いたが、先に止まった人が居る
   x.sort = x.people.length ? parseTc(x.people[0].at) : x.at || from;
   return x;
 }
+/** 流している 1 日の今。記録より先に、処理の進みから */
+function liveDay(j, n, from, to) {
+  const at = (t) => (t.now ? Math.max(from, Math.min(to, parseTc(t.now))) : from), list = ((j.progress && j.progress.trials) || []).filter((t) => t.day === n), left = list.filter((t) => !t.done), first = (l) => l.slice().sort((a, b) => at(a) - at(b))[0];
+  if (left.length || list.length < (j.n || 1)) { const t = left.find((x) => x.trial === state.trial) || first(left); return { state: 'live', at: t ? at(t) : from, trial: t ? t.trial : 0 }; }
+  const ends = list.map((t) => ({ trial: t.trial, state: endOf(t.stop_reason || 'error'), at: at(t) })).sort((a, b) => a.at - b.at), x = ends.find((e) => e.state !== 'done') || ends[0];
+  return { ...x, at: x.state === 'done' ? to : x.at };
+}
 /** 1 日ごとの、どこまで動かしたか。同じ 1 日を何回か動かした Run は、一番手前で止まった回を出す */
 function daysOf(run) {
+  const j = runJob(), going = j && (on() || (run && run.id === j.run_id)) ? j : null;
   return D.place.days.map((d, i) => {
-    const from = parseTc(d.start), to = parseTc(d.stop.at), jobs = (d.goals || []).map((g) => g.name);
-    const x = { n: i + 1, from, to, name: jobs[0] || d.name, more: jobs.length - 1, mails: d.events.filter((e) => e.action.kind === 'mail').map((e) => parseTc(e.at)), state: 'before', at: from, people: [], missed: 0, run: null, trial: 0 };
-    for (const r of [run, ...runsOf().filter((r) => r !== run && r.scenario === d.name)]) {
-      if (!r || stale(r)) continue;
+    const from = parseTc(d.start), to = parseTc(d.stop.at), jobs = (d.goals || []).map((g) => g.name), n = i + 1;
+    const x = { n, from, to, name: jobs[0] || d.name, more: jobs.length - 1, mails: d.events.filter((e) => e.action.kind === 'mail').map((e) => parseTc(e.at)), state: 'before', at: from, people: [], missed: 0, run: null, trial: 0 };
+    const now = going && (going.days || [1]).includes(n) ? liveDay(going, n, from, to) : null;
+    if (now && now.state === 'live') return { ...x, ...now, run: runsOf().find((r) => r.id === going.run_id) || null };
+    for (const r of [run, ...runsOf().filter((r) => r !== run && (r.days ? r.days.includes(n) : r.scenario === d.name))]) {
+      if (!r) continue;
       const rv = recordOf(r);
-      if (!rv && r.scenario === d.name) break; // 読んでいる間
-      const ends = ((rv && rv.trials) || []).filter((t) => dayNo(r, t) === x.n).map((t) => endAt(r, t, from, to)).sort((a, b) => a.sort - b.sort);
+      if (!rv && (r.days ? r.days.includes(n) : r.scenario === d.name)) break; // 読んでいる間
+      let ends = ((rv && rv.trials) || []).filter((t) => dayNo(r, t) === n).map((t) => endAt(r, rv, t, from, to)).filter((e) => !on() || e.began >= since(n));
+      // 失敗した 1 日を動かし直した Run では、後から動かした方だけ
+      const last = Math.max(...ends.map((e) => e.began));
+      if (ends.some((e) => e.state === 'failed')) ends = ends.filter((e) => e.began > last - MIN || e.state !== 'failed');
+      ends.sort((a, b) => a.sort - b.sort);
       if (!ends.length) continue;
-      const live = ends.filter((e) => e.state === 'live');
-      return { ...x, ...(live.find((e) => e.trial === state.trial) || live[0] || ends.find((e) => e.state !== 'done') || ends[0]), run: r, times: ends.length, whole: ends.some((e) => e.state === 'done' || e.state === 'cut') };
+      const live = ends.filter((e) => e.state === 'live'), one = (now && ends.find((e) => e.trial === now.trial)) || live.find((e) => e.trial === state.trial) || live[0] || ends.find((e) => e.state !== 'done') || ends[0];
+      return { ...x, ...one, ...(now ? { state: one.people.length ? 'cut' : now.state, at: now.at } : {}), run: r, whole: ends.some((e) => e.state === 'done' || e.state === 'cut') };
     }
-    return x;
+    return now ? { ...x, ...now } : x;
   });
 }
 /** いま見ている試行の 1 日 */
 const dayNow = (days) => { const r = viewed(), rv = r && kit.runCache.get(r.id), t = rv && rv.trials.find((q) => q.trial === state.trial); return t ? days.find((x) => x.n === dayNo(r, t)) : null; };
-/** 見ている 1 日を動かしたのが 1 回だけか。何回かあれば、試行の切り替えを出す */
-const once = () => { const x = D && D.place ? dayNow(daysOf(viewed())) : null; return !x || !(x.times > 1); };
-/** 課題を探し終えた Run。判定できなかった試行があれば、まだ */
+/** 見ている 1 日を動かした試行。何回かあれば、その間を切り替える */
+function reps() {
+  const r = viewed(), rv = r && kit.runCache.get(r.id), t = D && D.place && rv && rv.trials.find((q) => q.trial === state.trial);
+  return t ? rv.trials.filter((q) => dayNo(r, q) === dayNo(r, t)).map((q) => q.trial) : null;
+}
+/** 課題を探し終えた Run。途中で止めた・判定できなかった試行がある・後から 1 日を動かしたなら、まだ */
 function found(run) {
-  if (!run || !run.analyzed) return false;
+  const last = run && run.last;
+  if (!run || !run.analyzed || (last && (last.stage === 'analyze' ? ['stopped', 'error'].includes(last.status) : last.status === 'ok'))) return false;
   const rv = recordOf(run), j = rv && rv.judge;
   return !rv || !!(rv.analysis && rv.analysis.issues && !(j && ((j.llm && j.llm.error) || (j.trials || []).some((t) => t.status === 'failed' || (t.llm && t.llm.error)))));
 }
@@ -225,7 +251,9 @@ function bandHtml(x, cur, many) {
   return '<' + tag + (many ? ' type="button" data-day="' + x.n + '" data-k="d-' + x.n + '" aria-pressed="' + cur + '"' : '') + ' class="dy is-' + x.state + '"><span class="dh"><span class="nm" title="' + esc(x.name) + '">' + esc(x.name) + '</span>' + (x.more > 0 ? '<span class="mo">ほか ' + x.more + '</span>' : '') + '<span class="st">' + stateHtml(x) + '</span></span>' +
     '<span class="dl2"><span class="tnum">' + fmtM(x.from) + '</span><span class="tr"><i style="transform:scaleX(' + share(x).toFixed(3) + ')"></i>' + x.mails.map((m) => '<span class="mt' + (x.state !== 'before' && x.at != null && m <= x.at ? ' in' : x.missed ? ' no' : '') + '" style="left:' + (((m - x.from) / (x.to - x.from)) * 100).toFixed(1) + '%"></span>').join('') + '</span><span class="tnum">' + fmtM(x.to) + '</span></span></' + tag + '>';
 }
+/** 残り。課題の一覧が出るまで（1 日を動かすのと、課題を探すのと） */
 const forText = (ms) => '約 ' + (ms < MIN ? '1 分' : minTxt(Math.round(ms / MIN)));
+const leftHtml = (j) => (j.left_ms == null ? '' : '<span class="g tnum">' + si('i-wait', '') + 'あと' + forText(j.left_ms) + '</span>');
 
 /* ---- 道 ---- */
 const stepNow = () => (on() ? { empty: 'src', lack: 'place' }[viewOf()] || viewOf() : state.mode === 'analyze' ? 'list' : 'run');
@@ -244,7 +272,7 @@ function renderHead(v, m) {
   if (!show) return;
   const chipsOn = on() && (v === 'say' || v === 'place'), marks = !chipsOn ? [] : m ? m.marks : D.claims.map(markOf), count = (k) => marks.filter((x) => x === k).length;
   const chips = chipsOn ? '<div class="chips">' + ['f', 'g', 'u', 'p'].filter((k) => k !== 'p' || count('p')).map((k) => '<button type="button" class="chip" data-k="m-' + k + '" data-mark="' + k + '" aria-pressed="' + (V.mark === k) + '">' + mk(k) + MARK[k][1] + ' ' + count(k) + '</button>').join('') + '</div>' : '';
-  const run = D && theRun(), rv = run && recordOf(run), list = found(run) && rv ? rv.analysis.issues.issues.length : null, cur = stepNow(), n = D ? D.sources.length : 0;
+  const run = D && theRun(), rv = run && recordOf(run), list = rv && rv.analysis && rv.analysis.issues ? rv.analysis.issues.issues.length : null, cur = stepNow(), n = D ? D.sources.length : 0;
   const steps = [
     ['src', 'i-folder', '資料', n || '', true],
     ['say', 'i-eye', '言えること', D && D.claims.length ? D.claims.length : '', !!D && !draft() && (D.claims.length > 0 || D.state !== 'ready')],
@@ -296,25 +324,38 @@ function readFoot(v) {
   }
   return null;
 }
+const jobList = () => (D && D.place && D.place.paper.jobs) || [];
 function placeFoot() {
   if (!V.llm) { V.llm = true; state.llm = 'claude'; } // 資料から作った職場には、台本が無い
-  const run = theRun(), days = daysOf(run), step = stepNow(), now = on() ? { n: V.day + 1 } : step === 'list' ? null : dayNow(days);
-  const next = nextHtml(run, days, step), room = innerWidth - 110 - (next ? 470 : 190), top = !next && innerWidth >= 1240, fold = step === 'list' && (small() || (top && days.length > 1) || days.length * 190 > room);
-  return '<div class="days' + (fold ? ' one' : '') + '" style="--n:' + days.length + '">' + (fold ? foldHtml(days) : days.map((x) => bandHtml(x, !!now && x.n === now.n, days.length > 1)).join('')) + '</div><div class="acts">' + next + '</div>';
+  const run = theRun(), days = daysOf(run), step = stepNow(), now = on() ? { n: V.day + 1 } : step === 'list' ? null : dayNow(days), making = adding(), many = days.length + (making ? 1 : 0);
+  if (jobsOpen() && V.pick.length) return '<span class="g tnum">' + si('i-scenario', '') + '仕事 ' + V.pick.length + ' / ' + MAX_JOBS + '</span>' + wire('i-scenario', true) + mainBtn('i-plus', esc(toName(D.to)) + ' に送って 1 日を足す', 'addday', !busy());
+  const next = nextHtml(run, days, step), room = innerWidth - 110 - (next ? 470 : 190), top = !next && !making && innerWidth >= 1240, fold = step === 'list' && (small() || (top && days.length > 1) || many * 190 > room);
+  const list = jobList(), inRun = !on() && days.some((x) => x.state !== 'before'), inDay = list.filter((j) => j.day && (!inRun || days.some((x) => x.n === j.day && x.state !== 'before'))).length;
+  const bands = '<div class="days' + (fold ? ' one' : '') + '" style="--n:' + many + '">' + (fold ? foldHtml(days) : days.map((x) => bandHtml(x, !!now && x.n === now.n, many > 1)).join('')) +
+    (making ? '<div class="dy is-making"><span class="dh"><span class="nm">' + esc((list.find((j) => j.id === making[0]) || {}).name || '') + '</span>' + (making.length > 1 ? '<span class="mo">ほか ' + (making.length - 1) + '</span>' : '') + '<span class="st">' + si('i-plus', '') + '1 日を足している</span></span>' + barHtml(1, 1, true) + '</div>' : '') + '</div>';
+  const jobs = list.length && !runJob() && !jobOf('analyze', run) ? '<button type="button" class="btn jb tnum" data-k="jobs" data-act="jobs" aria-pressed="' + jobsOpen() + '">' + si('i-scenario', '') + '<span class="vb">動か' + (inRun ? 'した' : 'す') + '</span>仕事 ' + inDay + ' / ' + list.length + (list.length > inDay ? si('i-plus', '', 'ほかの仕事') : '') + '</button>' : '';
+  return bands + '<div class="acts">' + jobs + next + '</div>';
 }
 const TODO = ['before', 'stopped', 'failed'];
+/** 次の Run。まだの日だけを前の Run に足す。職場を直した後や、止めた Run には足せないので、全部の日を新しい Run にする */
+function plan(days) {
+  const todo = days.filter((x) => TODO.includes(x.state)), all = days.map((x) => x.n), done = days.filter((x) => !TODO.includes(x.state)), to = done.length ? done[0].run : null, rv = to && kit.runCache.get(to.id);
+  const fits = to && !to.stopped && done.every((x) => x.run === to) && rv && rv.trials.every((t) => t.day && beganAt(to, rv, t) >= since(t.day));
+  return todo.length && fits ? { days: todo.map((x) => x.n), add_to: to.id, all } : { days: all };
+}
 /** 次にすること。青いボタンは、いつも 1 つ */
 function nextHtml(run, days, step) {
-  const j = state.job, live = jobOf('run', run) || (j && j.status === 'running' && j.kind === 'run' && j.intake === D.name && !has(j.run_id) ? j : null); // 記録ができるまでは、一覧の Run からは引けない
-  if (live) return mainBtn('i-stop', '止める', 'stop', !live.stopping, 'btn');
-  if (jobOf('analyze', run)) return '<span class="g">' + si('k-find', '') + '課題を探している</span>' + barHtml(1, 1, true);
+  const live = runJob();
+  if (live) return leftHtml(live) + mainBtn('i-stop', '止める', 'stop', !live.stopping, 'btn');
+  const find = jobOf('analyze', run), p = find && find.progress;
+  if (find) return '<span class="g">' + si('k-find', '') + '課題を探している</span>' + barHtml(p ? p.done : 1, p ? p.total : 1, !p) + leftHtml(find) + mainBtn('i-stop', '止める', 'stop', !find.stopping, 'btn');
   const todo = days.some((x) => TODO.includes(x.state));
   if (step !== 'place' || !todo) {
     if (run && !found(run) && !run.stopped && days.some((x) => x.run === run && x.whole)) return mainBtn('k-find', '課題を探す', 'find', !busy());
     if (!todo && found(run) && step !== 'place') return step === 'list' ? '' : mainBtn('k-find', '課題を見る', 'list', true);
   }
-  const ms = busy() ? null : kit.usualWall();
-  return (ms ? '<span class="g tnum">' + si('i-wait', '', '目安の時間') + forText(ms) + '</span>' : '') +
+  const rv = run && kit.runCache.get(run.id), after = rv && rv.analysis && rv.analysis.wall_ms, ms = busy() || !after ? null : kit.usualWall(plan(days).days);
+  return (ms ? '<span class="g tnum">' + si('i-wait', '', '目安の時間') + forText(ms + after) + '</span>' : '') +
     '<span class="set"><button type="button" class="pill mono" data-k="llm" data-act="llm" title="Actor の LLM">' + state.llm + '</button><button type="button" class="pill tnum" data-k="n" data-act="n" title="試行回数（1 / 2 / 3 / 5）">N=' + state.n + '</button></span>' + mainBtn('i-play', 'Run', 'run', !busy());
 }
 function renderFoot() {
@@ -324,13 +365,17 @@ function renderFoot() {
   if (sending) h = readFoot(v);
   f.hidden = !h;
   // 課題の一覧では、一覧の高さを使わない所へ。広ければ道の行の右、次にすることがある時と狭い時は一番下の行
-  const list = !!h && !on() && stepNow() === 'list', act = /data-k="main"|課題を探している/.test(h), top = list && !act && innerWidth >= 1240;
+  const list = !!h && !on() && stepNow() === 'list', act = /data-k="main"|is-making/.test(h), top = list && !act && innerWidth >= 1240;
   f.classList.toggle('top', top);
   f.classList.toggle('bar', list && !top && !(small() && /data-k="main"/.test(h)));
   const main = () => f.querySelector('[data-k="main"]'), was = main() && main().dataset.act;
   put(f, h);
+  // 帯が入り切らない幅でも、見ている 1 日と、足している 1 日は見えるようにする
+  const band = f.querySelector('.is-making') || f.querySelector('.dy[aria-pressed="true"]'), at = band ? (band.dataset.day || '+') + '/' + f.querySelectorAll('.dy').length : '';
+  if (band && f._band !== at) { const box = band.parentElement; box.scrollTop = band.offsetTop - box.offsetTop; }
+  f._band = at;
   // 入れ替わった直後の押しは、前のボタンへの続き（二度押し）なので効かせない
-  if (!main()) f._at = 0; else if (was && was !== main().dataset.act) f._at = performance.now();
+  if (!main()) f._at = 0; else if (was && was !== main().dataset.act && ![was, main().dataset.act].includes('addday')) f._at = performance.now();
   if (held && !f.contains(document.activeElement)) { if (main()) main().focus({ preventScroll: true }); else focusOn('t-' + stepNow()); }
   const live = running() ? '読み取り ' + D.read.length + ' / ' + D.total : D && D.place && flow() ? [...f.querySelectorAll('.dy .st')].map((n) => n.textContent).join('、') : '';
   if ($('live').textContent !== live) $('live').textContent = live;
@@ -338,20 +383,45 @@ function renderFoot() {
 const again = () => performance.now() - ($('wFoot')._at || -Infinity) < 600;
 const FLOW_ACTS = {
   run: () => {
-    const days = daysOf(theRun());
-    // 職場では開いている 1 日を、Run と課題の側では、まだ終わっていない 1 日を先に
-    if (!on()) V.day = (days.find((x) => TODO.includes(x.state)) || dayNow(days) || days[0]).n - 1;
+    const p = plan(daysOf(theRun()));
     choose();
     state.shown = null;
-    kit.doRun();
+    kit.doRun(p);
     redraw();
   },
   find: () => { void kit.startJob('/analyze', { run: theRun().id, specs: 'none' }); },
   list: () => goStep('list'),
   llm: () => { state.llm = state.llm === 'scripted' ? 'claude' : 'scripted'; redraw(); },
   n: () => { const s = [1, 2, 3, 5]; state.n = s[(s.indexOf(state.n) + 1) % s.length]; redraw(); },
+  jobs: () => (jobsOpen() ? closeJobs() : openJobs()),
+  addday: async () => { const jobs = V.pick; closeJobs(); await kit.startJob(at(state.intake, '/add'), { jobs }); },
 };
 
+/* ---- 仕事の全部。1 日に入れた物と、まだの物 ---- */
+const MAX_JOBS = 6;
+const jobsOpen = () => { const s = state.sel[state.mode]; return !!(s && s.kind === 'jobs' && state.open[state.mode] && D && D.place); };
+function openJobs() {
+  Object.assign(V, { pick: [], find: '' });
+  state.sel[state.mode] = { kind: 'jobs' }; state.open[state.mode] = true;
+  $('drawer').classList.add('in');
+  redraw();
+}
+function closeJobs() { V.pick = []; state.open[state.mode] = false; state.sel[state.mode] = null; redraw(); focusOn('jobs'); }
+function pickJob(id) { V.pick = V.pick.includes(id) ? V.pick.filter((x) => x !== id) : V.pick.length < MAX_JOBS ? [...V.pick, id] : V.pick; redraw(); }
+function drawJobs() {
+  const list = jobList(), left = list.filter((j) => !j.day), body = $('drBody'), days = daysOf(theRun()), can = !busy() && !adding(), q = (V.find || '').trim();
+  const who = (j) => '<span class="wh">' + (j.who && j.who.length ? si('i-person', '') + esc(j.who.slice(0, 2).join('・')) : '') + '</span>';
+  const shown = left.filter((j) => !q || (j.name + (j.who || []).join('')).includes(q));
+  const row = (j) => { const on1 = V.pick.includes(j.id), full = !on1 && V.pick.length >= MAX_JOBS; return j.cannot ? '<div class="j-row no" title="' + esc(j.cannot) + '">' + si('i-minus', '', '再現できない') + '<span class="nm">' + esc(j.name) + '</span><span class="wh">' + esc(j.cannot) + '</span></div>' : '<button type="button" class="j-row" data-k="j-' + esc(j.id) + '" data-job="' + esc(j.id) + '" aria-pressed="' + on1 + '" aria-disabled="' + (full || !can || (adding() || []).includes(j.id)) + '">' + si(on1 ? 'i-check' : 'i-plus', on1 ? 'c-ok' : '') + '<span class="nm">' + esc(j.name) + '</span>' + who(j) + '</button>'; };
+  $('drawer').classList.remove('is');
+  $('drTabs').dataset.sig = ''; $('drTabs').innerHTML = ''; $('btnJump').hidden = true;
+  $('drTitle').innerHTML = si('i-scenario', '') + '<span class="tt tnum">仕事 ' + (list.length - left.length) + ' / ' + list.length + '</span>'; $('drTitle').title = '';
+  delete body.dataset.show;
+  if (!body._own || body._own.key !== 'jobs') { body.replaceChildren(); body.scrollTop = 0; }
+  put(body, (!left.length ? '' : '<div class="pane jobs"><div class="lab">まだ ' + left.length + '</div>' + (left.length > 12 ? '<label class="fd">' + si('k-find', '') + '<input data-k="find" data-find type="search" aria-label="仕事を探す"></label>' : '') + '<div class="jl">' + shown.map(row).join('') + '</div></div>') +
+    '<div class="pane jobs"><div class="lab">1 日に入れた ' + (list.length - left.length) + '</div>' + days.map((x) => '<div class="jd is-' + x.state + '"><span class="st"><span class="tnum">' + fmtM(x.from) + '–' + fmtM(x.to) + '</span>' + stateHtml(x) + '</span>' + list.filter((j) => j.day === x.n).map((j) => '<div class="j-row in"><span class="nm">' + esc(j.name) + '</span>' + who(j) + '</div>').join('') + '</div>').join('') + '</div>');
+  body._own = { html: null, key: 'jobs' };
+}
 /** 届かなかった出来事。止まった 1 日の cut から */
 function unsent() {
   const rv = kit.runCache.get(state.runId), t = rv && rv.trials.find((x) => x.trial === state.trial), cut = t && t.metrics && t.metrics.cut;
@@ -540,6 +610,7 @@ function yamlPane() {
 }
 /** 引き出しが自分の物を描いたら true */
 function renderDrawer() {
+  if (jobsOpen()) { drawJobs(); return true; }
   const sel = state.sel.studio, body = $('drBody');
   if (!on() || !D || !state.open.studio || !sel || sel.kind !== 'intake') { body._own = null; return false; }
   const d = sel.id === 'yaml' ? { title: title(), html: '' } : detail(sel.id);
@@ -568,12 +639,14 @@ function pick(id) {
   if (n) n.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 function toggle() {
+  if (jobsOpen()) { closeJobs(); return; }
   if (state.open.studio) { close(); return; }
   if (!D || !(D.claims.length || D.place)) return;
   pick(viewOf() === 'place' ? 'yaml' : state.sel.studio && state.sel.studio.kind === 'intake' && state.sel.studio.id !== 'yaml' ? state.sel.studio.id : D.claims.length ? 'claim:' + D.claims[0].id : 'yaml');
 }
 /** 閉じて、開いた所へフォーカスを戻す */
 function close() {
+  if (jobsOpen()) { closeJobs(); return; }
   state.open.studio = false; redraw();
   if (V.back) focusOn(V.back);
 }
@@ -581,7 +654,7 @@ function close() {
 /* ================= 送る・読む・直す ================= */
 async function load(name) {
   const d = await api(at(name));
-  if (state.intake === name) D = d;
+  if (state.intake === name) { D = d; if (adding()) D.state = 'done'; } // 足している間も、前からある職場はそのまま使える
   return d;
 }
 /** ほかの所で動いている読み取り（コマンドで始めた・サーバーを起こし直した）は、置き場を見に行く */
@@ -636,6 +709,7 @@ async function follow(j) {
   const was = D && D.state;
   await load(j.intake);
   // 子の処理が書き始めるまでと、書き終えてから終わるまでの間も、読んでいる形のままにする
+  if (j.jobs) { if (j.status === 'ok') { V.day = D.place.days.length - 1; choose(); if (on() && V.tab === 'place') V.first = true; } return; }
   if (j.status === 'running' && D.state !== 'running') D = { ...D, state: 'running', stage: D.stage || 'read', reading: [], error: null };
   // 動き出す前に断られたときは、置き場には残らない
   if (j.status === 'error' && D.state === 'failed') state.jobMsg = null;
@@ -691,7 +765,7 @@ async function send(list, replace) {
 async function edit(what, body) {
   try {
     const d = await api(at(state.intake, '/' + what), body);
-    D = d; yaml = null; state.jobMsg = null; touched.set(D.name, Date.now());
+    D = d; yaml = null; state.jobMsg = null;
     if (d.claim && state.sel.studio) state.sel.studio = { kind: 'intake', id: 'claim:' + d.claim };
     await kit.loadIndex();
   } catch (e) { fail(e); }
@@ -737,10 +811,12 @@ function onClick(e) {
   else if (d.mark) { V.mark = V.mark === d.mark ? 'all' : d.mark; redraw(); }
   else if (d.wtab) goStep(d.wtab);
   else if (d.day) goDay(Number(d.day));
+  else if (d.job) pickJob(d.job);
 }
 for (const id of ['viewIntake', 'wHead', 'wFoot']) $(id).addEventListener('click', onClick);
 $('wFoot').addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }); // 押したままで、入れ替わった次の物まで押さない
 $('drBody').addEventListener('click', (e) => { if ($('drBody')._own) onClick(e); });
+$('drBody').addEventListener('input', (e) => { if (e.target.dataset.find !== undefined) { V.find = e.target.value; drawJobs(); } });
 $('drBody').addEventListener('submit', (e) => {
   const f = e.target, v = f.querySelector('input').value.trim();
   e.preventDefault();
@@ -775,7 +851,7 @@ async function filesOf(x, dir) {
 }
 
 return {
-  on, flow, has, sync, chrome, afterEnd, once, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf, mk, quote,
+  on, flow, has, sync, chrome, afterEnd, reps, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf, mk, quote,
   /** 引き出しのタブ。自分の物なら true */
   tab(t) { if (!$('drBody')._own) return false; V.drTab = t; redraw(); return true; },
   canInspect: () => !!D && (D.claims.length > 0 || !!D.place),
