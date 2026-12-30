@@ -924,6 +924,7 @@ async function passIntake(theme) {
 
     // ---------- 動かす → 止める → もう一度 → 途中で止まる → 課題 ----------
     ai.allow.other = 0;
+    await page.waitForTimeout(SWAP);
     await main("Run").focus();
     await page.keyboard.press("Enter");
     await main("止める").waitFor();
