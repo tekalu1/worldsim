@@ -1,6 +1,7 @@
 // 資料の読み取りと分析に、決まった返事をする偽の Claude API（examples/meeting-room の 4 件）。Studio の試験と Playwright の smoke が、本物の CLI を子の処理で流すときに使う。
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { candidateDate } from "./days-ai.ts";
 
 const person = (text: string) => ({ text, kind: "person" });
 const say = (kind: string, text: string, ...quotes: string[]) => ({ kind, text, quotes });
@@ -55,7 +56,7 @@ function draft(prompt: string) {
       { id: "ueno", name: "上野", role: "企画", org: "", ...by("空きの問い合わせ"), goal: { text: "説明会の部屋を決める", ...g }, waits: true, knows: [] },
       { id: "eguchi", name: "江口", role: "受付", org: "", ...by("受付にいる"), goal: { text: "来客のある会議を確かめる", ...g }, waits: true, knows: [] },
     ],
-    place: { name: "事務室", ...g }, date: { at: "2026-10-19", weekday: "月", ...g }, start: { at: "09:00", ...by("受付は 9:00") }, stop: { at: "12:00", ...g }, files: [],
+    place: { name: "事務室", ...g }, date: { ...candidateDate(prompt), ...g }, start: { at: "09:00", ...by("受付は 9:00") }, stop: { at: "12:00", ...g }, files: [],
     events: [
       { kind: "mail", time: { at: "09:20", ...by("9:20 に届く") }, sender: "aoki", sender_name: "青木", sender_org: "", to: ["ishida"], subject: "会議室の予約", body: "明日の 14:00 から 15:30 まで、大会議室をお願いします。", ...by("予約の依頼") },
       ...[["absence", "10:00"], ["return", "11:00"]].map(([kind, at]) => ({ kind, time: { at, ...away }, sender: "", sender_name: "", sender_org: "", to: ["eguchi"], subject: "", body: "", ...away })),

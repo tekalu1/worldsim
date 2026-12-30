@@ -2,6 +2,11 @@
 import { zeroUsage, type LlmProvider, type LlmRequest } from "../src/core/llm.ts";
 import { weekdayOf } from "../src/core/schema.ts";
 
+export function candidateDate(prompt: string) {
+  const at = /模擬する日の候補は (\d{4}-\d{2}-\d{2})/.exec(prompt)![1];
+  return { at, weekday: weekdayOf(at) };
+}
+
 const guess = { from: [], guess: "例として置いた" };
 export const WORKS = Array.from({ length: 8 }, (_, i) => `届いた用件${i + 1}に返事をする`);
 
@@ -24,10 +29,9 @@ export function fake(o: { skip?: string; cannot?: string[]; rules?: string[]; ot
       if (!p.includes("前の返事は使えませんでした")) day++;
       const today = [...(/今日の仕事\n([\s\S]*?)\n終わり/.exec(p)![1]).matchAll(/^(j\d+) (.*?)(?:（[^）]*）)*: ([^\n]*)$/gm)].filter((m) => !o.cannot?.includes(m[1]));
       const from = { from: today[0][3].trim().split(" "), guess: "" };
-      const candidate = /模擬する日の候補は (\d{4}-\d{2}-\d{2})/.exec(p)?.[1] ?? "2026-10-19";
       const person = (id: string, name: string, goal: string) => ({ id, name, role: "受付", org: "", ...guess, goal: { text: goal, ...from }, waits: true, knows: [] });
       const d = {
-        name: "受付の職場", place: { name: "事務室", ...guess }, date: { at: candidate, weekday: weekdayOf(candidate), ...guess }, start: { at: "09:00", ...guess }, stop: { at: "11:00", ...guess },
+        name: "受付の職場", place: { name: "事務室", ...guess }, date: { ...candidateDate(p), ...guess }, start: { at: "09:00", ...guess }, stop: { at: "11:00", ...guess },
         people: [person("ishida", "石田", `${day} 日目の用件が届いたら、返事をする`), day === 1 ? person("aoki", "青木", "石田を手伝う") : person("ueno", "上野", "新しい用件を受ける")],
         files: day === 1 ? [] : [{ path: `控え${day}.md`, content: "空", ...guess }],
         events: [{ kind: "mail", time: { at: "09:10", ...guess }, sender: "kyaku", sender_name: "お客さん", sender_org: "guest", to: ["ishida"], subject: `${day} 日目の用件`, body: "お願いします。", ...from }],
