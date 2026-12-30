@@ -144,20 +144,24 @@ const has = (id) => runsOf().some((r) => r.id === id);
 const flow = () => on() || (state.mode !== 'compare' && !!viewed());
 const busy = () => !!(state.job && state.job.status === 'running') || state.starting;
 const jobOf = (kind, run) => { const j = state.job; return j && j.status === 'running' && j.kind === kind && run && j.run_id === run.id ? j : null; };
-/** Run から直接開いた時も、その職場の中身を読んでおく */
-let syncing = '';
+/** 見ている Run の職場の名前。一覧に無ければ空 */
+const placeOfRun = () => { const r = kit.runEntry(state.runId); return r && r.intake && rowOf(r.intake) ? r.intake : ''; };
+/** Run から直接開いた時も、その職場の中身を読んでおく。失敗したら、人が選び直すまで取り直さない */
+let syncing = '', synced = Promise.resolve();
 function sync() {
   if (on() || state.mode === 'compare') return;
-  const r = kit.runEntry(state.runId), name = r && r.intake;
-  if (!name || (D && D.name === name) || syncing === name || !rowOf(name)) return;
+  const name = placeOfRun(), key = 'intake|' + name;
+  if (!name || (D && D.name === name) || syncing === name || kit.missed.has(key)) return;
   syncing = name; state.intake = name; V = fresh(); D = null;
-  load(name).catch(fail).then(() => { syncing = ''; redraw(); });
+  synced = load(name).catch((e) => { kit.missed.set(key, String(e.message || e)); fail(e); }).then(() => { syncing = ''; redraw(); });
 }
+/** 見ている Run の職場の中身が来るまで */
+const ready = () => { sync(); return synced; };
 let loadingRun = '';
 /** 記録の中身。まだ手元に無ければ、読んで描き直す */
 function recordOf(run) {
-  const rv = run && kit.runCache.get(run.id);
-  if (run && !rv && loadingRun !== run.id) { loadingRun = run.id; kit.loadRun(run.id).then(() => { loadingRun = ''; redraw(); }, () => { loadingRun = ''; }); }
+  const rv = run && kit.runCache.get(run.id), key = run && 'run|' + run.id;
+  if (run && !rv && !state.wait && loadingRun !== run.id && !kit.missed.has(key)) { loadingRun = run.id; kit.loadRun(run.id).then(() => { loadingRun = ''; redraw(); }, (e) => { loadingRun = ''; kit.missed.set(key, String(e.message || e)); }); }
   return rv || null;
 }
 
@@ -267,12 +271,12 @@ function runMark(run) {
   return si(END[bad.state][0], END[bad.state][1], END[bad.state][2]) + '<span class="tnum">' + (ran.length === 1 && bad.people.length ? bad.people.length + ' 人' : ran.length === 1 ? (bad.at == null ? (tight ? '' : END[bad.state][2]) : fmtM(bad.at) + (tight ? '' : ' まで')) : (tight ? '' : END[bad.state][2] + ' ') + ran.filter((x) => x.state === bad.state).length + ' / ' + ran.length) + '</span>';
 }
 function renderHead(v, m) {
-  const h = $('wHead'), show = flow();
+  const h = $('wHead'), wait = state.wait && !!placeOfRun(), show = wait || flow(); // 待つ間も、道の行の場所は空けておく
   h.hidden = !show;
   if (!show) return;
   const chipsOn = on() && (v === 'say' || v === 'place'), marks = !chipsOn ? [] : m ? m.marks : D.claims.map(markOf), count = (k) => marks.filter((x) => x === k).length;
   const chips = chipsOn ? '<div class="chips">' + ['f', 'g', 'u', 'p'].filter((k) => k !== 'p' || count('p')).map((k) => '<button type="button" class="chip" data-k="m-' + k + '" data-mark="' + k + '" aria-pressed="' + (V.mark === k) + '">' + mk(k) + MARK[k][1] + ' ' + count(k) + '</button>').join('') + '</div>' : '';
-  const run = D && theRun(), rv = run && recordOf(run), list = rv && rv.analysis && rv.analysis.issues ? rv.analysis.issues.issues.length : null, cur = stepNow(), n = D ? D.sources.length : 0;
+  const run = D && theRun(), rv = run && recordOf(run), list = rv && rv.analysis && rv.analysis.issues ? rv.analysis.issues.issues.length : wait ? kit.runEntry(state.runId).issues : null, cur = stepNow(), n = D ? D.sources.length : 0;
   const steps = [
     ['src', 'i-folder', '資料', n || '', true],
     ['say', 'i-eye', '言えること', D && D.claims.length ? D.claims.length : '', !!D && !draft() && (D.claims.length > 0 || D.state !== 'ready')],
@@ -280,7 +284,7 @@ function renderHead(v, m) {
     ['run', 'i-play', 'Run', D ? runMark(run) : '', !!run],
     ['list', 'k-find', '課題', list == null ? '' : list, list != null],
   ];
-  put(h, '<div class="seg path" role="tablist">' + steps.map(([t, i, l, more, ok], x) => (x ? '<svg class="si nx" aria-hidden="true"><use href="#i-chev"/></svg>' : '') + '<button type="button" role="tab" data-k="t-' + t + '" data-wtab="' + t + '" aria-selected="' + (cur === t) + '" aria-label="' + l + (typeof more === 'number' ? ' ' + more : '') + '"' + (ok ? '' : ' disabled') + '>' + si(i, '') + '<span class="tx">' + l + '</span>' + (more === '' ? '' : '<span class="mo tnum">' + more + '</span>') + '</button>').join('') + '</div>' + (chips ? '<span class="sp"></span>' + chips : ''));
+  put(h, '<div class="seg path" role="tablist">' + steps.map(([t, i, l, more, ok], x) => (x ? '<svg class="si nx" aria-hidden="true"><use href="#i-chev"/></svg>' : '') + '<button type="button" role="tab" data-k="t-' + t + '" data-wtab="' + t + '" aria-selected="' + (cur === t) + '" aria-label="' + l + (typeof more === 'number' ? ' ' + more : '') + '"' + (ok ? '' : ' disabled') + '>' + si(i, '') + '<span class="tx">' + l + '</span>' + (more === '' ? '' : '<span class="mo tnum">' + more + '</span>') + '</button>').join('') + '</div>' + (wait ? '<span class="meta" role="status">読み込み中…</span>' : '') + (chips ? '<span class="sp"></span>' + chips : ''));
 }
 function goStep(t) {
   const run = theRun();
@@ -361,7 +365,7 @@ function nextHtml(run, days, step) {
 function renderFoot() {
   const f = $('wFoot'), v = on() ? viewOf() : null, held = f.contains(document.activeElement);
   let h = '';
-  if (flow() && v !== 'empty' && v !== 'lack') { h = on() ? readFoot(v) : null; if (h === null) h = D && D.place ? placeFoot() : ''; }
+  if (!state.wait && flow() && v !== 'empty' && v !== 'lack') { h = on() ? readFoot(v) : null; if (h === null) h = D && D.place ? placeFoot() : ''; }
   if (sending) h = readFoot(v);
   f.hidden = !h;
   // 課題の一覧では、一覧の高さを使わない所へ。広ければ道の行の右、次にすることがある時と狭い時は一番下の行
@@ -851,7 +855,7 @@ async function filesOf(x, dir) {
 }
 
 return {
-  on, flow, has, sync, chrome, afterEnd, reps, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf, mk, quote,
+  on, flow, has, sync, ready, placeOfRun, chrome, afterEnd, reps, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf, mk, quote,
   /** 引き出しのタブ。自分の物なら true */
   tab(t) { if (!$('drBody')._own) return false; V.drTab = t; redraw(); return true; },
   canInspect: () => !!D && (D.claims.length > 0 || !!D.place),

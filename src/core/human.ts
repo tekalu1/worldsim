@@ -1,5 +1,7 @@
 /** 人が読む文の、回数と原因の種類の書き方。JSON・JSONL の値は変えず、表示の直前にだけ使う。 */
 
+import type { Lack } from "./issues.ts";
+
 export interface HumanCount {
   /** 起きた回。 */
   k: number;
@@ -15,18 +17,35 @@ export interface HumanCount {
 
 const num = (x: number | undefined) => x ?? 0;
 
+/** 全部の数から、数え方（回・日）を決める。違う 1 日を 1 回ずつ動かした Run では「日」。 */
+export type CountUnit = (total: number) => "回" | "日";
+
 /** 「4 回中 1 回」と、その後ろの括弧を返す。分母はいつも流した全部の回。 */
-export function occurrenceParts(c: HumanCount): [string, string] {
+export function occurrenceParts(c: HumanCount, unit: CountUnit = () => "回"): [string, string] {
   const judged = c.n ?? c.reached ?? 0;
-  const total = typeof c.trials === "number" ? c.trials : judged + num(c.not_reached) + num(c.unknown);
+  const total = typeof c.trials === "number" ? c.trials : judged + num(c.not_reached) + num(c.unknown), u = unit(total);
   const rest = [
-    c.not_reached ? `${c.not_reached} 回は場面まで進まず` : "",
-    c.unknown ? `${c.unknown} 回は不明` : "",
+    c.not_reached ? `${c.not_reached} ${u}は場面まで進まず` : "",
+    c.unknown ? `${c.unknown} ${u}は不明` : "",
   ].filter(Boolean).join("、");
-  return [`${total} 回中 ${c.k} 回`, rest ? `（${rest}）` : ""];
+  return [`${total} ${u}中 ${c.k} ${u}`, rest ? `（${rest}）` : ""];
 }
 
-export const occurrenceText = (c: HumanCount) => occurrenceParts(c).join("");
+export const occurrenceText = (c: HumanCount, unit?: CountUnit) => occurrenceParts(c, unit).join("");
+
+/** 「無い」ことの言い方。[無いこと, いつの話か]。studio.js の lackParts と同じ。 */
+export function lackParts(l: Lack, name: (id: string) => string): [string, string] {
+  if (l.of === "word") return [`「${l.word}」が無い`, ""];
+  const till = l.before ? `「${l.before}」を書く` : "";
+  if (l.of === "send") return [`${l.word ? `「${l.word}」の` : ""}連絡なし`, till && `${till}前`];
+  return [`${name(l.who)}は${l.after ? `、${l.after === "write" ? "書いた" : "書き直した"}後${till && `、${till}まで`}に` : till && `、${till}前に`}開いていない`, ""];
+}
+
+/** 「無い」ことを 1 つの文にする。だれからだれへの連絡かは、画面では線で見せる。 */
+export function lackText(l: Lack, name: (id: string) => string): string {
+  const [what, when] = lackParts(l, name);
+  return `${l.of === "send" ? `${name(l.from)}${l.both ? " ↔ " : " → "}${name(l.to)} ` : ""}${what}${when && `（${when}）`}`;
+}
 
 /** 1 日が予定より前に止まった理由。JSON の値（stop_reason）を、人が読む言葉にする。 */
 const STOP_TEXT: Record<string, string> = {

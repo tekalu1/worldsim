@@ -3,10 +3,10 @@ import { analyzeStore, cutText, type Cut, type Metrics } from "./analyze.ts";
 import { burdenLines, summarizeBurden, type BurdenSummary } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { incomplete, judgeRun, scenarioOf, trialStores, type Cluster, type JudgeOptions, type RunJudgement } from "./judge.ts";
-import { CAUSE_TEXT, causeText, ISSUE_KIND_TEXT, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
+import { CAUSE_TEXT, causeText, type CountUnit, ISSUE_KIND_TEXT, lackText, occurrenceText, WORK_KIND_TEXT } from "./human.ts";
 import { readTrial, type TrialRecord } from "./issue-finds.ts";
 import type { PaperReport } from "./intake.ts";
-import { buildIssues, sizeText, type Issue, type IssueView, SEEN_TEXT } from "./issues.ts";
+import { buildIssues, sizeText, type Issue, type IssueView, type Lack, SEEN_TEXT } from "./issues.ts";
 import type { LlmProvider } from "./llm.ts";
 import { personOf, withNames, type Named } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
@@ -215,7 +215,7 @@ export async function analyzeRunStore(store: RecordStore, o: AnalyzeStoreOptions
   const ag = aggregate(runId, ms, j, sp, doubts?.llm.cost_usd);
   const out: RunAnalysis = { aggregate: ag, clusters: j.clusters, ...(works.length === records.length ? { burden: summarizeBurden(works) } : {}), issues: buildIssues(records, j, doubts, paper), specs: sp ? { convention: sp.convention, min_k: sp.min_k, specs: sp.specs, skipped_clusters: sp.skipped_clusters } : null, wall_ms: Date.now() - t0, judged };
   writeJson(store, "analysis.json", out);
-  store.write("digest.md", renderRunDigest(store.label, out, j, peopleOf(records), paper));
+  store.write("digest.md", renderRunDigest(store.label, out, j, peopleOf(records), paper, records.length > 1 && new Set(records.map((r) => r.scenario)).size === records.length));
   return out;
 }
 
@@ -228,7 +228,9 @@ const testLabel = (status: string) => ({ adopted: "採用（直す前の版で�
 /** 全部の回に出る人。 */
 const peopleOf = (records: TrialRecord[]) => records.flatMap((r) => r.people).filter((p, i, all) => all.findIndex((x) => x.id === p.id) === i);
 
-export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgement, people: Named[] = [], paper?: PaperReport): string {
+/** eachDay は、違う 1 日を 1 回ずつ動かした Run。全部の試行をまたぐ数を「日」で書く。 */
+export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgement, people: Named[] = [], paper?: PaperReport, eachDay = false): string {
+  const unit: CountUnit = (total) => (eachDay && total === a.aggregate.n ? "日" : "回");
   const name = (id: string) => personOf(people, id)?.name ?? id;
   const text = (s: string) => withNames(people, s.replace(/\n/g, " "));
   const g = a.aggregate;
@@ -237,7 +239,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   L.push("");
   L.push(`- World: ${g.world} / Scenario: ${g.scenario}`);
   for (const c of g.cuts ?? []) L.push(`- **最後まで動いていない**（trial ${c.trial}）: ${cutText(c, name)}`);
-  L.push(`- 完了: ${g.n} 回中 ${g.completed} 回（完了時間の中央値 ${g.completion_min_median ?? "-"} 分。各試行: ${g.completion_min.map((x) => x ?? "未完").join(", ")}）`);
+  L.push(`- 完了: ${g.n} ${unit(g.n)}中 ${g.completed} ${unit(g.n)}（完了時間の中央値 ${g.completion_min_median ?? "-"} 分。各試行: ${g.completion_min.map((x) => x ?? "未完").join(", ")}）`);
   L.push(`- HTTP/JS エラー率: ${pct(g.app_error_rate)}（${g.app_errors}/${g.browser_ops}）/ 対象外への逸脱率: ${pct(g.outside_target_rate)} / やり直し: ${g.retries_total}（${g.retries_per_trial.join(", ")}）/ actor_blocked: ${pct(g.actor_blocked_rate)}`);
   if (g.goals.length) L.push(`- 目標に達した試行: ${g.goals.map((x) => `${x.name} ${x.n} 回中 ${x.reached} 回${x.cut ? `（${x.cut} 回は途中で止まり、分からない）` : ""}`).join(" / ")}`);
   L.push(`- 読み直し: ${pct(g.reread_ratio)}（読む手のうち、読んだことのあるものをもう一度読んだ割合）/ 往復して読み直したループ: ${g.alternation_loops}（その中の読み直し ${g.alternation_reads}）`);
@@ -270,10 +272,13 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     if (s) L.push(`- 自動テスト: [${s.file}](${s.file}) → **${testLabel(s.status)}**（${s.attempts.length} 回書いた）`);
   };
   const { issues, rules } = a.issues ?? { issues: [], rules: [] };
+  /** 記録に無かったこと。書類や連絡の文と混ざらないように、文の外に書く。その物についてはすぐ後ろ、連絡が無いことは終わりに 1 回だけ。 */
+  const lacksOf = (x: { lacks?: Lack[]; seen?: number | null }) => (x.lacks ?? []).filter((l) => l.of !== "send" && !(l.of === "open" && x.seen === null && !l.before)).map((l) => `（${lackText(l, name)}）`).join("");
+  const unsent = (xs: { lacks?: Lack[] }[]) => [...new Set(xs.flatMap((x) => (x.lacks ?? []).filter((l) => l.of === "send").map((l) => ` / ${lackText(l, name)}`)))].join("");
   /** 記録から測ったことを 1 行にする。 */
   const measured = (e: Issue["evidence"]): string => {
-    if (e?.type === "docs") return `${e.sources.map((d) => `「${d.title}」`).join("")}${e.sources.length ? " → " : ""}${e.outputs.map((o) => `「${o.doc.title}」${o.min} 分`).join("、")}（trial ${e.trial}）`;
-    if (e?.type === "messages") return `${e.list.map((m) => ("own" in m ? `${hhmm(m.at)} ${name(m.own)} ${oneLine(m.text)}` : `${hhmm(m.at)} ${name(m.from)}→${name(m.to)}「${clip(oneLine(m.text))}」${m.seen === undefined ? "" : m.seen === null ? "（開いていない）" : `（${hhmm(m.seen)} に見た）`}`)).join(" / ")}（trial ${e.trial}）`;
+    if (e?.type === "docs") return `${e.sources.map((d) => `「${d.title}」${lacksOf(d)}`).join("")}${e.sources.length ? " → " : ""}${e.outputs.map((o) => `「${o.doc.title}」${lacksOf(o.doc)}${o.min} 分`).join("、")}${unsent([...e.sources, ...e.outputs.map((o) => o.doc)])}（trial ${e.trial}）`;
+    if (e?.type === "messages") return `${e.list.map((m) => `${"own" in m ? `${hhmm(m.at)} ${name(m.own)} ${oneLine(m.text)}` : `${hhmm(m.at)} ${name(m.from)}→${name(m.to)}「${clip(oneLine(m.text))}」${m.seen === undefined ? "" : m.seen === null ? "（開いていない）" : `（${hhmm(m.seen)} に見た）`}`}${lacksOf(m)}`).join(" / ")}${unsent(e.list)}（trial ${e.trial}）`;
     if (e?.type === "day") return `${hhmm(e.span.from)}〜${hhmm(e.span.to)}${(e.span.cases ?? []).map((x) => `「${x}」`).join("")}（trial ${e.trial}）`;
     if (e?.type === "source") return `${e.doc}「${clip(oneLine(rules.find((r) => r.doc === e.doc)?.clauses.find((c) => c.id === e.at)?.text ?? e.quote))}」`;
     return "";
@@ -284,7 +289,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   for (const i of open) {
     const c = a.clusters.find((x) => x.id === i.cluster);
     const size = i.size.unit === "trials" ? "" : sizeText(i.size, i.n); // 起きた回は、題の後にもう書いてある
-    L.push("", `### ${i.id}. ${i.title} — ${i.seen ? `[${SEEN_TEXT[i.seen]}] ` : ""}${i.kind === "doubt" && !i.trials.length ? "この試行では誰も通らなかった" : i.seen && !i.trials.length ? (g.cuts ? "途中で止まった 1 日があり、起きるかは分からない" : "この試行では起きなかった") : occurrenceText({ ...(c && String(i.trials) === String(c.trials) ? c : { k: i.trials.length, n: i.n }) })}（${[ISSUE_KIND_TEXT[i.kind], size].filter(Boolean).join("、")}）`, "");
+    L.push("", `### ${i.id}. ${i.title} — ${i.seen ? `[${SEEN_TEXT[i.seen]}] ` : ""}${i.kind === "doubt" && !i.trials.length ? "この試行では誰も通らなかった" : i.seen && !i.trials.length ? (g.cuts ? "途中で止まった 1 日があり、起きるかは分からない" : "この試行では起きなかった") : occurrenceText({ ...(c && String(i.trials) === String(c.trials) ? c : { k: i.trials.length, n: i.n }) }, unit)}（${[ISSUE_KIND_TEXT[i.kind], size].filter(Boolean).join("、")}）`, "");
     if (i.actor || i.work) L.push(`- 困る人・仕事: ${[i.actor && name(i.actor), i.work && `「${i.work}」`].filter(Boolean).join("、")}`);
     // 評価役だけが見つけたものは、下に根拠の全部が出る
     const what = i.title === c?.title ? "" : measured(i.evidence);
@@ -316,7 +321,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     L.push("");
     L.push(`## 模擬の都合で起きたもの（課題の数に入れない、${artifacts.length} まとまり）`);
     L.push("");
-    for (const c of artifacts) L.push(`- ${c.id}. ${text(c.title)} — ${occurrenceText(c)}`);
+    for (const c of artifacts) L.push(`- ${c.id}. ${text(c.title)} — ${occurrenceText(c, unit)}`);
   }
   if (a.burden) {
     const cell = (s: string) => s.replace(/\|/g, "｜").replace(/\s+/g, " ");

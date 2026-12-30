@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { DayView, Doc, Issue, IssueView, Message, RuleView } from "../src/core/issues.ts";
+import type { DayView, Doc, Issue, Lack, IssueView, Message, RuleView } from "../src/core/issues.ts";
 import { aggregate, type RunAnalysis } from "../src/core/run-analysis.ts";
 import { makeFixture, writeMini, type Fixture } from "./studio-fixture.ts";
 
@@ -88,6 +88,8 @@ function issue(i: Omit<Issue, "id" | "n" | "refs" | "trials"> & { steps: number[
   return { ...rest, trials, n: N, refs: trials.map((trial) => ({ trial, steps, facts: [...steps.map((s) => `step-${s}`), ...facts.map(factOf)] })) };
 }
 const SHOT = "screenshots/operate.png";
+/** 2 つの物に付いていても、画面に出るのは 1 回だけ。 */
+const NOT_SENT: Lack = { of: "send", from: "sato", to: "takahashi", before: "見比べる表" };
 const msg = message(1);
 
 /** 並べるのに使った値（1 番を 1 とした割合）。ほとんど同じものと、ごく小さいものを入れておく。 */
@@ -108,8 +110,8 @@ const ISSUES: Issue[] = [
     evidence: { type: "messages", trial: 1, people: ["sato", "watanabe"], list: [msg("m2"), msg("m3"), { own: "sato", at: at("14:00"), text: "青空家具に、折りたたみ椅子 10 脚を金曜日の昼までに届けてもらうように発注する", words: [[18, 26]], act: "operate" }], wait_min: 210 },
     asks: [{ to: "watanabe", text: "外出中は、依頼にいつ気づきますか" }, { to: "sato", text: "返事を待つ間、ほかの仕事を進めていますか" }] }),
   issue({ kind: "effort", actor: "sato", work: "購入", title: "「見比べる表」を、毎回はじめから書いている", size: { of: "type", value: 25, unit: "min" }, steps: steps("sato", "09:10", "09:35"),
-    evidence: { type: "docs", trial: 1, actor: "sato", sources: [quoted("購入の依頼", "mail", "2 社の見積もりを見比べて、[金曜日の昼まで]に表にしてください。前に作った表の形にそろえてください。"), quoted("青空家具の見積もり", "file", "折りたたみ椅子 1 脚の単価（税抜、送料を含む）: [4,700 円]"), quoted("前に作った表", "file", "[佐藤は開いていない]")],
-      outputs: [{ doc: quoted("見比べる表", "file", "折りたたみ椅子の単価（青空家具、税抜、送料を含む）: [4,900 円]", "[「北町事務機」が無い]"), min: 18, act: "type", of: "type" }, { doc: quoted("課長への連絡", "mail", "見比べる表を共有フォルダーに置きました。[木曜日の夕方まで]に見てください。"), min: 7, act: "type", of: "type" }], times: 1 },
+    evidence: { type: "docs", trial: 1, actor: "sato", sources: [quoted("購入の依頼", "mail", "2 社の見積もりを見比べて、[金曜日の昼まで]に表にしてください。前に作った表の形にそろえてください。"), quoted("青空家具の見積もり", "file", "折りたたみ椅子 1 脚の単価（税抜、送料を含む）: [4,700 円]"), { ...quoted("前に作った表", "file"), lacks: [{ of: "open", who: "sato" }] }],
+      outputs: [{ doc: { ...quoted("見比べる表", "file", "折りたたみ椅子の単価（青空家具、税抜、送料を含む）: [4,900 円]"), lacks: [{ of: "word", word: "北町事務機" }, NOT_SENT] }, min: 18, act: "type", of: "type" }, { doc: { ...quoted("課長への連絡", "mail", "見比べる表を共有フォルダーに置きました。[木曜日の夕方まで]に見てください。"), lacks: [NOT_SENT] }, min: 7, act: "type", of: "type" }], times: 1 },
     asks: [{ to: "sato", text: "「見比べる表」は、前に作ったものを使えますか" }] }),
   issue({ kind: "effort", actor: "takahashi", work: "問い合わせ", title: "問い合わせの答えを、過去のメールから探している", size: { of: "find", value: 25, unit: "min" }, steps: steps("takahashi", "11:00", "11:25"),
     evidence: { type: "docs", trial: 1, actor: "takahashi", sources: [doc("問い合わせ", "mail", ["件名", "ペンの在庫"])], outputs: [{ doc: doc("過去のメール", "mail", ["先月", "ペンの在庫"], ["2 か月前", "ペンの色"]), min: 25, act: "find", of: "find" }, { doc: doc("問い合わせの返事", "mail", ["答え", "20 本"]), min: 5, act: "type", of: null }], times: 1 },
