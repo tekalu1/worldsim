@@ -4,8 +4,8 @@ import { zeroUsage, type LlmProvider, type LlmRequest } from "../src/core/llm.ts
 const guess = { from: [], guess: "例として置いた" };
 export const WORKS = Array.from({ length: 8 }, (_, i) => `届いた用件${i + 1}に返事をする`);
 
-/** 用件 1 つが 1 つの仕事になる職場。skip の文は、仕事に分ける返事から何度でも漏らす。other の決まりは一覧に無い仕事、split の決まりは混ざった仕事のことを言っている。 */
-export function fake(o: { skip?: string; cannot?: string[]; rules?: string[]; other?: string; split?: string } = {}): LlmProvider & { seen: LlmRequest[] } {
+/** 用件 1 つが 1 つの仕事になる職場。skip の文は、仕事に分ける返事から何度でも漏らす。other の決まりは一覧に無い仕事、split の決まりは混ざった仕事のことを言っている。build は、組み立ての返事の書き替え。 */
+export function fake(o: { skip?: string; cannot?: string[]; rules?: string[]; other?: string; split?: string; build?: (d: any, day: number, prompt: string) => void } = {}): LlmProvider & { seen: LlmRequest[] } {
   const seen: LlmRequest[] = [];
   let day = 0;
   const answer = (req: LlmRequest): object => {
@@ -20,19 +20,21 @@ export function fake(o: { skip?: string; cannot?: string[]; rules?: string[]; ot
     if (req.actorId === "intake-split") return { jobs: [...p.matchAll(/^(s\d+\.\d+) (.*)$/gm)].filter((m) => m[2] === o.split).flatMap((m) => ["取り出した仕事", "取り出した別の仕事", "取り出したお仕事"].map((name) => ({ from: "j2", name, who: [], claims: [m[1], "s9.9"] }))) };
     if (req.actorId === "intake-same") return { same: [[...p.matchAll(/^(j\d+) (取り出した仕事|取り出したお仕事)$/gm)].map((m) => m[1]), ["j98", "j99"]] };
     if (req.actorId === "intake-build") {
-      day++;
+      if (!p.includes("前の返事は使えませんでした")) day++;
       const today = [...(/今日の仕事\n([\s\S]*?)\n終わり/.exec(p)![1]).matchAll(/^(j\d+) (.*?)(?:（受付）)?: ([^\n]*)$/gm)].filter((m) => !o.cannot?.includes(m[1]));
       const from = { from: today[0][3].trim().split(" "), guess: "" };
-      const person = (id: string, name: string, goal: string) => ({ id, name, role: "受付", ...guess, goal: { text: goal, ...from }, waits: true, knows: [] });
-      return {
+      const person = (id: string, name: string, goal: string) => ({ id, name, role: "受付", org: "", ...guess, goal: { text: goal, ...from }, waits: true, knows: [] });
+      const d = {
         name: "受付の職場", place: { name: "事務室", ...guess }, start: { at: "09:00", ...guess }, stop: { at: "11:00", ...guess },
         people: [person("ishida", "石田", `${day} 日目の用件が届いたら、返事をする`), day === 1 ? person("aoki", "青木", "石田を手伝う") : person("ueno", "上野", "新しい用件を受ける")],
         files: day === 1 ? [] : [{ path: `控え${day}.md`, content: "空", ...guess }],
-        events: [{ kind: "mail", time: { at: "09:10", ...guess }, sender: "kyaku", sender_name: "お客さん", to: ["ishida"], subject: `${day} 日目の用件`, body: "お願いします。", ...from }],
+        events: [{ kind: "mail", time: { at: "09:10", ...guess }, sender: "kyaku", sender_name: "お客さん", sender_org: "guest", to: ["ishida"], subject: `${day} 日目の用件`, body: "お願いします。", ...from }],
         jobs: (o.cannot ?? []).map((id) => ({ id, cannot: "体を使う作業" })),
         tasks: today.map((m) => ({ job: m[1], name: m[2], done: { sender: "ishida", to: "kyaku", words: [m[2]] }, from: m[3].trim().split(" "), guess: "" })),
         cannot: [], conflicts: [],
       };
+      o.build?.(d, day, p);
+      return d;
     }
     if (req.actorId.startsWith("judge-verify")) return { reviews: [] };
     if (req.actorId.startsWith("judge")) return req.actorId === "judge-cluster" ? { clusters: [] } : { findings: [] };

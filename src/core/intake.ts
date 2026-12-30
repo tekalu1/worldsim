@@ -184,7 +184,30 @@ export function fakeNames(found: NameUse[], texts: string[], kept: Record<string
   for (const { text, kind } of uses) map[text] ??= fresh(kind);
   return map;
 }
+/** 正規表現の中に、そのままの文字として入れる。 */
+const quoted = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const isPerson = (fake: string) => FAKE_PEOPLE.includes(fake.split(" ")[0]) || /^人物\d+( |$)/.test(fake);
+
+/** 名乗り（「A社 運用担当 青木」）の中に、その名字があるか。 */
+export function hasSurname(called: string, surname: string): boolean {
+  return new RegExp([...surname].length > 1 ? `${quoted(surname)}(?!\\d)` : `(?<!\\p{Script=Han})${quoted(surname)}(?!\\p{Script=Han})`, "u").test(called);
+}
+
+/**
+ * 職場に居ない人の名乗り（差出人の名前か、本文の「〜です」）が、職場の人と同じ名字なら、その名字。受け取った人には、その人のなりすましに見える。
+ * - よその会社の人は、資料に出てくるほかの人の名字も名乗れない（別の 1 日で、職場の人になることがある）。written（資料の行）に、その会社と並んで出てくる名前は使える。
+ * - 資料に下の名前まであって別人と分かる名前（fakes にある）なら、同じ名字のまま使える。
+ */
+export function namesake(e: { sender_name: string; sender_org: string; body: string }, people: { name: string; role: string }[], fakes: string[], written: string[]): string | undefined {
+  const flat = (s: string) => partsOf(s).join(""), family = (s: string) => partsOf(s)[0];
+  if (fakes.some((n) => partsOf(n).length > 1 && flat(e.sender_name).includes(flat(n)) && !people.some((p) => flat(p.name) === flat(n)))) return undefined;
+  // 役割の名前で居る人（受付など）は、名字ではない
+  const here = people.flatMap((p) => (p.role.includes(family(p.name)) ? [] : [family(p.name)]));
+  const firm = e.sender_name.trim().split(/[\s・･（）()「」の]+/u)[0];
+  const near = written.filter((l) => l.includes(firm));
+  const others = ["", "guest"].includes(e.sender_org) ? [] : fakes.filter(isPerson).map(family).filter((n) => hasSurname(firm, n) || !near.some((l) => hasSurname(l, n)));
+  return [...here, ...others].find((n) => hasSurname(e.sender_name, n) || new RegExp(`(^|[。、\\sの])${quoted(n)}(です|と申し)`, "mu").test(e.body));
+}
 
 /** 職場の人の id → 資料に書いてあった名前。姓だけと姓名の両方があれば、長い方。資料に名前が無く、役割だけから作った人は入らない。 */
 export function originalNames(names: Record<string, string>, people: { id: string; name: string }[]): Record<string, string> {
@@ -202,8 +225,7 @@ export function originalNames(names: Record<string, string>, people: { id: strin
 export function masker(names: Record<string, string>): (text: string) => string {
   const keys = Object.keys(names).sort((a, b) => b.length - a.length);
   if (!keys.length) return (t) => t;
-  const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(keys.map((k) => (k.length === 1 ? `(?<!\\p{Script=Han})${quote(k)}(?=様|氏|課長|部長|係長|主任|先生|\\P{Script=Han}|$)` : `${/^\p{Script=Latin}/u.test(k) ? "(?<!\\p{Script=Latin})" : ""}${quote(k)}${/\p{Script=Latin}$/u.test(k) ? "(?!\\p{Script=Latin})" : ""}`)).join("|"), "gu");
+  const re = new RegExp(keys.map((k) => (k.length === 1 ? `(?<!\\p{Script=Han})${quoted(k)}(?=様|氏|課長|部長|係長|主任|先生|\\P{Script=Han}|$)` : `${/^\p{Script=Latin}/u.test(k) ? "(?<!\\p{Script=Latin})" : ""}${quoted(k)}${/\p{Script=Latin}$/u.test(k) ? "(?!\\p{Script=Latin})" : ""}`)).join("|"), "gu");
   return (t) => t.replace(re, (m) => names[m]);
 }
 

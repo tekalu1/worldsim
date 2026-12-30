@@ -52,6 +52,22 @@ test("いくつかの 1 日: 人と書類は使い回し、出来事の番号は
   assert.equal(readIntake(r.dir)!.place!.basis["events[0]"].by, "ai");
 });
 
+test("前の 1 日に連絡をくれた人は、次の 1 日にも同じアドレスで出す。職場の人になるなら、その id を使わせる", async (t) => {
+  const builds: string[] = [];
+  const llm = fake({ build: (d, day, prompt) => {
+    builds.push(prompt);
+    if (day === 1) {
+      Object.assign(d.events[0], { sender: "ueno", sender_name: "企画の上野", sender_org: "" });
+      for (const x of d.tasks) x.done.to = "ueno";
+    } else if (builds.length === 2) d.people[1].id = "ueno2";
+  } });
+  const r = await make(t, llm, 2);
+  assert.equal(builds.length, 3);
+  assert.match(builds[1], /外の人 ueno: 企画の上野\n/);
+  assert.match(builds[2], /上野 は、前に連絡をくれた 企画の上野。id は ueno にする/);
+  assert.deepEqual(r.world.actors.map((a) => a.id), ["ishida", "aoki", "ueno"]);
+});
+
 test("短い資料は 1 日だけ作り、残りの仕事は、選んで足せる。人が直した所は変わらない", async (t) => {
   const llm = fake(), r = await make(t, llm);
   const left = r.jobs.filter((j) => j.day === null);

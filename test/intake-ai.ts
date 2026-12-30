@@ -50,16 +50,16 @@ function draft(prompt: string) {
   const g = { from: [], guess: GUESS }, away = by("席を外す"), rules = [by("前日 17:00"), by("2 日前")].flatMap((r) => r.from);
   return {
     name: "会議室の予約", people: [
-      { id: "ishida", name: "石田", role: "管理係", ...by("会議室の申し込みを受ける"), goal: { text: "会議室の申し込みを受け、予約表に書き込んで返事をする", ...by("予約表に書き込んで") }, waits: true, knows: [] },
-      { id: "aoki", name: "青木", role: "営業", ...by("予約の依頼"), goal: { text: "会議室の返事を受け取り、お客さまに場所を伝える", ...g }, waits: true, knows: [] },
-      { id: "ueno", name: "上野", role: "企画", ...by("空きの問い合わせ"), goal: { text: "説明会の部屋を決める", ...g }, waits: true, knows: [] },
-      { id: "eguchi", name: "江口", role: "受付", ...by("受付にいる"), goal: { text: "来客のある会議を確かめる", ...g }, waits: true, knows: [] },
+      { id: "ishida", name: "石田", role: "管理係", org: "", ...by("会議室の申し込みを受ける"), goal: { text: "会議室の申し込みを受け、予約表に書き込んで返事をする", ...by("予約表に書き込んで") }, waits: true, knows: [] },
+      { id: "aoki", name: "青木", role: "営業", org: "", ...by("予約の依頼"), goal: { text: "会議室の返事を受け取り、お客さまに場所を伝える", ...g }, waits: true, knows: [] },
+      { id: "ueno", name: "上野", role: "企画", org: "", ...by("空きの問い合わせ"), goal: { text: "説明会の部屋を決める", ...g }, waits: true, knows: [] },
+      { id: "eguchi", name: "江口", role: "受付", org: "", ...by("受付にいる"), goal: { text: "来客のある会議を確かめる", ...g }, waits: true, knows: [] },
     ],
     place: { name: "事務室", ...g }, start: { at: "09:00", ...by("受付は 9:00") }, stop: { at: "12:00", ...g }, files: [],
     events: [
-      { kind: "mail", time: { at: "09:20", ...by("9:20 に届く") }, sender: "aoki", sender_name: "青木", to: ["ishida"], subject: "会議室の予約", body: "明日の 14:00 から 15:30 まで、大会議室をお願いします。", ...by("予約の依頼") },
-      ...[["absence", "10:00"], ["return", "11:00"]].map(([kind, at]) => ({ kind, time: { at, ...away }, sender: "", sender_name: "", to: ["eguchi"], subject: "", body: "", ...away })),
-      { kind: "mail", time: { at: "10:40", ...g }, sender: "ueno", sender_name: "上野", to: ["ishida"], subject: "明日の部屋", body: "明日の 14:00 から 1 時間、大会議室は空いていますか。", ...by("空きの問い合わせ") },
+      { kind: "mail", time: { at: "09:20", ...by("9:20 に届く") }, sender: "aoki", sender_name: "青木", sender_org: "", to: ["ishida"], subject: "会議室の予約", body: "明日の 14:00 から 15:30 まで、大会議室をお願いします。", ...by("予約の依頼") },
+      ...[["absence", "10:00"], ["return", "11:00"]].map(([kind, at]) => ({ kind, time: { at, ...away }, sender: "", sender_name: "", sender_org: "", to: ["eguchi"], subject: "", body: "", ...away })),
+      { kind: "mail", time: { at: "10:40", ...g }, sender: "ueno", sender_name: "上野", sender_org: "", to: ["ishida"], subject: "明日の部屋", body: "明日の 14:00 から 1 時間、大会議室は空いていますか。", ...by("空きの問い合わせ") },
     ],
     jobs: [], tasks: [
       { job, name: "予約の返事をする", done: { sender: "ishida", to: "aoki", words: [] }, ...by("予約表に書き込んで") },

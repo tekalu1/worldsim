@@ -10,6 +10,8 @@ export interface OfficePerson {
   constraints?: string[];
   app_check_minutes?: number;
   behavior?: "active" | "reactive";
+  /** メールアドレス。省くと <id>@<domain>。 */
+  mail?: string;
   /** 居る部屋（rooms の id）。省くと 1 つ目の部屋。 */
   room?: string;
 }
@@ -27,11 +29,11 @@ export interface OfficeDefinition {
   services?: WorldDefinition["infrastructure"]["services"];
 }
 
-/** 画面の無い職場。人のメールアドレスは <id>@example.test。 */
+/** 画面の無い職場。人のメールアドレスは、書かなければ <id>@example.test。 */
 export function office(o: OfficeDefinition): WorldDefinition {
   const rooms = Object.entries(o.rooms ?? { office: "事務室" });
   const room = (p: OfficePerson) => p.room ?? rooms[0][0];
-  const mail = (p: OfficePerson) => `${p.id}@${o.domain ?? "example.test"}`;
+  const mail = (p: OfficePerson) => p.mail ?? `${p.id}@${o.domain ?? "example.test"}`;
   // 誰がどこにいるかは、人なら知っている。渡さないと、声の届かない相手に話しかける無駄な手ばかりになる
   const known = (p: OfficePerson) => {
     if (!o.introduce) return [];
@@ -41,7 +43,7 @@ export function office(o: OfficeDefinition): WorldDefinition {
       `${here.length ? `同じ部屋にいるのは${here.join("・")}。` : "この部屋にほかの人はいない。"}ほかの人とはメールでやり取りする。`,
     ];
   };
-  const actors: PersonDefinition[] = o.people.map(({ knowledge, constraints, behavior, room: _room, ...p }) => ({
+  const actors: PersonDefinition[] = o.people.map(({ knowledge, constraints, behavior, room: _room, mail: _mail, ...p }) => ({
     ...p,
     constraints: constraints ?? [],
     initial_knowledge: [...known(p), ...(knowledge ?? [])],

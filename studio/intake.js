@@ -204,7 +204,7 @@ const ofDay = (p) => (V.day ? p.startsWith(prefix()) : !/^day\d+\./.test(p));
 function placeModel() {
   const { world, days, basis, paper, fixes } = D.place, d = days[V.day] || days[0], pre = prefix();
   const markAt = (...paths) => weakest(paths.map((p) => basis[p]).filter(Boolean).map(markOf));
-  const byMail = (a) => world.actors.find((x) => a === x.id + '@example.test');
+  const byMail = (a) => world.actors.find((x) => a === world.infrastructure.workstations[x.workstation].mail);
   const events = d.events.map((e, i) => {
     const a = e.action, p = pre + 'events[' + i + ']', mail = a.kind === 'mail';
     return { id: 'item:' + p, paths: [p, p + '.at'], t: parseTc(e.at), mark: markAt(p, p + '.at'), from: mail ? byMail(a.from) : null, to: mail ? a.to.map(byMail).filter(Boolean) : world.actors.filter((x) => x.id === a.actor), who: mail ? a.from_name || a.from : '', body: mail ? a.body : '', icon: mail ? 'i-mail' : a.kind === 'absence' ? 'k-walk' : a.kind === 'return' ? 'i-home' : 'i-event', label: mail ? a.subject : a.kind === 'absence' ? '留守' : a.kind === 'return' ? '戻る' : a.kind };

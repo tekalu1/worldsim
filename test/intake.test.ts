@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fence } from "../src/core/intake-ask.ts";
-import { checkQuotes, fakeNames, IntakeError, leaks, masker, minutesLost, originalNames, settle, type Claim, type Source } from "../src/core/intake.ts";
+import { checkQuotes, fakeNames, IntakeError, leaks, masker, namesake, minutesLost, originalNames, settle, type Claim, type Source } from "../src/core/intake.ts";
 import type { LlmProvider, LlmRequest } from "../src/core/llm.ts";
 import { zeroUsage } from "../src/core/llm.ts";
 import { writeHandoffs } from "../src/handoff.ts";
@@ -47,11 +47,11 @@ const draft = (claims: Map<string, string>, over: object = {}) => {
   const c = (text: string) => ({ from: [claims.get(text)!], guess: "" });
   return {
     name: "会議室の予約", people: [
-      { id: "kanri", name: "石田", role: "管理係", ...c("role"), goal: { text: "会議室の申し込みを受け、予約表に書き込んで返事をする", ...c("task") }, waits: true, knows: [] },
-      { id: "eigyo", name: "青木", role: "営業", ...c("message"), goal: { text: "会議室の返事を受け取る", ...guess() }, waits: true, knows: [] },
+      { id: "kanri", name: "石田", role: "管理係", org: "", ...c("role"), goal: { text: "会議室の申し込みを受け、予約表に書き込んで返事をする", ...c("task") }, waits: true, knows: [] },
+      { id: "eigyo", name: "青木", role: "営業", org: "", ...c("message"), goal: { text: "会議室の返事を受け取る", ...guess() }, waits: true, knows: [] },
     ],
     place: { name: "事務室", ...guess() }, start: { at: "09:00", ...guess() }, stop: { at: "10:00", ...guess() }, files: [],
-    events: [{ kind: "mail", time: { at: "09:05", ...guess() }, sender: "eigyo", sender_name: "青木", to: ["kanri"], subject: "会議室の予約", body: "大会議室をお願いします。", ...c("message") }],
+    events: [{ kind: "mail", time: { at: "09:05", ...guess() }, sender: "eigyo", sender_name: "青木", sender_org: "", to: ["kanri"], subject: "会議室の予約", body: "大会議室をお願いします。", ...c("message") }],
     jobs: [], tasks: [{ job: "j1", name: "申し込みに返事をする", done: { sender: "kanri", to: "eigyo", words: [] }, ...guess() }],
     cannot: [{ what: "部屋の机を戻す", why: "体を使う作業" }], conflicts: [], ...over,
   };
@@ -295,11 +295,50 @@ test("元の名前: 姓だけと姓名なら長い方。役割だけから作っ
   assert.deepEqual(originalNames({}, people), {});
 });
 
+test("名前: 組み立てる AI が人に付けた名前が、実在の名前と同じなら、書き直させる", async (t) => {
+  const llm = fake({ build: (prompt) => {
+    const d = draft(new Map([...prompt.matchAll(/^([sp]\d+(?:\.\d+)?) \[(\w+)\]/gm)].map((m) => [m[2], m[1]])));
+    return prompt.includes("前の返事は使えませんでした") ? {} : { people: d.people.map((p, i) => (i ? { ...p, name: "早川" } : p)) };
+  } });
+  const r = await make(t, llm);
+  assert.match(llm.seen.filter((q) => q.actorId === "intake-build")[1].prompt, /名前「早川」は使えない/);
+  assert.deepEqual(r.world.actors.map((a) => a.name), ["石田", "青木"]);
+});
+
 test("名前: 渡していない実在の名前を、組み立てる AI が書いても、職場には架空の名前で入る", async (t) => {
   const r = await make(t, fake({ build: { name: "三浦の会議室", stop: { at: "10:00", ...guess("早川が帰る時刻") } } }));
   const names = JSON.parse(fs.readFileSync(path.join(r.dir, "names.json"), "utf8"));
   assert.equal(r.world.name, `${names["三浦"]}の会議室`);
   assert.equal(r.basis.stop.why, `${names["早川"]}が帰る時刻`);
+});
+
+test("外の人の名乗り: 職場の人と同じ名字と、資料でその会社の人と書いていない名字は使えない", () => {
+  const people = [{ name: "石田", role: "班長" }, { name: "受付", role: "受付の担当" }, { name: "辻", role: "担当" }];
+  const written = ["| 江口 | 契約班の班長 |", "差出人: A社 上野"], fakes = ["石田", "江口", "上野", "人物1", "人物12", "A社"];
+  const same = (sender_name: string, sender_org = "a", body = "お願いします。", more = fakes) => namesake({ sender_name, sender_org, body }, people, more, written);
+  assert.deepEqual([same("A社 石田"), same("石田（企画）", ""), same("石田様", "guest"), same("A社 辻")], ["石田", "石田", "石田", "辻"]);
+  assert.deepEqual([same("A社 江口"), same("A社の担当", "a", "A社の江口です。\n見積もりを送ります。"), same("A社 人物12")], ["江口", "江口", "人物12"], "ほかの日に、職場の人になることがある");
+  for (const ok of [same("A社 上野"), same("A社 小林"), same("A社 受付"), same("江口", "guest"), same("江口", ""), same("A社の担当", "a", "班長は石田さんです。")]) assert.equal(ok, undefined);
+  // 資料に下の名前まであって、別人と分かる
+  assert.equal(same("A社 石田 忍", "a", "石田です。", [...fakes, "石田 薫", "石田 忍"]), undefined);
+  assert.equal(same("A社 石田 薫", "a", "", fakes), "石田");
+});
+
+test("所属: アドレスは会社ごとに分かれ、職場の人と同じ名字を名乗る連絡は書き直させる", async (t) => {
+  const g = guess(), said: string[] = [];
+  const mail = (sender: string, sender_name: string, sender_org: string) => ({ kind: "mail", time: { at: "09:05", ...g }, sender, sender_name, sender_org, to: ["kanri"], subject: "会議室の予約", body: "大会議室をお願いします。", ...g });
+  const person = (id: string, name: string, org: string) => ({ id, name, role: "担当", org, ...g, goal: { text: "会議室の返事を受け取る", ...g }, waits: true, knows: [] });
+  const r = await make(t, fake({ build: (prompt) => {
+    said.push(prompt);
+    return { people: [person("kanri", "石田", ""), person("ukeoi", "江口", "asha")], events: [mail("buhin", said.length === 1 ? "B社 石田" : "B社の担当", "bsha"), mail("somu", "総務の担当", ""), mail("asha", "A社の担当", "asha"), mail("kojin", "お客さま", "guest")],
+      tasks: [["kanri", "buhin"], ["kanri", "ukeoi"]].map(([sender, to]) => ({ job: "j1", name: `${to} に返事をする`, done: { sender, to, words: [] }, ...g })) };
+  } }));
+  assert.equal(said.length, 2);
+  assert.match(said[1], /前の返事は使えませんでした: .*石田 と同じ名字/);
+  assert.deepEqual(r.scenario.events.map((e) => (e.action as { from?: string }).from), ["buhin@bsha.example.test", "somu@example.test", "asha@asha.example.test", "kojin@guest.example.test"]);
+  assert.deepEqual(r.world.actors.map((a) => r.world.infrastructure.workstations[a.workstation].mail), ["kanri@example.test", "ukeoi@asha.example.test"]);
+  assert.ok(r.world.actors[0].initial_knowledge[0].includes("ukeoi@asha.example.test"));
+  assert.deepEqual(r.scenario.goals.map((x) => (x.when as { message_exists: { to: string } }).message_exists.to), ["buhin@bsha.example.test", "ukeoi@asha.example.test"]);
 });
 
 test("失った時間: 困りごとの文と引用の両方にある長さだけを読み、時刻と期限は読まない", () => {
