@@ -210,7 +210,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         const begun = sum || meta || !dirs[0] ? null : { world: readJson<{ world?: { name?: string } }>(path.join(dirs[0].dir, "resolved_world.json"))?.world?.name, scenario: readJson<{ name?: string }>(path.join(dirs[0].dir, "scenario.json"))?.name };
         const stopped = r.kind === "trial" ? meta?.stop_reason === "aborted" : sum?.stopped === true;
         const whole = !stopped && (r.kind === "trial" ? meta?.stop_reason !== "error" : Boolean(sum?.trials?.every((t) => t.status === "ok")));
-        const an = readJson<{ clusters?: { k: number; n: number; cause: string }[] }>(path.join(r.dir, "analysis.json"));
+        const an = readJson<{ clusters?: { k: number; n: number; cause: string }[]; issues?: { issues: unknown[] } }>(path.join(r.dir, "analysis.json"));
         const clusters = an?.clusters ?? [], days = [...new Set(daysOf(r.dir).values())].sort((a, b) => a - b), last = readRunProgress(r.dir);
         return {
           ...lineageOf(dirs),
@@ -224,6 +224,8 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
           cost_usd: r.cost_usd ?? null,
           clusters: an ? clusters.filter((c) => c.cause !== "simulation_artifact").length : null,
           clusters_high: an ? clusters.filter((c) => c.n > 0 && c.k / c.n >= 2 / 3 - 1e-9 && c.cause !== "simulation_artifact").length : null,
+          // 画面に並ぶ課題の数。課題の無い前の分析では null
+          issues: an?.issues?.issues.length ?? null,
           running: running.has(r.id),
           stopped,
           // 資料から作った職場の Run なら、その取り込みの名前

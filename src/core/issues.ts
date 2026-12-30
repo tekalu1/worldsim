@@ -21,12 +21,19 @@ interface UnitOf {
 export type Size = { [K in keyof UnitOf]: { of: K; value: number; unit: UnitOf[K] } }[keyof UnitOf];
 /** 見せる 1 行。words は、題の決め手になる言葉の位置。 */
 export interface Line { name?: string; text: string; words?: [number, number][] }
-export interface Doc { title: string; place: "file" | "mail" | "app"; fields: Line[] }
-export interface Message { from: string; to: string; at: number; text: string; words?: Line["words"]; /** 見た時刻。最後まで開かなければ null。記録に無ければ入れない。 */ seen?: number | null; place: "mail" | "voice" | "file" | "app"; ref: { trial: number; step?: number; facts: string[] } }
+export interface Doc { title: string; place: "file" | "mail" | "app"; fields: Line[]; lacks?: Lack[] }
+/** 記録に無いと確かめたこと。書類や連絡の文（fields・text）には混ぜない。人は社員の id か、職場の外の人の名前。before は、その物を書く前に限った話のときの、物の名前。 */
+export type Lack =
+  | { of: "word"; word: string }
+  /** after は、自分で書いた（書き直した）後に開いていないとき。 */
+  | { of: "open"; who: string; after?: "write" | "rewrite"; before?: string }
+  /** word があれば、連絡はあったが、その言葉が無い。both は、to から from への連絡にも無い。 */
+  | { of: "send"; from: string; to: string; word?: string; both?: true; before?: string };
+export interface Message { from: string; to: string; at: number; text: string; words?: Line["words"]; lacks?: Lack[]; /** 見た時刻。最後まで開かなければ null。記録に無ければ入れない。 */ seen?: number | null; place: "mail" | "voice" | "file" | "app"; ref: { trial: number; step?: number; facts: string[] } }
 export type Evidence =
   /** actor は書いた人。outputs の of は、min が課題の大きさ（size.of）のどの量に入っているか。入っていない分（減らせない分・書き終えるまでの全部の時間など）は null。前の分析には無い。 */
   | { type: "docs"; trial: number; actor: string; sources: Doc[]; outputs: { doc: Doc; min: number; act: "copy" | "type" | "find"; of?: Size["of"] | null }[]; times: number }
-  | { type: "messages"; trial: number; people: string[]; list: (Message | { own: string; at: number; text: string; words?: Line["words"]; act: string })[]; wait_min?: number }
+  | { type: "messages"; trial: number; people: string[]; list: (Message | { own: string; at: number; text: string; words?: Line["words"]; lacks?: Lack[]; act: string })[]; wait_min?: number }
   | { type: "day"; trial: number; actor: string; from: number; to: number; span: { from: number; to: number; /** 休むと遅れる用件・締め切りの重なる用件の題。 */ cases?: string[] } }
   /** 文書の中の文。at は、決まりの文書なら文の番号（RuleView の clauses の id）、ほかの資料なら書いてある所。 */
   | { type: "source"; doc: string; at: string; quote: string }

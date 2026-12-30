@@ -92,6 +92,17 @@ describe("読む API", () => {
     assert.equal(a.clusters_high, 1);
     assert.equal(a.world, "fx_world");
   });
+  test("index: 課題の数。課題の無い前の分析では null", async () => {
+    const file = path.join(fx.root, "runs", "fx-a", "analysis.json"), before = fs.readFileSync(file, "utf8");
+    const issues = async () => Object.fromEntries((await json(await get("/api/index"))).runs.map((r: any) => [r.id, r.issues]));
+    assert.equal((await issues())["fx-a"], null);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(before), issues: { issues: [{ id: "i1" }, { id: "i2", folded: true }], rules: [], days: [] } }));
+    try {
+      assert.equal((await issues())["fx-a"], 2, "畳んでおく物も数える（画面の数と同じ）");
+    } finally {
+      fs.writeFileSync(file, before);
+    }
+  });
   test("run: 分析・Judge・digest・spec の本文", async () => {
     const r = await json(await get("/api/run/fx-a"));
     assert.equal(r.analysis.aggregate.n, 2);
