@@ -8,7 +8,7 @@ import { DAY_CHARS, nextDay, pagesOf, pick, rankJobs, type Job } from "../src/co
 import { IntakeError, type Claim, type Source } from "../src/core/intake.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { addDay, checkIntakeWorld, intake, JOBS_A_DAY } from "../src/intake.ts";
-import { readIntake, setValue } from "../src/intake-store.ts";
+import { confirmItem, readIntake, setValue } from "../src/intake-store.ts";
 import { loadScenario, loadWorld } from "../src/load.ts";
 import { analyzeRun } from "../src/run-analysis.ts";
 import { runTrials } from "../src/trials.ts";
@@ -27,6 +27,26 @@ function make(t: Parameters<typeof temp>[0], provider: LlmProvider, days?: numbe
   fs.writeFileSync(path.join(folder, "手順.md"), `${WORKS.join("\n")}\n返事は当日中にする。\n${more}`);
   return intake(folder, { base: temp(t), name: "uketsuke", provider, days, log: () => {} });
 }
+
+test("時刻を直す・確かめると中身だけが推測に残り、未確認なら時刻も残る", async (t) => {
+  const r = await make(t, fake({ build(d) {
+    const e = d.events[0];
+    d.events = ["09:11", "09:12", "09:13"].map((at) => ({ ...e, time: { ...e.time, at }, from: [], guess: "例" }));
+  } }));
+  setValue(r.dir, "events[0].at", "09:40");
+  const now = confirmItem(r.dir, "events[1].at").place!;
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.dir, "paper.json"), "utf8")).guesses, now.paper.guesses);
+  const run = checkIntakeWorld(path.join(r.dir, "world.yaml"), now.world, now.days[0])!;
+  for (const paper of [now.paper, run.paper]) {
+    const events = paper.guesses.filter((g) => g.event);
+    assert.equal(events.length, 3);
+    for (const g of events.slice(0, 2)) {
+      assert.doesNotMatch(g.text + g.ask, /09:|何時/);
+      assert.match(g.ask, /だれから/);
+    }
+    assert.match(events[2].text, /09:13/);
+  }
+});
 
 test("いくつかの 1 日: 人と書類は使い回し、出来事の番号は重ならず、入らない仕事は残る", async (t) => {
   const llm = fake(), r = await make(t, llm, 2);

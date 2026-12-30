@@ -185,7 +185,7 @@ function loadPlace(dir: string): NonNullable<IntakeState["place"]> | null {
   if (!days.length) return null;
   const { basis, missing } = groundsOf(dir, world, days, old);
   if (missing.length) return null;
-  return { world, scenario: days[0], days, basis, paper: openGuesses(paper, basis), fixes: fixesOf(world, days, basis), edited: Object.keys(basis).length !== Object.keys(old).length || Object.values(basis).some((b) => b.by === "person") };
+  return { world, scenario: days[0], days, basis, paper: { ...paper, guesses: openGuesses(world, days, basis) }, fixes: fixesOf(world, days, basis), edited: Object.keys(basis).length !== Object.keys(old).length || Object.values(basis).some((b) => b.by === "person") };
 }
 
 /** 人が直した職場か。直しの途中で読めないものも、直したうちに入れる。 */
@@ -285,8 +285,7 @@ export function setValue(dir: string, key: string, value: string): IntakeState {
   const { basis } = checkBasis(itemsOf(world, now.days.with(day, scenario)), now.basis, true);
   basis[key] = { ...basis[key], status: "fact", by: "person", ...(basis[key].text === now.basis[key].text ? {} : { edited: Date.now() }) };
   put(at(name), String(doc));
-  put(at("basis.json"), JSON.stringify(basis, null, 2));
-  return readIntake(dir)!;
+  return saveBasis(dir, basis);
 }
 
 /** 推測で置いた項目を、そのままで「合っている」とする。 */
@@ -295,6 +294,12 @@ export function confirmItem(dir: string, key: string): IntakeState {
   const basis = loadPlace(dir)?.basis;
   if (!basis?.[key]) throw new IntakeError("bad_value", `項目が無い: ${key}`);
   basis[key] = { ...basis[key], status: "fact", by: "person" };
+  return saveBasis(dir, basis);
+}
+
+function saveBasis(dir: string, basis: Record<string, Basis>): IntakeState {
   put(path.join(dir, "basis.json"), JSON.stringify(basis, null, 2));
-  return readIntake(dir)!;
+  const state = readIntake(dir)!;
+  if (state.place) put(path.join(dir, "paper.json"), JSON.stringify(state.place.paper, null, 2));
+  return state;
 }

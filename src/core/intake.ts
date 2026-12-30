@@ -402,5 +402,28 @@ function dayFixes(world: World, scenario: Scenario, day: string, basis: Record<s
   });
 }
 
-/** 人が決めた物を除いた、残っている推測。前に作った、パスの無い物は残す。 */
-export const openGuesses = (paper: PaperReport, basis: Record<string, Basis>): PaperReport => ({ ...paper, guesses: paper.guesses.filter((g) => !g.path || [g.path, `${g.path}.at`].some((k) => basis[k]?.status === "guess")) });
+export const SHARED = "shared";
+/** もう居る人に、別の 1 日の仕事を足すときの書き出し。人の goal は、どの日でも変えない。 */
+export const DUTY = "受け持ち: ";
+export const sharedFiles = (w: World) => (w.infrastructure.services[SHARED] as unknown as { files: { path: string; content?: string }[] } | undefined)?.files ?? [];
+
+/** 保存時の文には、すでに確かめた時刻なども含まれる。現在の値と項目ごとの根拠から質問を作る。 */
+export function openGuesses(world: World, days: Scenario[], basis: Record<string, Basis>): PaperReport["guesses"] {
+  const guess = (k: string) => basis[k]?.status === "guess";
+  const files = sharedFiles(world);
+  return [
+    ...days.flatMap((s, n) => s.events.flatMap((e, i) => {
+      const k = `${dayKey(n)}events[${i}]`, a = e.action as { subject?: string; from_name?: string };
+      const time = guess(`${k}.at`);
+      if (!guess(k) && !time) return [];
+      const title = `「${a.subject ?? e.action.kind}」`;
+      return [{ path: guess(k) ? k : `${k}.at`, event: e.id, ...(a.subject ? { subject: a.subject } : {}), text: time ? `${e.at} の${title}` : title, ask: guess(k) ? `${title}のような連絡は、実際に届きますか。だれから、${time ? "何時ごろ、" : ""}どんな中身ですか。` : `${title}のような連絡は、何時ごろ届きますか。` }];
+    })),
+    ...days.flatMap((s, n) => {
+      const k = `${dayKey(n)}date`;
+      return guess(k) && (days.length > 1 || s.date !== DEFAULT_DATE || basis[k].from.length || basis[k].why?.startsWith("資料と合わせられなかった")) ? [{ path: k, text: `仕事の日 ${s.date}`, ask: `仕事の日は ${s.date}（${weekdayOf(s.date ?? DEFAULT_DATE)}）で合っていますか。` }] : [];
+    }),
+    ...files.flatMap((f, i) => (guess(`services.${SHARED}.files[${i}]`) ? [{ path: `services.${SHARED}.files[${i}]`, file: f.path, text: `書類「${f.path}」`, ask: `「${f.path}」にあたる書類は、実際にありますか。どんな欄がありますか。` }] : [])),
+    ...world.actors.flatMap((a, i) => [{ k: "goal", text: a.goal }, ...a.initial_knowledge.map((text, n) => ({ k: `initial_knowledge[${n}]`, text }))].filter((x) => x.k === "goal" || x.text.startsWith(DUTY)).flatMap(({ k, text }) => (guess(`actors[${i}].${k}`) ? [{ path: `actors[${i}].${k}`, actor: a.id, text: `${a.name}の仕事の中身`, ask: `${a.name}の仕事は「${text.replace(DUTY, "")}」で合っていますか。` }] : []))),
+  ];
+}

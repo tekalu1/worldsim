@@ -110,6 +110,40 @@ test("3 日を動かすと、同じ処理のまま課題を探し、1 つの一�
   assert.deepEqual([waits(now), now.map((m) => m.run)], [[false, false, false], [first, first, first]]);
 });
 
+test("日付順の番号で一覧・帯・根拠・実行と課題に渡す日がそろう", async () => {
+  const folder = path.join(root, "order"), works = Array.from({ length: 13 }, (_, i) => "用件" + (i + 1) + "の確認");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "手順.md"), works.join("\n") + "\n返事は当日中にする。");
+  const provider = fake({ build(d, n) {
+    d.date = { at: n === 1 ? "2026-10-20" : "2026-10-19", weekday: n === 1 ? "火" : "月", from: d.tasks[0].from, guess: "" };
+    if (n === 3) d.start.at = "08:45";
+    Object.assign(d.events[0], { from: [], guess: "例" });
+  } }, works);
+  const made = await intake(folder, { base: path.join(root, ".worldsim", "intake"), name: "order", days: 3, provider, log: () => {} });
+  const view = (await get("/intake/order")).place;
+  assert.deepEqual(view.days.map((s: any) => [s.date, s.start]), [["2026-10-19", "08:45"], ["2026-10-19", "09:00"], ["2026-10-20", "09:00"]]);
+  assert.deepEqual(made.scenario, view.days[0]);
+  const names = [made.world.name, made.world.name + "（2 つ目の 1 日）", made.world.name + "（3 つ目の 1 日）"];
+  assert.deepEqual((await get("/index")).intakes.find((x: any) => x.name === "order").days.map((d: any) => d.name), names);
+  assert.equal(view.edited, false);
+  for (const [i, s] of made.days.entries()) {
+    assert.equal(s.name, names[i]);
+    assert.deepEqual(s.goals?.map((g) => g.name), made.jobs.filter((j) => j.day === i + 1).map((j) => j.name));
+  }
+  await post("/intake/order/value", { path: "events[0].at", value: "09:30" });
+  await post("/intake/order/confirm", { path: "day2.events[0].at" });
+  const job = await run({ intake: "order", days: [1, 2, 3] });
+  assert.equal((await ends(job.id)).status, "ok");
+  const v = await get("/run/" + job.run_id);
+  assert.deepEqual(v.trials.map((t: any) => t.day), [1, 2, 3]);
+  assert.equal(v.analysis.judged, 3);
+  const report = JSON.parse(fs.readFileSync(path.join(runDir(job.run_id), "intake.json"), "utf8"));
+  assert.deepEqual(report.jobs, made.paper.jobs);
+  const events = report.guesses.filter((g: any) => g.event);
+  assert.deepEqual(events.map((g: any) => g.event), ["e1", "d2e1", "d3e1"]);
+  assert.deepEqual(events.map((g: any) => g.text.includes("09:10")), [false, false, true]);
+});
+
 test("直した 1 日だけが「まだ動かしていない」に戻る。人の仕事を直すと全部の日が戻る。合っているとしただけでは戻らない", async () => {
   await post("/intake/uketsuke/confirm", { path: "events[0].at" });
   await post("/intake/uketsuke/value", { path: "day3.stop", value: "11:00" });
