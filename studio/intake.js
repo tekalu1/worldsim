@@ -204,7 +204,7 @@ function daysOf(run) {
   const j = runJob(), going = j && (on() || (run && run.id === j.run_id)) ? j : null;
   return D.place.days.map((d, i) => {
     const from = parseTc(d.start), to = parseTc(d.stop.at), jobs = (d.goals || []).map((g) => g.name), n = i + 1;
-    const x = { n, from, to, name: jobs[0] || d.name, more: jobs.length - 1, mails: d.events.filter((e) => e.action.kind === 'mail').map((e) => parseTc(e.at)), state: 'before', at: from, people: [], missed: 0, run: null, trial: 0 };
+    const x = { n, from, to, date: d.date, name: jobs[0] || d.name, more: jobs.length - 1, mails: d.events.filter((e) => e.action.kind === 'mail').map((e) => parseTc(e.at)), state: 'before', at: from, people: [], missed: 0, run: null, trial: 0 };
     const now = going && (going.days || [1]).includes(n) ? liveDay(going, n, from, to) : null;
     if (now && now.state === 'live') return { ...x, ...now, run: runsOf().find((r) => r.id === going.run_id) || null };
     for (const r of [run, ...runsOf().filter((r) => r !== run && (r.days ? r.days.includes(n) : r.scenario === d.name))]) {
@@ -222,6 +222,12 @@ function daysOf(run) {
     }
     return now ? { ...x, ...now } : x;
   });
+}
+/** 何日の 1 日か */
+function dateOf(x) {
+  if (!x.date) return '';
+  const [y, m, d] = x.date.split('-').map(Number);
+  return m + '/' + d + '（' + '日月火水木金土'[new Date(y, m - 1, d).getDay()] + '）';
 }
 /** いま見ている試行の 1 日 */
 const dayNow = (days) => { const r = viewed(), rv = r && kit.runCache.get(r.id), t = rv && rv.trials.find((q) => q.trial === state.trial); return t ? days.find((x) => x.n === dayNo(r, t)) : null; };
@@ -252,8 +258,8 @@ function foldHtml(days) {
 }
 function bandHtml(x, cur, many) {
   const tag = many ? 'button' : 'div';
-  return '<' + tag + (many ? ' type="button" data-day="' + x.n + '" data-k="d-' + x.n + '" aria-pressed="' + cur + '"' : '') + ' class="dy is-' + x.state + '"><span class="dh"><span class="nm" title="' + esc(x.name) + '">' + esc(x.name) + '</span>' + (x.more > 0 ? '<span class="mo">ほか ' + x.more + '</span>' : '') + '<span class="st">' + stateHtml(x) + '</span></span>' +
-    '<span class="dl2"><span class="tnum">' + fmtM(x.from) + '</span><span class="tr"><i style="transform:scaleX(' + share(x).toFixed(3) + ')"></i>' + x.mails.map((m) => '<span class="mt' + (x.state !== 'before' && x.at != null && m <= x.at ? ' in' : x.missed ? ' no' : '') + '" style="left:' + (((m - x.from) / (x.to - x.from)) * 100).toFixed(1) + '%"></span>').join('') + '</span><span class="tnum">' + fmtM(x.to) + '</span></span></' + tag + '>';
+  return '<' + tag + (many ? ' type="button" data-day="' + x.n + '" data-k="d-' + x.n + '" aria-pressed="' + cur + '"' : '') + ' class="dy is-' + x.state + '"><span class="dl2">' + (x.date ? '<span class="tnum dt">' + dateOf(x) + '</span>' : '') + '<span class="tnum">' + fmtM(x.from) + '</span><span class="tr"><i style="transform:scaleX(' + share(x).toFixed(3) + ')"></i>' + x.mails.map((m) => '<span class="mt' + (x.state !== 'before' && x.at != null && m <= x.at ? ' in' : x.missed ? ' no' : '') + '" style="left:' + (((m - x.from) / (x.to - x.from)) * 100).toFixed(1) + '%"></span>').join('') + '</span><span class="tnum">' + fmtM(x.to) + '</span></span>' +
+    '<span class="dh"><span class="nm" title="' + esc(x.name) + '">' + esc(x.name) + '</span>' + (x.more > 0 ? '<span class="mo">ほか ' + x.more + '</span>' : '') + '<span class="st">' + stateHtml(x) + '</span></span></' + tag + '>';
 }
 /** 残り。課題の一覧が出るまで（1 日を動かすのと、課題を探すのと） */
 const forText = (ms) => '約 ' + (ms < MIN ? '1 分' : minTxt(Math.round(ms / MIN)));
@@ -281,7 +287,7 @@ function renderHead(v, m) {
     ['src', 'i-folder', '資料', n || '', true],
     ['say', 'i-eye', '言えること', D && D.claims.length ? D.claims.length : '', !!D && !draft() && (D.claims.length > 0 || D.state !== 'ready')],
     ['place', 'i-world', '職場を直す', '', !!D && (!!D.place || isLack())],
-    ['run', 'i-play', 'Run', D ? runMark(run) : '', !!run],
+    ['run', 'i-runs', '1 日の動き', D ? runMark(run) : '', !!run],
     ['list', 'k-find', '課題', list == null ? '' : list, list != null],
   ];
   put(h, '<div class="seg path" role="tablist">' + steps.map(([t, i, l, more, ok], x) => (x ? '<svg class="si nx" aria-hidden="true"><use href="#i-chev"/></svg>' : '') + '<button type="button" role="tab" data-k="t-' + t + '" data-wtab="' + t + '" aria-selected="' + (cur === t) + '" aria-label="' + l + (typeof more === 'number' ? ' ' + more : '') + '"' + (ok ? '' : ' disabled') + '>' + si(i, '') + '<span class="tx">' + l + '</span>' + (more === '' ? '' : '<span class="mo tnum">' + more + '</span>') + '</button>').join('') + '</div>' + (wait ? '<span class="meta" role="status">読み込み中…</span>' : '') + (chips ? '<span class="sp"></span>' + chips : ''));
@@ -332,13 +338,13 @@ const jobList = () => (D && D.place && D.place.paper.jobs) || [];
 function placeFoot() {
   if (!V.llm) { V.llm = true; state.llm = 'claude'; } // 資料から作った職場には、台本が無い
   const run = theRun(), days = daysOf(run), step = stepNow(), now = on() ? { n: V.day + 1 } : step === 'list' ? null : dayNow(days), making = adding(), many = days.length + (making ? 1 : 0);
-  if (jobsOpen() && V.pick.length) return '<span class="g tnum">' + si('i-scenario', '') + '仕事 ' + V.pick.length + ' / ' + MAX_JOBS + '</span>' + wire('i-scenario', true) + mainBtn('i-plus', esc(toName(D.to)) + ' に送って 1 日を足す', 'addday', !busy());
   const next = nextHtml(run, days, step), room = innerWidth - 110 - (next ? 470 : 190), top = !next && !making && innerWidth >= 1240, fold = step === 'list' && (small() || (top && days.length > 1) || many * 190 > room);
-  const list = jobList(), inRun = !on() && days.some((x) => x.state !== 'before'), inDay = list.filter((j) => j.day && (!inRun || days.some((x) => x.n === j.day && x.state !== 'before'))).length;
+  const list = jobList(), left = making ? 0 : list.filter((j) => !j.day).length;
   const bands = '<div class="days' + (fold ? ' one' : '') + '" style="--n:' + many + '">' + (fold ? foldHtml(days) : days.map((x) => bandHtml(x, !!now && x.n === now.n, many > 1)).join('')) +
     (making ? '<div class="dy is-making"><span class="dh"><span class="nm">' + esc((list.find((j) => j.id === making[0]) || {}).name || '') + '</span>' + (making.length > 1 ? '<span class="mo">ほか ' + (making.length - 1) + '</span>' : '') + '<span class="st">' + si('i-plus', '') + '1 日を足している</span></span>' + barHtml(1, 1, true) + '</div>' : '') + '</div>';
-  const jobs = list.length && !runJob() && !jobOf('analyze', run) ? '<button type="button" class="btn jb tnum" data-k="jobs" data-act="jobs" aria-pressed="' + jobsOpen() + '">' + si('i-scenario', '') + '<span class="vb">動か' + (inRun ? 'した' : 'す') + '</span>仕事 ' + inDay + ' / ' + list.length + (list.length > inDay ? si('i-plus', '', 'ほかの仕事') : '') + '</button>' : '';
-  return bands + '<div class="acts">' + jobs + next + '</div>';
+  // 足した 1 日は、この場所に帯で現れる
+  const jobs = left && !runJob() && !jobOf('analyze', run) ? '<button type="button" class="btn jb tnum" data-k="jobs" data-act="jobs" aria-pressed="' + jobsOpen() + '">' + si('i-plus', '') + '入れていない<span class="vb">仕事</span> ' + left + '</button>' : '';
+  return bands + jobs + '<div class="acts">' + next + '</div>';
 }
 const TODO = ['before', 'stopped', 'failed'];
 /** 次の Run。まだの日だけを前の Run に足す。職場を直した後や、止めた Run には足せないので、全部の日を新しい Run にする */
@@ -354,12 +360,14 @@ function nextHtml(run, days, step) {
   const find = jobOf('analyze', run), p = find && find.progress;
   if (find) return '<span class="g">' + si('k-find', '') + '課題を探している</span>' + barHtml(p ? p.done : 1, p ? p.total : 1, !p) + leftHtml(find) + mainBtn('i-stop', '止める', 'stop', !find.stopping, 'btn');
   const todo = days.some((x) => TODO.includes(x.state));
+  let also = '';
   if (step !== 'place' || !todo) {
-    if (run && !found(run) && !run.stopped && days.some((x) => x.run === run && x.whole)) return mainBtn('k-find', '課題を探す', 'find', !busy());
+    // まだ動かしていない 1 日があるうちは、Run の場所を替えない
+    if (run && !found(run) && !run.stopped && days.some((x) => x.run === run && x.whole)) { if (!days.some((x) => x.state === 'before')) return mainBtn('k-find', '課題を探す', 'find', !busy()); also = '<button type="button" class="btn" data-k="find" data-act="find" aria-disabled="' + busy() + '">' + ic('k-find') + '課題を探す</button>'; }
     if (!todo && found(run) && step !== 'place') return step === 'list' ? '' : mainBtn('k-find', '課題を見る', 'list', true);
   }
   const rv = run && kit.runCache.get(run.id), after = rv && rv.analysis && rv.analysis.wall_ms, ms = busy() || !after ? null : kit.usualWall(plan(days).days);
-  return (ms ? '<span class="g tnum">' + si('i-wait', '', '目安の時間') + forText(ms + after) + '</span>' : '') +
+  return also + (ms ? '<span class="g tnum">' + si('i-wait', '', '目安の時間') + forText(ms + after) + '</span>' : '') +
     '<span class="set"><button type="button" class="pill mono" data-k="llm" data-act="llm" title="Actor の LLM">' + state.llm + '</button><button type="button" class="pill tnum" data-k="n" data-act="n" title="試行回数（1 / 2 / 3 / 5）">N=' + state.n + '</button></span>' + mainBtn('i-play', 'Run', 'run', !busy());
 }
 function renderFoot() {
@@ -398,7 +406,7 @@ const FLOW_ACTS = {
   llm: () => { state.llm = state.llm === 'scripted' ? 'claude' : 'scripted'; redraw(); },
   n: () => { const s = [1, 2, 3, 5]; state.n = s[(s.indexOf(state.n) + 1) % s.length]; redraw(); },
   jobs: () => (jobsOpen() ? closeJobs() : openJobs()),
-  addday: async () => { const jobs = V.pick; closeJobs(); await kit.startJob(at(state.intake, '/add'), { jobs }); },
+  addday: async () => { const jobs = V.pick; closeJobs(); focusOn('main'); await kit.startJob(at(state.intake, '/add'), { jobs }); },
 };
 
 /* ---- 仕事の全部。1 日に入れた物と、まだの物 ---- */
@@ -419,29 +427,38 @@ function drawJobs() {
   const row = (j) => { const on1 = V.pick.includes(j.id), full = !on1 && V.pick.length >= MAX_JOBS; return j.cannot ? '<div class="j-row no" title="' + esc(j.cannot) + '">' + si('i-minus', '', '再現できない') + '<span class="nm">' + esc(j.name) + '</span><span class="wh">' + esc(j.cannot) + '</span></div>' : '<button type="button" class="j-row" data-k="j-' + esc(j.id) + '" data-job="' + esc(j.id) + '" aria-pressed="' + on1 + '" aria-disabled="' + (full || !can || (adding() || []).includes(j.id)) + '">' + si(on1 ? 'i-check' : 'i-plus', on1 ? 'c-ok' : '') + '<span class="nm">' + esc(j.name) + '</span>' + who(j) + '</button>'; };
   $('drawer').classList.remove('is');
   $('drTabs').dataset.sig = ''; $('drTabs').innerHTML = ''; $('btnJump').hidden = true;
-  $('drTitle').innerHTML = si('i-scenario', '') + '<span class="tt tnum">仕事 ' + (list.length - left.length) + ' / ' + list.length + '</span>'; $('drTitle').title = '';
+  $('drTitle').innerHTML = si('i-scenario', '') + '<span class="tt">仕事</span>'; $('drTitle').title = '';
   delete body.dataset.show;
   if (!body._own || body._own.key !== 'jobs') { body.replaceChildren(); body.scrollTop = 0; }
-  put(body, (!left.length ? '' : '<div class="pane jobs"><div class="lab">まだ ' + left.length + '</div>' + (left.length > 12 ? '<label class="fd">' + si('k-find', '') + '<input data-k="find" data-find type="search" aria-label="仕事を探す"></label>' : '') + '<div class="jl">' + shown.map(row).join('') + '</div></div>') +
-    '<div class="pane jobs"><div class="lab">1 日に入れた ' + (list.length - left.length) + '</div>' + days.map((x) => '<div class="jd is-' + x.state + '"><span class="st"><span class="tnum">' + fmtM(x.from) + '–' + fmtM(x.to) + '</span>' + stateHtml(x) + '</span>' + list.filter((j) => j.day === x.n).map((j) => '<div class="j-row in"><span class="nm">' + esc(j.name) + '</span>' + who(j) + '</div>').join('') + '</div>').join('') + '</div>');
+  put(body, (!left.length ? '' : '<div class="pane jobs"><div class="lab pk"><span class="tnum">入れていない ' + left.length + '</span><span class="sp"></span>' + (V.pick.length ? '<span class="tnum">' + si('i-check', 'c-ok') + '選んだ ' + V.pick.length + (V.pick.length === MAX_JOBS ? ' / ' + MAX_JOBS : '') + '</span>' : '') + '<button type="button" class="btn" data-k="add" data-act="addday" aria-disabled="' + !(V.pick.length && can) + '">' + ic('i-plus') + esc(toName(D.to)) + ' に送って 1 日を足す</button></div>' + (left.length > 12 ? '<label class="fd">' + si('k-find', '') + '<input data-k="find" data-find type="search" aria-label="仕事を探す"></label>' : '') + '<div class="jl">' + shown.map(row).join('') + '</div></div>') +
+    '<div class="pane jobs"><div class="lab">1 日に入れた ' + (list.length - left.length) + '</div>' + days.map((x) => '<div class="jd is-' + x.state + '"><span class="st"><span class="tnum">' + (x.date ? dateOf(x) + ' ' : '') + fmtM(x.from) + '–' + fmtM(x.to) + '</span>' + stateHtml(x) + '</span>' + list.filter((j) => j.day === x.n).map((j) => '<div class="j-row in"><span class="nm">' + esc(j.name) + '</span>' + who(j) + '</div>').join('') + '</div>').join('') + '</div>');
   body._own = { html: null, key: 'jobs' };
 }
-/** 届かなかった出来事。止まった 1 日の cut から */
-function unsent() {
+/** まだ起きていない出来事。動いている間は これから、止まった 1 日では届かなかった物（cut から） */
+function unsent(tm) {
+  if (!tm.meta.stop_reason) return tm.scenario.events.filter((e) => parseTc(e.at) > tm.last).map((e) => ({ t: parseTc(e.at), label: eventName(e), w: 'これから', i: e.action.kind === 'mail' ? 'i-mail' : 'i-wait', c: '' }));
   const rv = kit.runCache.get(state.runId), t = rv && rv.trials.find((x) => x.trial === state.trial), cut = t && t.metrics && t.metrics.cut;
-  return cut ? cut.missed.map((m) => ({ t: parseTc(m.at), label: m.subject || '', w: m.kind === 'mail' ? '届いていない' : '起きていない', i: m.kind === 'mail' ? 'i-mail' : 'i-wait' })) : [];
+  return cut ? cut.missed.map((m) => ({ t: parseTc(m.at), label: m.subject || '', w: m.kind === 'mail' ? '届いていない' : '起きていない', i: m.kind === 'mail' ? 'i-mail' : 'i-wait', c: 'c-hot' })) : [];
 }
-/** 止まった先に置く物。止まった理由と、届かなかった連絡 */
+/** 今より先に置く物。止まった理由と、まだの連絡 */
 function afterEnd(tm, pxOf, W, top) {
-  const why = endOf(tm.meta.stop_reason || ''), n = tm.meta.llm_calls, rows = [];
-  const items = [{ x: pxOf(tm.last) + 14, i: END[why][0], c: END[why][1], h: why === 'cut' && /llm_calls/.test(tm.meta.stop_reason) ? '上限 AI ' + n + ' 回' : END[why][2], w: 120 }, ...unsent().map((e) => ({ x: pxOf(e.t), i: e.i, c: 'c-hot', h: '<span class="tnum">' + fmtM(e.t) + '</span> ' + e.w, w: 150, tip: e.label, m: true }))];
-  return '<div class="gone" style="left:' + pxOf(tm.last).toFixed(1) + 'px" aria-hidden="true"></div>' + items.map((q) => {
+  const why = tm.stopped && endOf(tm.meta.stop_reason || ''), n = tm.meta.llm_calls, rows = [];
+  const items = [...(why ? [{ x: pxOf(tm.last) + 14, i: END[why][0], c: END[why][1], h: why === 'cut' && /llm_calls/.test(tm.meta.stop_reason) ? '上限 AI ' + n + ' 回' : END[why][2], w: 120 }] : []), ...unsent(tm).sort((a, b) => a.t - b.t).map((e) => ({ x: pxOf(e.t), i: e.i, c: e.c, h: '<b class="tnum">' + fmtM(e.t) + '</b> ' + e.w + '<span class="nm">' + esc(e.label) + '</span>', w: 92 + Math.min(textW(e.label), 170), tip: e.label, m: true }))];
+  const shade = why ? '<div class="gone" style="left:' + pxOf(tm.last).toFixed(1) + 'px" aria-hidden="true"></div>' : '';
+  const labels = items.map((q) => {
     const l = q.m && W - q.x < q.w, a = l ? q.x - q.w : q.x, b = a + q.w;
     let k = rows.findIndex((r) => r.every(([s, e]) => b <= s || a >= e));
     if (k < 0) k = rows.push([]) - 1;
     rows[k].push([a, b]);
-    return '<div class="unsent' + (l ? ' l' : '') + '" style="left:' + q.x.toFixed(1) + 'px;top:' + (top + k * 22) + 'px"' + (q.tip ? ' title="' + esc(q.tip) + '"' : '') + '>' + si(q.i, q.c) + '<span>' + q.h + '</span></div>';
+    return { ...q, l, k };
+  });
+  // Environment の 48px に 2 段まで入る。止まった後は行を広げない。
+  const pitch = 22, extra = why ? 0 : Math.max(0, rows.length - 2) * pitch;
+  const html = shade + labels.map((q) => {
+    const y = top + q.k * pitch - (!why && rows.length > 1 ? pitch / 2 : 0);
+    return '<div class="unsent' + (q.l ? ' l' : '') + '" style="left:' + q.x.toFixed(1) + 'px;top:' + y + 'px"' + (q.tip ? ' title="' + esc(q.tip) + '"' : '') + '>' + si(q.i, q.c) + '<span>' + q.h + '</span></div>';
   }).join('');
+  return { html, extra };
 }
 function chrome() { const v = on() ? viewOf() : null; renderFoot(); renderHead(v, v === 'place' ? placeModel() : null); }
 
@@ -477,6 +494,7 @@ const nameTip = (a) => a.name + (wasOf(a) ? ' ← ' + wasOf(a) : '');
 const prefix = () => (V.day ? 'day' + (V.day + 1) + '.' : '');
 /** 2 つ目からの 1 日の項目は、頭に day2. が付く */
 const ofDay = (p) => (V.day ? p.startsWith(prefix()) : !/^day\d+\./.test(p));
+const eventName = (e) => { const a = e.action; return a.kind === 'mail' ? a.subject : a.kind === 'absence' ? '留守' : a.kind === 'return' ? '戻る' : a.kind; };
 /** 図に置く物。印の数は、ここに並んだ物から数える */
 function placeModel() {
   const { world, days, basis, paper, fixes } = D.place, d = days[V.day] || days[0], pre = prefix();
@@ -484,7 +502,7 @@ function placeModel() {
   const byMail = (a) => world.actors.find((x) => a === world.infrastructure.workstations[x.workstation].mail);
   const events = d.events.map((e, i) => {
     const a = e.action, p = pre + 'events[' + i + ']', mail = a.kind === 'mail';
-    return { id: 'item:' + p, paths: [p, p + '.at'], t: parseTc(e.at), mark: markAt(p, p + '.at'), from: mail ? byMail(a.from) : null, to: mail ? a.to.map(byMail).filter(Boolean) : world.actors.filter((x) => x.id === a.actor), who: mail ? a.from_name || a.from : '', body: mail ? a.body : '', icon: mail ? 'i-mail' : a.kind === 'absence' ? 'k-walk' : a.kind === 'return' ? 'i-home' : 'i-event', label: mail ? a.subject : a.kind === 'absence' ? '留守' : a.kind === 'return' ? '戻る' : a.kind };
+    return { id: 'item:' + p, paths: [p, p + '.at'], t: parseTc(e.at), mark: markAt(p, p + '.at'), from: mail ? byMail(a.from) : null, to: mail ? a.to.map(byMail).filter(Boolean) : world.actors.filter((x) => x.id === a.actor), who: mail ? a.from_name || a.from : '', body: mail ? a.body : '', icon: mail ? 'i-mail' : a.kind === 'absence' ? 'k-walk' : a.kind === 'return' ? 'i-home' : 'i-event', label: eventName(e) };
   });
   const goals = (d.goals || []).map((g, i) => { const p = pre + 'goals[' + i + ']', w = (g.when && g.when.message_exists) || {}; return { id: 'item:' + p, paths: [p], mark: markAt(p), label: g.name, who: byMail(w.from) }; });
   const lanes = world.actors.map((a, i) => ({

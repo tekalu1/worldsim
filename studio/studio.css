@@ -1118,7 +1118,8 @@ button.dy[aria-pressed="true"]{background:var(--surface-3)}
 .dy .st b{font-weight:var(--fw-semibold)}
 .dy .ms,.jd .ms{display:inline-flex;align-items:center;gap:4px;margin-left:var(--space-2)}
 .dl2{font-size:var(--fs-caption)}
-.tr{position:relative;flex:1;height:6px;border-radius:var(--radius-xs);background:var(--surface-field)}
+.dl2 .dt{color:var(--ink-strong)}
+.tr{position:relative;flex:1;clip-path:inset(-4px -2px);height:6px;border-radius:var(--radius-xs);background:var(--surface-field)}
 .tr i{display:block;height:100%;border-radius:var(--radius-xs);background:var(--line-structure);transform-origin:0 50%;transition:transform 1500ms linear}
 .is-live .tr i{background:var(--ink-strong)}
 .tr .mt{position:absolute;top:-3px;width:3px;height:12px;margin-left:-1px;border-radius:var(--radius-xs);background:var(--line-structure);box-shadow:0 0 0 1px var(--surface-1)}
@@ -1130,17 +1131,17 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
 .acts .set{display:flex;gap:2px}
 .acts .prog{flex:none;width:120px}
 .w-foot .jb{padding:0 var(--space-3);background:transparent;font-size:var(--fs-small);gap:6px}
-.jb .vb{margin-right:-6px}
+.jb .vb{margin-left:-6px}
 .w-foot .jb:hover,.w-foot .jb[aria-pressed="true"]{background:var(--surface-3)}
 
 /* 課題の一覧では、一覧の高さを使わない所に置く。広ければ、道の行の右の空き */
 .w-foot.top{position:absolute;z-index:4;top:var(--space-3);right:var(--space-5);height:32px;margin:0;padding:0;background:transparent;flex-wrap:nowrap;gap:var(--space-2)}
-.app .w-foot.top .days:not(.one){flex:none;width:240px;max-height:none;overflow:visible;grid-template-columns:minmax(0,1fr)}
+.app .w-foot.top .days:not(.one){flex:none;width:224px;max-height:none;overflow:visible;grid-template-columns:minmax(0,1fr)}
 .top .dy{flex-direction:row;align-items:center;gap:var(--space-3);padding-top:0;padding-bottom:0}
 .top .dy :is(.nm,.mo,.ms){display:none}
 .top .dh{flex:none}
 .top .dl2{flex:1}
-.top .dl2>.tnum:first-child{display:none}
+.top .dl2>.tnum:not(:last-child){display:none}
 /* 次にすることがある時と狭い時は、一番下の行（引き出しのボタンの行）に重ねる */
 .w-foot.bar{position:fixed;z-index:4;left:0;right:104px;bottom:0;height:40px;margin:0;padding:0 var(--space-2);background:transparent;flex-wrap:nowrap}
 .app .w-foot.bar .days{max-height:none;overflow:visible;flex:1 1 0;grid-template-columns:repeat(var(--n),minmax(0,1fr))}
@@ -1183,6 +1184,7 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
 .gone{position:absolute;top:28px;bottom:0;right:0;background:var(--surface-paper);z-index:2}
 .unsent{position:absolute;z-index:3;display:flex;align-items:center;gap:6px;height:20px;font-size:var(--fs-small);color:var(--ink-strong);white-space:nowrap;pointer-events:none}
 .unsent svg.si{margin-left:-7px}
+.unsent .nm{display:inline-block;max-width:170px;margin-left:6px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;color:var(--ink-body)}
 .unsent.l{flex-direction:row-reverse;transform:translateX(-100%)}
 .unsent.l svg.si{margin:0 -7px 0 0}
 
@@ -1195,6 +1197,11 @@ button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(
 .dr-head .seg:empty{display:none}
 .pane.jobs{padding:var(--space-3)}
 .pane.jobs>.lab{padding:0 var(--space-2)}
+.pane.jobs>.pk{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);position:sticky;top:0;z-index:1;background:var(--surface-paper)}
+.pk .btn[aria-disabled="true"]:hover{background:var(--surface-3)}
+.pk .btn:not([aria-disabled="true"]):active,.w-foot .jb:active{background:var(--surface-sel)}
+.pk .sp{flex:1}
+.pk svg.si{margin-right:4px;vertical-align:-2px}
 .jl{display:flex;flex-direction:column;gap:2px}
 .j-row{display:grid;grid-template-columns:14px minmax(0,1fr) auto;align-items:center;gap:var(--space-3);width:100%;min-height:34px;padding:4px var(--space-2);border-radius:var(--radius-s);text-align:left;font-size:var(--fs-small);color:var(--ink-body)}
 .j-row.in{grid-template-columns:minmax(0,1fr) auto;min-height:28px}
@@ -1212,7 +1219,9 @@ button.j-row[aria-disabled="true"]{opacity:.45;cursor:default}
 .fd svg.si{position:absolute;left:10px}
 .fd input{flex:1;min-width:0;height:32px;padding:0 var(--space-3) 0 32px;background:var(--surface-field);border-radius:var(--radius-s);color:var(--ink-strong);font-size:var(--fs-body)}
 
-@media (max-width: 1059px){.app.drawer-open button.dy .dl2 .tnum{display:none}.bar .dy+.dy .dl2 .tnum,.bar .dy:has(+.dy) .dl2 .tnum{display:none}.fl .oline{order:5;flex:1 0 100%}}
+@media (max-width: 1599px){.app.drawer-open .days:has(.dy:nth-child(3)){flex-basis:100%}}
+@media (max-width: 1059px){.app.drawer-open button.dy .dl2 .tnum:not(.dt){display:none}.bar .dy+.dy .dl2 .tnum,.bar .dy:has(+.dy) .dl2 .tnum{display:none}.fl .oline{order:5;flex:1 0 100%}}
+@media (max-width: 1239px){.bar .dl2 .dt{display:none}.app.drawer-open .days:has(.dy:nth-child(3)) .tr{display:none}.app.drawer-open .days:has(.dy:nth-child(3)) .dl2{flex:none;gap:4px}.app.drawer-open .days:has(.dy:nth-child(3)) .dy{gap:6px;padding-left:4px;padding-right:4px}}
 @media (max-width: 1159px){.bar .dy:has(~.is-making) .dl2 .tnum{display:none}}
 @media (min-width: 1060px) and (max-width: 1239px){.fl{column-gap:var(--space-2)}.fl .sp,.fl .seg svg{display:none}.fl .seg{margin-left:auto}.fl .chip{padding:0 5px}.fl .seg button{padding:0 var(--space-2)}.fl .oline [data-seen="all"][aria-pressed="true"]{display:none}.fl .oline{order:2;flex:none}}
 @media (min-width: 720px) and (max-width: 1239px){button.dy .ms{display:none}}
@@ -1224,17 +1233,21 @@ button.j-row[aria-disabled="true"]{opacity:.45;cursor:default}
   .dh{flex-wrap:wrap}
   .dh .nm{flex:1 1 96px}
   button.dy{padding-top:3px;padding-bottom:5px}
-  button.dy .dl2 .tnum{display:none}
   button.dy .ms{margin-left:2px}
   .path button:not([aria-selected="true"]) :is(.tx,.mo){display:none}
   .w-foot .btn-primary,.w-foot .btn{flex:1 1 auto}
   .w-foot .jb{flex:none;padding:0 var(--space-2)}
   .send{min-width:24px}
-  .jb .vb{display:none}
   .days{flex:1 0 100%;grid-template-columns:minmax(0,1fr);gap:2px}
   .days{max-height:128px}
   .is-making{order:-1}
   .acts{flex:1 0 100%;flex-wrap:wrap;gap:var(--space-2)}
+  .jb+.acts{flex:1 1 0;flex-wrap:nowrap;gap:4px}
+  .jb+.acts .btn-primary{padding:0 var(--space-2);gap:4px}
+  .jb .vb{display:none}
+  .w-foot:has(>.jb){gap:var(--space-2) 6px}
+  .jb+.acts .set{gap:0}
+  .jb+.acts .pill{padding:0 5px}
   .fl :is(.seg,.btn){order:0}
   .w-foot.bar{gap:0;justify-content:space-between;right:104px;padding:0 0 0 2px}
   .w-foot.bar .jb{padding:0 var(--space-1)}
@@ -1248,7 +1261,12 @@ button.j-row[aria-disabled="true"]{opacity:.45;cursor:default}
   .w-foot.bar .is-making .prog{position:absolute;left:var(--space-1);right:var(--space-1);bottom:0;width:auto;margin:0}
   .app.drawer-open .w-foot.bar{display:flex}
   .app.drawer-open:has(.pane.jobs) .w-foot{display:flex}
-  .app.drawer-open:has(.pane.jobs) .w-foot:has(.days):not(.bar){display:none}
+  .app.drawer-open:has(.pane.jobs) .w-foot:not(.bar){margin-top:0;padding-top:6px;padding-bottom:6px;gap:6px}
+  .app.drawer-open:has(.pane.jobs) .w-foot:not(.bar) .days{max-height:60px}
+  .app.drawer-open:has(.pane.jobs) .w-foot:not(.bar) .dy{flex-direction:row;align-items:center;gap:var(--space-2);min-height:28px}
+  .app.drawer-open:has(.pane.jobs) .w-foot:not(.bar) :is(.nm,.mo,.ms,.tr){display:none}
+  .app.drawer-open:has(.pane.jobs) .w-foot:not(.bar) .st{order:1}
+  .app.drawer-open:has(.pane.jobs) button.dy .dl2 .tnum:not(.dt){display:inline}
   .pane.jobs{flex:none;overflow:visible}
   .dr-body:has(.pane.jobs){flex-direction:column;overflow:auto}
   .j-row .wh{max-width:84px}

@@ -658,7 +658,12 @@ async function passStop(theme) {
 
 /** 1 日が 3 つあり、まだの仕事が 1 つ残る職場。2 つ目の 1 日は、AI の回数の上限ですぐに止まる。 */
 async function placeOfDays(root) {
-  const folder = path.join(root, "資料"), o = { provider: fake(), log: () => {} };
+  const folder = path.join(root, "資料"), o = { provider: fake({ build(d) {
+    const mail = d.events[0];
+    for (const at of ["09:20", "09:21", "09:22", "09:23"]) {
+      d.events.push({ ...mail, time: { ...mail.time, at }, subject: "追加の用件 " + at });
+    }
+  } }), log: () => {} };
   fs.mkdirSync(folder);
   fs.writeFileSync(path.join(folder, "手順.md"), `${WORKS.join("\n")}\n返事は当日中にする。\n`);
   const made = await intake(folder, { ...o, base: path.join(root, ".worldsim", "intake"), name: "uketsuke", days: 1 });
@@ -666,9 +671,11 @@ async function placeOfDays(root) {
   await addDay(made.dir, [a.id], o);
   fs.appendFileSync(path.join(made.dir, "jobs.jsonl"), `${JSON.stringify({ ...b, id: "j20", name: "あとで足す仕事" })}\n`);
   await addDay(made.dir, [b.id], o);
+  const day3 = path.join(made.dir, "scenario-3.yaml");
+  fs.writeFileSync(day3, fs.readFileSync(day3, "utf8").replace(/^date:.*$/m, 'date: "2026-10-21"'));
   const day2 = path.join(made.dir, "scenario-2.yaml"), text = fs.readFileSync(day2, "utf8");
   if (!/max_llm_calls: *\d+/.test(text)) throw new Error("上限の欄が無い");
-  fs.writeFileSync(day2, text.replace(/max_llm_calls: *\d+/, "max_llm_calls: 1"));
+  fs.writeFileSync(day2, text.replace(/^date:.*\n/m, "").replace(/max_llm_calls: *\d+/, "max_llm_calls: 1"));
 }
 
 async function passDays(theme) {
@@ -678,7 +685,18 @@ async function passDays(theme) {
   const ai = await serveIntakeAi();
   Object.assign(process.env, ai.env);
   const srv6 = await serveStudio({ port: 0, root: root6 });
-  const { ctx, page, errs } = await newPage(browser, srv6.url, { theme, width: 1280, height: 800 });
+  // 同じ職場で、選択の上限と、一部の日だけ動いた状態も確かめる。
+  const changePlace = (page, change) => page.route("**/api/intake/uketsuke", async (route) => {
+    const response = await route.fetch(), data = await response.json();
+    change(data.place);
+    await route.fulfill({ response, json: data });
+  });
+  const { ctx, page, errs } = await newPage(browser, srv6.url, { theme, width: 1280, height: 800,
+    before: (page) => changePlace(page, ({ paper }) => {
+      const job = paper.jobs.find((j) => !j.day);
+      for (let i = 1; i <= 6; i++) paper.jobs.push({ ...job, id: "j3" + i, name: "用件 " + i });
+    }),
+  });
   const shot = async (n) => { if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `days-${theme}-${n}.png`), animations: "disabled" }); };
   const key = (k) => page.locator(`[data-k="${k}"]`), main = (t) => page.locator(`[data-k="main"]:has-text("${t}")`), count = (sel) => page.locator(sel).count();
   const bands = async () => (await page.locator("#wFoot .dy .st").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()), press = async (t) => { await main(t).waitFor(); await page.waitForTimeout(SWAP); await key("main").focus(); await page.keyboard.press("Enter"); };
@@ -688,7 +706,36 @@ async function passDays(theme) {
   try {
     await page.waitForSelector("#wPlace .clip");
     eq("1 日ごとに帯が出て、まだの日だと分かる", [await bands(), await key("d-1").getAttribute("aria-pressed")], [[YET, YET, YET], "true"]);
-    check("足に、1 日に入れた仕事の数と、全部の数が出る", /仕事 \d+ \/ \d+/.test(await key("jobs").innerText()), await key("jobs").innerText());
+    const runSlot = async (when) => {
+      const primary = page.locator("#wFoot .acts > .btn-primary[data-act=run]:visible");
+      const right = await primary.evaluate((e) => {
+        const foot = e.closest("#wFoot");
+        return foot.getBoundingClientRect().right - parseFloat(getComputedStyle(foot).paddingRight) - e.getBoundingClientRect().right;
+      });
+      eq(when + "も足の右端に青い Run が 1 つだけある", [await page.locator(".btn-primary:visible").allInnerTexts(), Math.round(right)], [["Run"], 0]);
+    };
+    eq("道には操作と区別できる名前を出す", (await key("t-run").innerText()).trim(), "1 日の動き");
+    const dates = () => page.locator("#wFoot .dy").evaluateAll((days) => days.map((e) => e.querySelector(".dt")?.innerText || ""));
+    eq("日付を省いた日も開き、ほかの帯には曜日まで出る", await dates(), ["10/19（月）", "", "10/21（水）"]);
+    await runSlot("一覧を開く前");
+    await key("jobs").click();
+    const rows = page.locator("#drBody [data-job]"), picked = page.locator(".pk .tnum").last();
+    await rows.first().waitFor();
+    eq("一覧の見出しに残りの数を出す", await page.locator(".pk .tnum").first().innerText(), "入れていない 7");
+    await runSlot("一覧を開いて");
+    eq("一覧は帯と同じ日付と曜日で、日付のない日は時刻から始まる", await page.locator("#drBody .jd .st > .tnum:first-child").evaluateAll((l) => l.map((e) => e.innerText.split(" ")[0])), ["10/19（月）", "09:00–11:00", "10/21（水）"]);
+    const box = await main("Run").boundingBox();
+    for (let i = 0; i < 6; i++) {
+      await rows.nth(i).click();
+      eq("選択数は上限だけ分数にする（" + (i + 1) + " 件）", (await picked.innerText()).trim(), i === 5 ? "選んだ 6 / 6" : "選んだ " + (i + 1));
+    }
+    eq("上限で次の仕事は選べない", await rows.last().getAttribute("aria-disabled"), "true");
+    await runSlot("仕事を選んで");
+    eq("仕事を選んでも Run の位置と大きさは同じ", await main("Run").boundingBox(), box);
+    await page.unroute("**/api/intake/uketsuke");
+    await page.reload();
+    await page.waitForSelector("#wPlace .clip");
+    eq("入口には入れていない仕事の数だけ出す", await key("jobs").textContent(), "入れていない仕事 1");
     const mailOf = () => page.locator("#wPlace .lane > .clip").first().innerText(), m1 = await mailOf();
     await key("d-3").focus();
     await page.keyboard.press("Enter");
@@ -701,6 +748,19 @@ async function passDays(theme) {
     await press("Run");
     await page.waitForFunction(() => document.querySelectorAll("#wFoot .dy.is-live").length === 3 && document.querySelector('#wHead [data-wtab="run"][aria-selected="true"]'), null, { timeout: 60000 });
     eq("Run を 1 回押すと、3 つの 1 日がまとめて動き出し、続けて課題を探すまでを頼む", [asked, await here(), await count("[data-k=jobs]")], [[[[1, 2, 3], true, false]], "run", 0]);
+    await page.waitForSelector("#tlBody .unsent");
+    const upcoming = await page.evaluate(() => {
+      const rects = (s) => [...document.querySelectorAll(s)].map((e) => e.getBoundingClientRect());
+      const [env, ...people] = rects("#tlBody .lane"), heads = rects("#tlHeads .th"), labels = rects("#tlBody .unsent");
+      return [
+        [...document.querySelectorAll("#tlBody .unsent")].map((e) => [e.querySelector("b").textContent, e.textContent.includes("これから"), e.querySelector(".nm").textContent]),
+        new Set(labels.map((r) => r.top)).size >= 3,
+        labels.every((r) => r.top >= env.top && r.bottom <= env.bottom && people.every((p) => r.bottom <= p.top)),
+        people.length > 0 && [env, ...people].every((r, i) => r.top === heads[i].top && r.bottom === heads[i].bottom),
+      ];
+    });
+    const times = ["09:20", "09:21", "09:22", "09:23"];
+    eq("これから届く連絡は名前と時刻があり、3 段以上でも人の行に重ならず、見出しと揃う", [upcoming[0].slice(-4), ...upcoming.slice(1)], [times.map((t) => [t, true, "追加の用件 " + t]), true, true, true]);
     await shot("running");
     delete ai.allow.other; ai.release(); ai.allow.judge = 0;
     await page.waitForSelector("#wFoot .acts .prog", { timeout: 60000 });
@@ -717,6 +777,15 @@ async function passDays(theme) {
     await page.waitForSelector("#tlBody .unsent");
     check("帯を押すと、その 1 日の時間の軸に替わり、止まった理由が出る", (await page.locator("#tlBody .unsent").first().innerText()).includes("上限 AI 1 回"), await page.locator("#tlBody .unsent").first().innerText());
     await shot("cut");
+    await changePlace(page, ({ days }) => days.push({ ...days[0], name: "次の用件" }));
+    await page.reload();
+    await page.waitForSelector("#wFoot .dy.is-before");
+    await page.waitForSelector("#wFoot [data-act=find]");
+    await runSlot("動かしていない日が残っていて");
+    eq("課題を探すは灰色で Run と並ぶ", await page.locator("#wFoot .acts > .btn[data-act=find]").innerText(), "課題を探す");
+    await page.unroute("**/api/intake/uketsuke");
+    await page.reload();
+    await main("課題を探す").waitFor();
     ai.release();
     await press("課題を探す");
     await done();
@@ -731,15 +800,18 @@ async function passDays(theme) {
     eq("まだの仕事と、1 日に入れた仕事が分かれて並ぶ", [await page.locator("#drBody .j-row[data-job] .nm").allInnerTexts(), await count("#drBody .jd")], [["あとで足す仕事"], 3]);
     await page.locator("#drBody .j-row[data-job]").focus();
     await page.keyboard.press("Enter");
-    eq("選ぶと、足が、選んだ数と、送る先の付いたボタンになる", [await page.locator("#wFoot .g").first().innerText(), await key("main").innerText()], ["仕事 1 / 6", "fake に送って 1 日を足す"]);
+    eq("選んだ数と送る先を一覧の見出しに出す", [await picked.innerText(), await page.locator(".pk [data-act=addday]").innerText()], ["選んだ 1", "fake に送って 1 日を足す"]);
     await shot("jobs");
     ai.allow.build = 0;
-    await press("1 日を足す");
+    await key("add").focus();
+    await page.keyboard.press("Enter");
     await page.waitForSelector("#wFoot .is-making");
     eq("足している間は、その 1 日が帯に並び、一覧はそのまま見られる", [(await page.locator("#wFoot .is-making").innerText()).trim(), await here()], ["1 日を足している", "list"]);
     await shot("adding");
     ai.release();
     await page.waitForFunction(() => !document.querySelector("#wFoot .is-making") && document.querySelector('[data-k="main"][data-act="run"][aria-disabled="false"]'), null, { timeout: 60000 });
+    await runSlot("1 日を足した後");
+    eq("入れていない仕事がなくなると入口は消える", await key("jobs").count(), 0);
     asked.length = 0;
     await press("Run");
     await page.waitForFunction(() => document.querySelector('[data-k="main"][data-act="stop"]'), null, { timeout: 60000 });
@@ -956,7 +1028,7 @@ async function passIntake(theme) {
     eq("直した職場を、そのまま動かせる", ai.waiting() > 0, true);
     await page.waitForSelector('#wHead [data-wtab="run"][aria-selected="true"]', { timeout: 60000 });
     await page.waitForSelector("#wFoot .dy.is-live");
-    eq("動き出すと、道が Run へ進み、足は「止める」のまま", [await road(), await focused()], ["src say place run* -list", "main"]);
+    eq("動き出すと、道が「1 日の動き」へ進み、足は「止める」のまま", [await road(), await focused()], ["src say place run* -list", "main"]);
     await shot("live");
     await page.reload();
     await page.waitForSelector("#wFoot .dy.is-live");
@@ -987,7 +1059,7 @@ async function passIntake(theme) {
     await page.waitForSelector("#wFoot .dy.is-cut");
     eq("途中で止まった 1 日は、時刻と、届いていない連絡の数を帯に出す", (await band()).replace(/\s+/g, " "), "09:10 で止まった 届いていない 1");
     eq("届いていない連絡の印は、帯の本来の時刻に残る", [await count("#wFoot .dy .mt.in"), await count("#wFoot .dy .mt.no")], [1, 1]);
-    check("道の Run にも、どこで止まったかが出る", (await key("t-run").innerText()).includes("09:10 まで"), await key("t-run").innerText());
+    check("道の「1 日の動き」にも、どこで止まったかが出る", (await key("t-run").innerText()).includes("09:10 まで"), await key("t-run").innerText());
     const after = await page.locator("#tlBody .unsent").allInnerTexts();
     check("時間の軸の、止まった先に、理由と届いていない連絡が並ぶ", after.length === 2 && after[0].trim() === "上限 AI 600 回" && after[1].includes("09:20") && after[1].includes("届いていない"), JSON.stringify(after));
     await shot("cut");

@@ -870,8 +870,15 @@ function renderStudio() {
 
   const tr = curTrace(), rv = curRunView();
   const days = new Map(tm.rows.map((r) => [r.id, dayOf(rv, tm.trial, r.id)]));
+  const entry = runEntry(tm.run) || {}, going = !!entry.intake && entry.running && !tm.meta.stop_reason;
+  // 動いている間は「関わる手」の高さ 18px と間隔 6px を足す。停止後の位置は従来どおり。
+  const traceOffset = going ? 24 : 34;
+  const { html: gone, extra } = tm.stopped || going
+    ? intake.afterEnd(tm, pxOf, W, 34 + (tr ? traceOffset : 0) + 14)
+    : { html: '', extra: 0 };
+  const envHeight = (id) => id === 'env' && extra ? ' style="height:' + (48 + extra) + 'px"' : '';
   heads.innerHTML = '<div class="tl-corner"></div>' + (tr ? '<div class="mk-h">関わる手</div>' : '') + tm.rows.map((r) =>
-    '<div class="th' + (days.get(r.id) ? ' dl' : '') + '" aria-current="' + !!(selClip && selClip.row === r.id) + '"' + (r.tip ? ' title="' + esc(r.tip) + '"' : '') + '><svg class="i ti" aria-hidden="true"><use href="#' + r.icon + '"/></svg><div><div class="nm">' + esc(r.name) + (r.dFail > 0 ? si('i-warn', 'c-hot', 'デスクトップの操作の失敗 ' + r.dFail + ' 件') : '') + '</div><div class="sub">' + esc(r.sub) + '</div></div></div>').join('');
+    '<div' + envHeight(r.id) + ' class="th' + (days.get(r.id) ? ' dl' : '') + '" aria-current="' + !!(selClip && selClip.row === r.id) + '"' + (r.tip ? ' title="' + esc(r.tip) + '"' : '') + '><svg class="i ti" aria-hidden="true"><use href="#' + r.icon + '"/></svg><div><div class="nm">' + esc(r.name) + (r.dFail > 0 ? si('i-warn', 'c-hot', 'デスクトップの操作の失敗 ' + r.dFail + ' 件') : '') + '</div><div class="sub">' + esc(r.sub) + '</div></div></div>').join('');
   tl.style.width = W + 'px';
 
   const plan = tickPlan(ppm);
@@ -891,6 +898,8 @@ function renderStudio() {
   }
   ruler += '</div>';
 
+  // 動いている間は、まだ届いていない連絡も、その時刻に置く
+  const coming = going ? Math.min(...tm.scenario.events.map((e) => parseTc(e.at)).filter((t) => t > tm.last)) : 0;
   const lanes = tm.rows.map((r) => {
     let prevEnd = -Infinity;
     const shown = visibleClips(tm, r.clips, ppm, sel && sel.key);
@@ -901,7 +910,7 @@ function renderStudio() {
     const items = shown.map((c, j) => {
       const left0 = pxOf(c.t);
       const last = c.kind === 'group' ? c.members[c.members.length - 1] : c, lastT = last.t;
-      const nextLeft = shown[j + 1] ? pxOf(shown[j + 1].t) : pxOf(lastT) + (env ? 90 : 60);
+      const nextLeft = shown[j + 1] ? pxOf(shown[j + 1].t) : Math.min(pxOf(lastT) + (env ? 90 : 60), env && going ? pxOf(coming) : Infinity);
       const minW = c.sev ? 18 : (env ? 40 : 2);
       // Actor の手は本当の時刻の位置に置く（前の手に押されて右へずれると「いつ」が読めなくなる）。
       // 印の付いた手は幅を取り、後ろの細い手に重ねて描く。Environment は数が少ないので重ならないよう右へ送る
@@ -920,13 +929,11 @@ function renderStudio() {
         sev + si(act ? ACT[act.act][1] : c.icon, 'k' + (act ? ' k-' + act.act : '')) +
         (grp ? '<span class="lbl">待つ・見回り</span><span class="n">×' + c.members.length + '</span>' : '<span class="lbl">' + esc((act && act.title) || c.label) + '</span>') + '</button>';
     }).join('');
-    if (!day) return '<div class="lane">' + grid + html + '</div>';
+    if (!day) return '<div' + envHeight(r.id) + ' class="lane">' + grid + html + '</div>';
     return '<div class="lane dl">' + grid + awayHtml(day, pxOf) + html + '<div class="over">' + restHtml(day, tm.start, tm.end) + strainSvg(day, tm.start, tm.end) + upsHtml(day, tm.start, tm.end) + '</div></div>';
   }).join('');
 
-  // 止まった後は、レーンの面を無くし、届かなかった連絡を本来の時刻に置く
-  const gone = tm.stopped ? intake.afterEnd(tm, pxOf, W, 28 + 6 + (tr ? 34 : 0) + 14) : '';
-  tl.innerHTML = ruler + (tr ? marksHtml(tm, tr, pxOf) : '') + lanes + gone + flowsHtml(tm, tr, days, pxOf, W) + '<div class="playhead"></div>';
+  tl.innerHTML = ruler + (tr ? marksHtml(tm, tr, pxOf) : '') + lanes + gone + flowsHtml(tm, tr, days, pxOf, W, extra) + '<div class="playhead"></div>';
   tl.classList.toggle('go', state.fresh);
   if (state.fresh) flyMail(tl);
   state.fresh = false;
@@ -934,10 +941,14 @@ function renderStudio() {
 }
 
 /** 人から人への連絡。相手が最後まで開かなかった連絡は、手前で止まる。見た時刻が記録に無い連絡は、送った時刻のまま相手まで届く */
-function flowsHtml(tm, tr, days, pxOf, W) {
+function flowsHtml(tm, tr, days, pxOf, W, extra) {
   const at = new Map();
   let y = 34 + (tr ? 24 : 0);
-  for (const r of tm.rows) { const tall = !!days.get(r.id); at.set(r.id, y + (tall ? 34 : 24)); y += (tall ? 74 : 48) + 6; }
+  for (const r of tm.rows) {
+    const tall = !!days.get(r.id);
+    at.set(r.id, y + (tall ? 34 : 24));
+    y += (tall ? 74 : 48) + 6 + (r.id === 'env' ? extra : 0);
+  }
   let paths = '', ends = '';
   for (const m of tm.messages) {
     if (!at.has(m.from) || !at.has(m.to)) continue;
