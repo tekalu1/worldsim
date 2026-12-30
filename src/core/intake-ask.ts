@@ -163,17 +163,19 @@ export async function sameJobs(llm: LlmProvider, jobs: Pick<Job, "id" | "name" |
 
 const id = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const clock = z.string().regex(/^\d{1,2}:\d{2}$/);
+/** 所属。職場と同じ会社・団体なら空。 */
+const org = z.string().regex(/^([a-z][a-z0-9-]*)?$/);
 /** どの項目も、言えることの番号か、推測で置いた理由のどちらかを持つ。 */
 const ground = { from: z.array(z.string()), guess: z.string() };
 const Timed = z.strictObject({ at: clock, ...ground });
 export const DraftSchema = z.strictObject({
   name: z.string().min(1),
-  people: z.array(z.strictObject({ id, name: z.string().min(1), role: z.string().min(1), ...ground, goal: z.strictObject({ text: z.string().min(1), ...ground }), waits: z.boolean(), knows: z.array(z.strictObject({ text: z.string().min(1), ...ground })) })).min(2).max(8),
+  people: z.array(z.strictObject({ id, name: z.string().min(1), role: z.string().min(1), org, ...ground, goal: z.strictObject({ text: z.string().min(1), ...ground }), waits: z.boolean(), knows: z.array(z.strictObject({ text: z.string().min(1), ...ground })) })).min(2).max(8),
   place: z.strictObject({ name: z.string().min(1), ...ground }),
   start: Timed,
   stop: Timed,
   files: z.array(z.strictObject({ path: z.string().regex(/^[^\\/:]+$/), content: z.string().min(1), ...ground })),
-  events: z.array(z.strictObject({ kind: z.enum(["mail", "absence", "return"]), time: Timed, sender: z.string(), sender_name: z.string(), to: z.array(z.string()), subject: z.string(), body: z.string(), ...ground })).min(1).max(20),
+  events: z.array(z.strictObject({ kind: z.enum(["mail", "absence", "return"]), time: Timed, sender: z.string(), sender_name: z.string(), sender_org: org, to: z.array(z.string()), subject: z.string(), body: z.string(), ...ground })).min(1).max(20),
   jobs: z.array(z.strictObject({ id: z.string(), cannot: z.string() })),
   tasks: z.array(z.strictObject({ job: z.string(), name: z.string().min(1), done: z.strictObject({ sender: z.string(), to: z.string(), words: z.array(z.string()) }), ...ground })).min(1),
   cannot: z.array(z.strictObject({ what: z.string(), why: z.string() })),
@@ -187,10 +189,11 @@ const BUILD = `あなたは、ある職場の資料と、そこから言える�
 - 資料に無いものは、仕事を 1 日動かすのに要る最少だけを推測で置く。人の人数・決まり・書類を増やさない。
 - この職場で何が困りごとになりそうかを、書かない・ほのめかさない。人の goal と knows に、注意・助言・評価を書かない。模擬の都合も書かない。
 - people: 仕事に要る人だけ。id は英小文字。人の from は、その人・役割が居ることを言っているもの。goal は、その人が今日する仕事（from は別に持つ）。waits は、連絡が来てから動く人なら true。連絡が無くても自分から始める仕事が今日ある人だけ false。knows は、その人だけが前から知っていることで、資料にあるもの。共有フォルダーの書類に書いてあることは書かない。無ければ空。
+- org と sender_org: その人の所属。メールアドレスが所属ごとに分かれる。この職場と同じ会社・団体の人（ほかの部署も）は空。ほかの会社・団体の人は、所属ごとに 1 つ決めた英小文字の短い id。会社・団体の用でない個人は guest。
 - place: みんなの居る部屋を 1 つ。
 - start と stop: 模擬する時間の始まりと終わり。連絡が届いてから仕事が最後まで進む、2〜3 時間の一続きにする。
 - 資料のうち「共有フォルダーに置く」と付いたものは、原文のまま自動で置かれる。files には、仕事に要るのに資料に無い書類だけを書く（空の様式や一覧など。無ければ空）。拡張子は .md .txt .csv。
-- events: その日に届く連絡（kind は mail）。sender と to は people の id。職場の外の人なら sender に好きな id を書き、sender_name に名前を書く。本文は、送る人が実際に書くとおりの文にする。添えた・出した・置いたと書く書類や、仕事をするのに見る記録は、要る中身を本文か files に書く（中身の無い書類のことを書かない）。ここに置いた連絡は自動で届くので、送る人の goal に、それを送る仕事を書かない。仕事が最後まで進むだけの連絡を、その時間の中に置く。件数や時刻が資料にあれば、それに合わせる。人の留守（absence と return。to に 1 人の id）は、今日の留守が資料に書いてあるときだけ。
+- events: その日に届く連絡（kind は mail）。sender と to は people の id。people に居ない人なら、sender に好きな英小文字の id を、sender_name に所属と名前を書く。その人に、職場の人（people に入れなかった人も）と同じ名字を名乗らせない（本文と署名でも）。資料でも同じ名字の別人なら、下の名前まで書くか、名前を出さずに所属と役割（「A社の担当」など）で書く。本文は、送る人が実際に書くとおりの文にする。添えた・出した・置いたと書く書類や、仕事をするのに見る記録は、要る中身を本文か files に書く（中身の無い書類のことを書かない）。ここに置いた連絡は自動で届くので、送る人の goal に、それを送る仕事を書かない。仕事が最後まで進むだけの連絡を、その時間の中に置く。件数や時刻が資料にあれば、それに合わせる。人の留守（absence と return。to に 1 人の id）は、今日の留守が資料に書いてあるときだけ。
 - jobs: 「今日の仕事」の一覧の全部を id で書く。どの仕事も、資料にある実際の件か、資料に合う例の 1 件で、今日動かす。日数のかかる仕事は、今日進む分を動かす。押印・画面での登録・訪問のように一部だけができない仕事は、その部分を下の cannot に書き、残りを動かす。動かす仕事は、jobs の cannot を空にする。中身のほとんどがメール・ファイル・声ではできない仕事だけ、動かさずに、jobs の cannot に理由を書く。一覧に無い仕事は、今日には入れない。
 - tasks: 今日の仕事を、済んだと言える区切りごとに。job は、もとの「今日の仕事」の id。done は、それが済んだと言える連絡の送り手と受け手（people の id か、events に出てくる外の人の id。events に出てこない相手や、決まらないときは空の文字）と、本文に必ず入る短い言葉（無ければ空の並び）。
 - cannot: メール・ファイル・声では動かせない仕事（紙の受け渡し・電話・専用の画面・体を使う作業）と、その理由。
@@ -198,7 +201,7 @@ const BUILD = `あなたは、ある職場の資料と、そこから言える�
 
 const MORE = `
 この職場の、別の 1 日はもう出来ている。同じ職場の、続きではない別の 1 日を足す。
-- name・place は「もうある職場」と同じにする。people には、今日の仕事に要る人だけを書く。もう居る人は、同じ id と名前と役割で書く。足りない人だけを、新しい id で足す。
+- name・place は「もうある職場」と同じにする。people には、今日の仕事に要る人だけを書く。もう居る人は、同じ id と名前と役割で書く。足りない人だけを、新しい id で足す。前に連絡をくれた外の人から届くなら、同じ id・名前・org で書く。
 - goal は、その人の今日の分の受け持ちだけを「〜が届いたら、〜する」の形で書く。knows は、もう居る人がまだ知らないことだけ。メールアドレスと部屋のことは自動で付くので、書かない。
 - files には、「もうある職場」に無い書類だけを書く。`;
 /** 1 日がいくつもある職場では、人は連絡で動き出す。ほかの日の仕事を、その日に始めさせない。 */
@@ -218,8 +221,10 @@ export interface BuildInput {
   /** ほかの 1 日も作る。 */
   many: boolean;
   /** もう出来ている職場。 */
-  place?: { name: string; room: string; people: { id: string; name: string; role: string; goal: string; knows: string[] }[]; files: string[] };
+  place?: { name: string; room: string; people: { id: string; name: string; role: string; org: string; goal: string; knows: string[] }[]; outsiders: { id: string; name: string; org: string }[]; files: string[] };
 }
+
+const orgText = (org: string) => (org ? ` org: ${org}` : "");
 
 /** 設定の下書き。渡すのは、職場の中で回っている資料と、困りごとを除いた言えることだけ。名前は架空にしてある。 */
 export async function buildOffice(llm: LlmProvider, input: BuildInput, account: Account, check: (d: Draft) => void): Promise<Draft> {
@@ -229,7 +234,7 @@ export async function buildOffice(llm: LlmProvider, input: BuildInput, account: 
     ...input.sources.map((s) => ({ title: `${s.title}（${s.date ?? "日付なし"}${s.shared ? "、共有フォルダーに置く" : ""}）`, text: s.text })),
     ...(input.named.length ? [{ title: "共有フォルダーに置く、ほかの書類の名前", text: input.named.join("\n") }] : []),
     { title: "言えることの一覧", text: input.claims.map((c) => `${c.id} [${c.kind}] ${c.text}`).join("\n") },
-    ...(place ? [{ title: "もうある職場", text: `name: ${place.name}\nplace: ${place.room}\n${place.people.map((p) => `人 ${p.id}: ${p.name}（${p.role}）\n  goal: ${p.goal}${p.knows.map((k) => `\n  knows: ${k}`).join("")}`).join("\n")}\n足した書類: ${place.files.join("、") || "無し"}` }] : []),
+    ...(place ? [{ title: "もうある職場", text: `name: ${place.name}\nplace: ${place.room}\n${place.people.map((p) => `人 ${p.id}: ${p.name}（${p.role}）${orgText(p.org)}\n  goal: ${p.goal}${p.knows.map((k) => `\n  knows: ${k}`).join("")}`).join("\n")}${place.outsiders.map((p) => `\n外の人 ${p.id}: ${p.name}${orgText(p.org)}`).join("")}\n足した書類: ${place.files.join("、") || "無し"}` }] : []),
     { title: "今日の仕事", text: input.jobs.map((j) => `${j.id} ${j.name}${j.who.length ? `（${j.who.join("・")}）` : ""}: ${j.claims.filter((c) => known.has(c)).join(" ")}`).join("\n") },
   ];
   return ask(llm, "intake-build", `${BUILD}${input.many ? MANY : ""}${place ? MORE : ""}`, `${fence(blocks)}\n\n模擬する日は ${input.date}。`, DraftSchema, account, (d) => {

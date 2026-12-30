@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
 import { CostBudget, withBudget } from "./core/budget.ts";
-import { checkBasis, checkQuotes, dayKey, fakeNames, IntakeError, itemsOf, leaks, locate, masker, openGuesses, settle, unknowns, type Basis, type Claim, type PaperReport, type PaperTrouble, type Place as Where, type Progress, type RawClaim, type Source } from "./core/intake.ts";
+import { checkBasis, checkQuotes, dayKey, fakeNames, hasSurname, IntakeError, itemsOf, leaks, locate, masker, namesake, openGuesses, settle, unknowns, type Basis, type Claim, type PaperReport, type PaperTrouble, type Place as Where, type Progress, type RawClaim, type Source } from "./core/intake.ts";
 import { buildOffice, copyPicture, findJobs, isSaid, matchTroubles, OTHER, readSource, sameJobs, sortClaims, splitJobs, type Draft } from "./core/intake-ask.ts";
 import { DAY_CHARS, nextDay, pagesOf, pick, rankJobs, type Job, type Page, type Sorted } from "./core/intake-jobs.ts";
 import { NoAnswerError } from "./core/judge-json.ts";
@@ -74,7 +74,11 @@ const batches = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.len
 
 // ---- 組み立て ----
 
-const OUTSIDE = "guest.example.test";
+/** 人のアドレスは、所属ごとに分ける。職場と同じ会社・団体（空）は example.test、ほかはその下。 */
+const mailOf = (id: string, org: string) => `${id}@${org ? `${org}.` : ""}example.test`;
+/** アドレス → [全体, id, 所属]。 */
+const fromMail = (mail: string) => /^([^@]+)@(?:(.+)\.)?example\.test$/.exec(mail);
+const actorMail = (w: World, a: World["actors"][number]) => w.infrastructure.workstations[a.workstation].mail!;
 const SHARED = "shared";
 
 /** 1 日に入れる仕事の数と、長い資料で作る 1 日の数。1 日の試行は 1 本 15〜25 分・AI 100 回ほどなので、3 日を並べて走らせて 30 分で終わる量。 */
@@ -86,7 +90,7 @@ const DUTY = "受け持ち: ";
 type Ground = { from: string[]; guess: string; given?: boolean };
 interface Place { world: World; days: Scenario[]; basis: Record<string, Basis> }
 type Person = Draft["people"][number];
-const personOf = (p: Person) => ({ id: p.id, name: p.name, role: p.role, goal: p.goal.text, behavior: p.waits ? ("reactive" as const) : ("active" as const), knowledge: p.knows.map((k) => k.text) });
+const personOf = (p: Person) => ({ id: p.id, name: p.name, role: p.role, goal: p.goal.text, behavior: p.waits ? ("reactive" as const) : ("active" as const), mail: mailOf(p.id, p.org), knowledge: p.knows.map((k) => k.text) });
 const sharedFiles = (w: World) => (w.infrastructure.services[SHARED] as unknown as { files: { path: string; content?: string }[] } | undefined)?.files ?? [];
 
 function noTwice(files: { path: string }[]) {
@@ -125,7 +129,7 @@ function moreWorld(was: World, d: Draft): { world: World; grounds: Record<string
   noTwice(shared);
   d.files.forEach((f, i) => (grounds[`services.${SHARED}.files[${n + i}]`] = f));
   const rooms = Object.fromEntries(was.topology.locations.map((l) => [l.id, l.name]));
-  const old = was.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, goal: a.goal, room: was.infrastructure.workstations[a.workstation].location }));
+  const old = was.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, goal: a.goal, room: was.infrastructure.workstations[a.workstation].location, mail: actorMail(was, a) }));
   const fresh = d.people.filter((p) => !was.actors.some((a) => a.id === p.id));
   const [before, after] = [old, [...old, ...fresh.map(personOf)]].map((people) => office({ name: was.name, introduce: true, rooms, people }));
   world.actors.forEach((a, i) => {
@@ -147,10 +151,21 @@ function moreWorld(was: World, d: Draft): { world: World; grounds: Record<string
 const LIMITS = { max_llm_calls: 600, max_cost_usd: 2, max_steps_per_actor: 200, max_wall_minutes: 90 };
 
 /** 下書きから World と 1 日分の Scenario と、項目ごとの根拠（確かめる前）を作る。もうある職場には、次の 1 日を足す。 */
-function assemble(d: Draft, pages: Page[], was?: Place): { world: World; day: Scenario; grounds: Record<string, Ground> } {
+function assemble(d: Draft, pages: Page[], names: { fakes: string[]; written: string[] }, was?: Place): { world: World; day: Scenario; grounds: Record<string, Ground> } {
   const { world, grounds } = was ? moreWorld(was.world, d) : newWorld(d, pages);
-  const ids = new Set(world.actors.map((p) => p.id)), n = was?.days.length ?? 0, key = dayKey(n);
-  const addr = (who: string) => (ids.has(who) ? `${who}@example.test` : `${who.toLowerCase().replace(/[^a-z0-9]+/g, "") || "guest"}@${OUTSIDE}`);
+  const ids = new Map(world.actors.map((p) => [p.id, actorMail(world, p)])), n = was?.days.length ?? 0, key = dayKey(n);
+  const guests = d.events.filter((e) => e.kind === "mail" && !ids.has(e.sender)), orgs = new Map(guests.map((e) => [e.sender, e.sender_org]));
+  const addr = (who: string) => ids.get(who) ?? mailOf(who.toLowerCase().replace(/[^a-z0-9]+/g, "") || "guest", orgs.get(who) ?? "guest");
+  for (const e of guests) {
+    if (orgs.get(e.sender) !== e.sender_org) throw new Error(`${e.sender} の sender_org が、連絡によって違う`);
+    const same = namesake(e, world.actors, names.fakes, names.written);
+    if (same) throw new Error(`「${e.subject}」の差出人が、職場の人 ${same} と同じ名字を名乗っている。別人と分かるように、sender_name・本文・署名から名字を外し、所属と役割で書く`);
+  }
+  // 前に連絡をくれた人が、この 1 日から職場の人になるなら、同じアドレスにする
+  if (was) for (const p of d.people.filter((x) => !was.world.actors.some((a) => a.id === x.id))) for (const o of outsidersOf(was)) {
+    const same = o.org === p.org && hasSurname(o.name, p.name.split(/\s+/)[0]);
+    if (same !== (o.id === p.id && o.org === p.org)) throw new Error(same ? `${p.name} は、前に連絡をくれた ${o.name}。id は ${o.id} にする` : `id ${o.id} は、前に連絡をくれた ${o.name} の物。${p.name} には、別の id を付ける`);
+  }
   const start = parseClock(d.start.at), stop = parseClock(d.stop.at);
   if (stop <= start) throw new Error("stop は start より後にする");
   const events = [...d.events].sort((a, b) => parseClock(a.time.at) - parseClock(b.time.at));
@@ -186,6 +201,16 @@ function assemble(d: Draft, pages: Page[], was?: Place): { world: World; day: Sc
     grounds[`${key}events[${i}].at`] = e.time;
   });
   return { world, day, grounds };
+}
+
+/** 前の 1 日に連絡をくれた、職場に居ない人。 */
+function outsidersOf({ world, days }: Place) {
+  const mails = new Set(world.actors.map((a) => actorMail(world, a)));
+  const from = new Map(days.flatMap((d) => d.events).flatMap(({ action: a }) => (a.kind === "mail" && !mails.has(String(a.from)) ? [[String(a.from), String(a.from_name ?? a.from)]] : [])));
+  return [...from].flatMap(([mail, name]) => {
+    const m = fromMail(mail);
+    return m ? [{ id: m[1], name, org: m[2] ?? "" }] : [];
+  });
 }
 
 /** 中の文を全部替える。 */
@@ -582,12 +607,18 @@ async function makeDay(desk: Desk, today: Job[], many: boolean, was?: Place): Pr
     named: use.named.filter((p) => p.source.type === "file").map((p) => mask(p.path)),
     claims: use.claims.map((c) => ({ id: c.id, kind: c.kind, text: mask(c.text) })),
     jobs: today, date: DEFAULT_DATE, many,
-    ...(was ? { place: { name: was.world.name, room: was.world.topology.locations[0].name, people: was.world.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, goal: a.goal, knows: a.initial_knowledge.slice(2) })), files: sharedFiles(was.world).map((f) => f.path).filter((f) => !papers.some((p) => p.path === f)) } } : {}),
+    ...(was ? { place: { name: was.world.name, room: was.world.topology.locations[0].name, people: was.world.actors.map((a) => ({ id: a.id, name: a.name, role: a.role, org: fromMail(actorMail(was.world, a))?.[2] ?? "", goal: a.goal, knows: a.initial_knowledge.slice(2) })), outsiders: outsidersOf(was), files: sharedFiles(was.world).map((f) => f.path).filter((f) => !papers.some((p) => p.path === f)) } } : {}),
   };
   sent("組み立てる", [...new Set(use.pages.map((p) => p.source.id))], input.sources.reduce((n, s) => n + s.text.length, 0) + input.claims.reduce((n, c) => n + c.text.length, 0));
+  const names = { fakes: Object.values(readObject<Record<string, string>>(path.join(desk.dir, "names.json")) ?? {}), written: [...pages, ...usable].flatMap((x) => mask(x.text).split("\n")) };
   let made!: ReturnType<typeof assemble>;
   // 渡していない実在の名前を、AI が自分の知識で書くことがある。資料の名前と同じように替える
-  const draft = eachText(await buildOffice(llm, input, account, (d) => void (made = assemble(eachText(d, mask), papers, was))), mask);
+  const draft = eachText(await buildOffice(llm, input, account, (d) => {
+    // AI が考えた名前が、資料の実在の名前と同じことがある。そのまま替えると、その人の架空の名前になり、別の人が 1 人に重なる
+    const real = [...d.people.map((p) => p.name), ...d.events.map((e) => e.sender_name)].find((n) => mask(n) !== n);
+    if (real) throw new Error(`名前「${real}」は使えない。資料に出てくる名前か、ほかの名前にする`);
+    made = assemble(eachText(d, mask), papers, names, was);
+  }), mask);
 
   // 事実と言えるのは、確かめた引用だけから言える項目
   const facts = new Map(usable.filter((c) => c.status === "fact").map((c) => [c.id, c]));
@@ -601,7 +632,7 @@ async function makeDay(desk: Desk, today: Job[], many: boolean, was?: Place): Pr
   const away = (e: Scenario["events"][number]) => e.action.kind === "absence" || e.action.kind === "return";
   const all = itemsNow(), key = dayKey(was?.days.length ?? 0);
   const unsaid = new Set(made.day.events.flatMap((e, i) => (away(e) && !(ok.get(all[`${key}events[${i}]`]) && ok.get(all[`${key}events[${i}].at`])) ? [String((e.action as Record<string, unknown>).actor)] : [])));
-  if (unsaid.size) made = assemble({ ...draft, events: draft.events.filter((e) => e.kind === "mail" || !unsaid.has(e.to[0])) }, papers, was);
+  if (unsaid.size) made = assemble({ ...draft, events: draft.events.filter((e) => e.kind === "mail" || !unsaid.has(e.to[0])) }, papers, names, was);
   const { world, day, grounds } = made, items = itemsNow();
   const basis: Record<string, Basis> = {};
   for (const [k, text] of Object.entries(items)) {
