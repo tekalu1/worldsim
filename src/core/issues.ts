@@ -3,10 +3,10 @@
 import { dayAsRecorded } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { checker, length, titleOf } from "./issue-check.ts";
-import { caseTitle, citedSteps, daysOf, docsOf, findIn, lostIn, measure, messageOf, quotedIn, repeats, sheetsOf, talkOf, took, typedIn, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
+import { alsoIn, caseTitle, citedCases, citedSteps, copiedDocs, daysOf, docsOf, findIn, lostIn, measure, messageOf, most, pictureOf, quotedIn, repeats, talkOf, took, typedIn, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
 import type { Cluster, Finding, RunJudgement } from "./judge.ts";
 import { minutesLost, type PaperReport, type PaperTrouble } from "./intake.ts";
-import { withNames } from "./names.ts";
+import { staffOf, withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
 import { wordsAt } from "./shows.ts";
 import { SLOW_REPLY_MIN } from "./work-flow.ts";
@@ -112,33 +112,47 @@ function overlap(a: Marks, b: Marks): number {
 const SAME_EVENT = 0.5;
 
 /** 記録から拾った出来事を、試行をまたいで 1 件にする。 */
-function gather(found: Found[], n: number, name: (id: string) => string): Weighed[] {
+function gather(found: Found[], records: TrialRecord[], name: (id: string) => string, ok: ReturnType<typeof checker>): Weighed[] {
+  const n = records.length;
   const groups = new Map<string, Found[]>();
   for (const f of found) groups.set(f.key, [...(groups.get(f.key) ?? []), f]);
   return [...groups.values()].flatMap((all) => {
-    const trials = [...new Set(all.map((f) => f.trial))].sort((a, b) => a - b);
+    const picked = [...new Set(all.map((f) => f.trial))].sort((a, b) => a - b);
+    // 拾う線（分）に届かなかった回でも、同じ見つけ方で同じことが見つかれば、起きた回
+    const more = records.filter((r) => !picked.includes(r.trial)).flatMap((r) => alsoIn(r).filter((f) => f.key === all[0].key && ok(f)));
+    const trials = [...picked, ...more.map((x) => x.trial)].sort((a, b) => a - b);
     // 1 日の疲れは、その回の並び方の偶然でも出る。半分より多くの回で起きたものだけを言う
     if (all[0].kind === "strain" && trials.length * 2 <= n) return [];
     // 根拠は、大きさが真ん中の回のもの。題は、どの回でも本当になる言い方にする。1 回に何度も起きたら、その中の一番大きいもの
-    const top = trials.map((trial) => all.filter((f) => f.trial === trial).reduce((a, b) => (b.loss > a.loss ? b : a)));
+    const top = picked.map((trial) => all.filter((f) => f.trial === trial).reduce((a, b) => (b.loss > a.loss ? b : a)));
     const mid = median(top.map((f) => f.size.value));
     const { kind, actor, work, size, counted, evidence, asks } = top.find((f) => f.size.value === mid)!;
-    const title = titleOf(top.map((f) => f.claim), actor, name);
+    const title = titleOf([...top, ...more].map((f) => f.claim), actor, name);
     const refs = trials.map((trial) => {
-      const mine = all.filter((f) => f.trial === trial);
+      const mine = [...all, ...more].filter((f) => f.trial === trial);
       return { trial, steps: [...new Set(mine.flatMap((f) => f.steps))], facts: [...new Set(mine.flatMap((f) => f.facts))] };
     });
-    return [{ issue: { kind, title, actor, work, size, ...(counted ? { counted } : {}), evidence, asks, trials, n, refs }, loss: median(top.map((f) => f.loss)) }];
+    return [{ issue: { kind, title, actor, work, size: size.of === "blocked" ? { ...size, value: trials.length } : size, ...(counted ? { counted } : {}), evidence, asks, trials, n, refs }, loss: median(top.map((f) => f.loss)) }];
   });
 }
 
 /** 失った時間を記録で測れない課題を並べる値（分）。先へ進めない・人の手を借りる・間違いや抜けが直されないまま終わるのは、課題と呼ぶ手間の下限と同じ重さとし、途中で直したものと小さな引っかかりは、測れた時間より上に来ないようにする。 */
 const UNMEASURED: Record<Finding["effect"], number> = { goal_not_reached: WORTH_MIN, needed_help: WORTH_MIN, left_wrong: WORTH_MIN, detour: 1, minor: 1, screen_only: 1 };
 
-/** まとまりの大きさと、並べる値。失った時間を記録で測り、測れなければ時間を言わずに、起きた回の数か、見ていないことを言う。 */
-function weigh(kind: IssueKind, members: { trial: number; f: Finding }[], happened: number, records: Map<number, TrialRecord>): { size: Size; loss: number } {
-  const lost = members.map(({ trial, f }) => lostIn(records.get(trial)!, f));
-  const most = (["wait", "type", "copy", "find"] as const).map((of) => took(of, median(lost.map((x) => x[of])))).reduce((a, b) => (b.loss > a.loss ? b : a));
+/** 仕事の欄。いくつもの用件にまたがれば、初めの用件と、全部の数。 */
+function workNames(works: { r: TrialRecord; key: string }[]): string | null {
+  const all = new Map(works.map(({ r, key }) => [key, caseTitle(r, key)]));
+  const first = works[0] && all.get(works[0].key);
+  return first && all.size > 1 ? `${first} など ${all.size} 件` : first ?? null;
+}
+
+/** まとまりの大きさと、並べる値。失った時間を社員 1 人ずつ記録で測り、一番長く失った 1 人（loser）の分を言う。測れなければ時間を言わずに、起きた回の数か、見ていないことを言う。 */
+function weigh(kind: IssueKind, members: { trial: number; f: Finding }[], happened: number, records: Map<number, TrialRecord>): { size: Size; loss: number; loser?: string } {
+  const staff = [...new Set(members.flatMap(({ trial }) => [...staffOf(records.get(trial)!.trace.people)]))];
+  const most = staff.flatMap((loser) => {
+    const lost = members.map(({ trial, f }) => lostIn(records.get(trial)!, f, loser));
+    return (["wait", "type", "copy", "find"] as const).map((of) => ({ ...took(of, median(lost.map((x) => x[of]))), loser }));
+  }).reduce((a, b) => (b.loss > a.loss ? b : a));
   const loss = members.reduce((n, { f }) => n + UNMEASURED[f.effect], 0) / members.length; // 先へ進めなかった回・間違いが残った回の割合だけ重くする
   if (most.loss >= loss) return most;
   // 挙げた回の全部で、開かれないまま終わった連絡があるときだけ
@@ -156,75 +170,89 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
   const { trial, f } = members[0];
   const record = records.get(trial)!;
   // 評価役が社員でない人を挙げたら、挙げた手を一番多くした社員にする
-  const known = f.actor && record.trace.people.some((p) => p.id === f.actor);
-  const actor = known ? f.actor! : most(record.steps.filter((s) => f.steps.includes(s.step)).map((s) => s.actor)) ?? null;
-  // 最初の一覧に無く、見直して見つかった回。別の人の話なら、同じ課題には数えない
-  const later = (c.rechecks ?? []).filter((x) => x.result === "occurred" && !members.some((m) => m.trial === x.trial) && ok({ trial: x.trial, actor, steps: [], facts: x.facts }));
+  const staff = staffOf(record.trace.people), did = record.steps.filter((s) => f.steps.includes(s.step)).map((s) => s.actor);
+  const actor = f.actor && staff.has(f.actor) ? f.actor : most(did.filter((x) => staff.has(x))) ?? most(did) ?? null;
+  // 最初の一覧に無く、見直して見つかった回。別の人の話なら、同じ課題には数えない。画面の課題は、だれが見ても同じ画面の話
+  const whose = c.cause === "work_process" ? actor : null;
+  const later = (c.rechecks ?? []).filter((x) => x.result === "occurred" && !members.some((m) => m.trial === x.trial) && ok({ trial: x.trial, actor: whose, steps: [], facts: x.facts }));
   const refs = [...members.map((m) => ({ trial: m.trial, steps: m.f.steps, facts: m.f.evidence.facts })), ...later.map((x) => ({ trial: x.trial, steps: [], facts: x.facts }))].sort((a, b) => a.trial - b.trial);
   // 手間と呼ぶのは、回り道をしたか、同じことの繰り返しが記録にあるときだけ。書き落としや計算の間違いは、やり直しの種類でも手間ではない
   const again = members.some((m) => m.f.effect === "detour" || repeats(records.get(m.trial)!, m.f.steps, m.f.evidence.facts));
   const work = members.map((m) => m.f.work_process_kind).find(Boolean);
   const kind: IssueKind = c.cause !== "work_process" ? "app" : work === "duplicate_or_rework" && again ? "effort" : "gap";
-  const { size, loss } = weigh(kind, members, refs.length, records);
-  const about = most([
-    ...record.trace.segments.flatMap((s) => (s.case === null ? [] : s.steps.filter((x) => citedSteps(record, f.steps, f.evidence.facts).includes(x)).map(() => s.case!))),
-    ...record.trace.productions.filter((p) => p.source.facts.some((x) => f.evidence.facts.includes(x))).flatMap((p) => record.trace.cases.find((x) => x.messages.includes(p.id))?.key ?? []),
-  ]);
+  const { size, loss, loser } = weigh(kind, members, refs.length, records);
+  const own = most(citedCases(record, f.steps, f.evidence.facts));
+  const cited = [...members.map((m) => ({ trial: m.trial, steps: m.f.steps, facts: m.f.evidence.facts })), ...later.map((x) => ({ trial: x.trial, steps: [] as number[], facts: x.facts }))];
+  const works = own ? [{ r: record, key: own }, ...cited.flatMap(({ trial, steps, facts }) => citedCases(records.get(trial)!, steps, facts).map((key) => ({ r: records.get(trial)!, key })))] : [];
   const evidence = evidenceOf(kind, members.map((m) => ({ f: m.f, r: records.get(m.trial)! })));
   const text = (s: string) => withNames(record.people, s);
   return {
     issue: {
-      kind, title: text(c.title), actor, work: about ? caseTitle(record, about) : null,
-      size, evidence, asks: (f.asks ?? []).map((a) => ({ to: record.who(a.to), text: text(a.text) })),
+      kind, title: text(c.title), actor: loser ?? actor, work: workNames(works),
+      size, evidence, asks: (c.asks ?? f.asks ?? []).map((a) => ({ to: record.who(a.to), text: text(a.text) })),
       trials: refs.map((x) => x.trial), n: c.n, refs, cluster: c.id,
     },
     loss,
   };
 }
 
-/** AI が 1 日を見て挙げた負担を課題の形にする。大きさは、挙げた仕事の間に記録で測った量。ほかの回は、同じ用件で同じ量が半分以上出ていれば、起きた回に数える。 */
+/** AI が 1 日を見て挙げた負担を課題の形にする。大きさは、挙げた仕事の間に記録で測った量。起きた回は、まとまりと同じ見直しの結果。見直しの無い前の判定では、同じ用件で同じ量が半分以上出ている回を数える。 */
 function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: TrialRecord[], ok: ReturnType<typeof checker>): Weighed | undefined {
-  const shown = records.find((r) => r.trial === b.trial);
-  if (!shown?.work) return undefined;
+  const found = records.find((r) => r.trial === b.trial);
+  const check = (r: TrialRecord) => b.rechecks?.find((x) => x.trial === r.trial);
+  const happened = b.rechecks && records.filter((r) => check(r)?.result === "occurred");
+  const worked = (r: TrialRecord) => r.work?.days.some((d) => d.actor === b.actor) && dayAsRecorded(r.work, b.actor).slots.length > 0;
+  if (!found?.work) return undefined;
   const keys = [...new Set(b.spans.map((s) => s.case))];
+  // ほかの回でも、挙がった仕事と同じ所を見る。用件の仕事の半分より少ない所だけが挙がっていれば、用件の初めの仕事か、後で戻ってした仕事かを合わせる
+  const alike = (r: TrialRecord) => keys.flatMap((key) => {
+    const of = (x: TrialRecord) => dayAsRecorded(x.work!, b.actor).slots.filter((s) => s.case === key), long = (xs: { from: number; to: number }[]) => xs.reduce((n, s) => n + s.to - s.from, 0);
+    const [all, mine] = [of(found), of(r)], picked = all.map((s) => b.spans.some((x) => x.case === key && x.from < s.to && s.from < x.to));
+    if (long(all.filter((_, i) => picked[i])) * 2 >= long(all)) return mine;
+    return mine.filter((_, i) => (i ? picked.slice(1).includes(true) : picked[0]));
+  });
   const seen = (r: TrialRecord) => {
-    const spans = r === shown ? b.spans : r.work?.days.some((d) => d.actor === b.actor) ? dayAsRecorded(r.work, b.actor).slots.filter((s) => keys.includes(s.case)) : [];
+    const spans = r === found ? b.spans : worked(r) ? alike(r) : [];
     const { size, counted, loss } = spans.length ? measure(r, b.actor, spans, b.count) : { loss: 0 };
     const steps = r.steps.filter((s) => s.actor === b.actor && s.pace && spans.some((x) => s.t > x.from && (s.began ?? s.t) < x.to)).map((s) => s.step);
     return { r, size, counted, loss, steps, amount: size?.value ?? loss };
   };
-  const own = seen(shown);
-  const refs = records.map((r) => (r === shown ? own : seen(r)))
-    .filter((x) => (x === own || (own.amount > 0 && x.amount * 2 >= own.amount)) && ok({ trial: x.r.trial, actor: b.actor, steps: x.steps, facts: [], ...(x === own ? { said: b.text } : {}) }))
-    .map((x) => ({ trial: x.r.trial, steps: x.steps, facts: [] }));
+  // 記録から拾った課題と同じく、大きさと根拠は、起きた回のうち大きさが真ん中の回のもの。同じ大きさなら、挙がった回
+  const days = (happened ?? [found]).filter(worked).map(seen), size = (x?: { size?: Size }) => x?.size?.value ?? 0, mid = median(days.map(size));
+  const own = days.find((x) => x.r === found && size(x) === mid) ?? days.find((x) => size(x) === mid);
+  const shown = own?.r;
+  if (!own || !shown?.work) return undefined;
+  const refs = (happened ?? records).map((r) => ({ ...(days.find((x) => x.r === r) ?? seen(r)), facts: check(r)?.facts ?? [] }))
+    .filter((x) => (happened || x.r === shown || (own.amount > 0 && x.amount * 2 >= own.amount)) && ok({ trial: x.r.trial, actor: b.actor, steps: x.steps, facts: x.facts, ...(x.r === found ? { said: b.text } : {}) }))
+    .map((x) => ({ trial: x.r.trial, steps: x.steps, facts: x.facts }));
+  const n = records.length - (b.rechecks?.filter((x) => x.result === "not_reached" || x.result === "unknown").length ?? 0);
   // 1 日の疲れは、その回の並び方の偶然でも出る。記録から拾うときと同じく、半分より多くの回で起きたものだけを言う
-  if (!refs.some((x) => x.trial === shown.trial) || (b.kind === "strain" && refs.length * 2 <= records.length)) return undefined;
-  const span = { from: Math.min(...b.spans.map((s) => s.from)), to: Math.max(...b.spans.map((s) => s.to)) };
+  if (!refs.some((x) => x.trial === shown.trial) || (b.kind === "strain" && refs.length * 2 <= n)) return undefined;
   const text = (s: string) => withNames(shown.people, s);
   const { slots } = dayAsRecorded(shown.work, b.actor);
-  const { found } = quotedIn(shown, b.kind === "effort" ? b.quotes.map((quote) => ({ fact: "", quote })) : []);
+  const spans = shown === found ? b.spans : alike(shown);
+  const spent = (key: string | null) => spans.filter((s) => s.case === key).reduce((n, s) => n + s.to - s.from, 0);
+  const longest = keys.filter((key) => shown.trace.cases.some((c) => c.key === key)).sort((a, b) => spent(b) - spent(a));
+  const span = { from: Math.min(...(spans.length ? spans : slots).map((s) => s.from)), to: Math.max(...(spans.length ? spans : slots).map((s) => s.to)) };
+  // 見直しで記録から写した文があれば、それを使う。無ければ、負担の元として挙がった引用を、その人が開いた物の中から探す
+  const quoted = [check(shown)?.shows ?? [], b.quotes.map((quote) => ({ fact: "", quote }))].map((shows) => quotedIn(shown, shows).found);
+  const lines = b.kind !== "effort" ? [] : quoted.find((q) => q.length) ?? [];
   // 席を離れてした仕事は書類ではないので、時刻の順に見せる
   const share = own.size?.of === "type" ? typedIn(shown, b.actor, own.steps) : undefined;
-  const docs = !found.length ? null : (found.some((q) => q.deed) && talkOf(shown, found)) || sheetsOf(shown, found, b.actor, share);
-  // 引用は負担の元になる文なので、その仕事で書いた物は、名前とかかった時間だけを添える
-  if (docs?.type === "docs" && !docs.outputs.length) Object.assign(docs, { actor: b.actor, outputs: docsOf(shown, own.steps, [], share)?.outputs ?? [] });
+  const met = lines.filter((q) => q.made?.actor === b.actor || q.deed || shown.trace.exposures.some((e) => e.actor === b.actor && e.place.object === q.place.object));
+  // 写す手間の元は、引用ではなく、書く前に開いて中身を写した物を記録から出す
+  const docs = b.kind === "effort" && own.size?.of === "copy" ? copiedDocs(shown, b.actor, own.steps, share)
+    : !met.length ? null : pictureOf(shown, met, b.actor, share, own.steps);
   return {
     issue: {
-      kind: b.kind, title: text(b.title), note: { trial: shown.trial, text: text(b.text) }, actor: b.actor,
-      work: keys.length === 1 && shown.trace.cases.some((c) => c.key === keys[0]) ? caseTitle(shown, keys[0]) : null,
+      kind: b.kind, title: text(b.title), ...(refs.some((x) => x.trial === found.trial) ? { note: { trial: found.trial, text: withNames(found.people, b.text) } } : {}), actor: b.actor,
+      work: workNames(longest.map((key) => ({ r: shown, key: key! }))),
       size: own.size ?? { of: "blocked", value: refs.length, unit: "trials" }, ...(own.counted ? { counted: own.counted } : {}),
       evidence: docs ?? { type: "day", trial: shown.trial, actor: b.actor, from: slots[0].from, to: slots.at(-1)!.to, span },
-      asks: [{ to: b.actor, text: text(b.ask) }], trials: refs.map((x) => x.trial), n: records.length, refs,
+      asks: [{ to: b.actor, text: text(b.ask) }], trials: refs.map((x) => x.trial), n, refs,
     },
     loss: own.loss,
   };
-}
-
-/** 一番多く出る値。同じ数なら、先に出た方。 */
-function most(xs: string[]): string | undefined {
-  const n = new Map<string, number>();
-  for (const x of xs) n.set(x, (n.get(x) ?? 0) + 1);
-  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0];
 }
 
 /** 挙げられた手と事実にある連絡。 */
@@ -235,8 +263,8 @@ const citedMessages = (r: TrialRecord, f: Finding) => r.trace.productions
 /** 根拠は、題を示す引用が記録と一番よく合った回から取る。どの回の引用も使えなければ、初めの回で挙げられた物の名前だけを見せる。アプリのつまずきは、画面を見せる。 */
 function evidenceOf(kind: IssueKind, members: { f: Finding; r: TrialRecord }[]): Evidence | null {
   if (kind !== "app") {
-    const [best] = members.map(({ f, r }) => ({ r, ...quotedIn(r, f.evidence.shows ?? []), who: f.actor })).filter((x) => x.found.length).sort((a, b) => a.missed - b.missed);
-    if (best) return talkOf(best.r, best.found) ?? sheetsOf(best.r, best.found, best.who);
+    const [best] = members.map(({ f, r }) => ({ r, ...quotedIn(r, f.evidence.shows ?? []), f })).filter((x) => x.found.length).sort((a, b) => a.missed - b.missed);
+    if (best) return talkOf(best.r, best.found) ?? pictureOf(best.r, best.found, best.f.actor, undefined, best.f.steps);
   }
   const [{ f, r }] = members;
   const shots = f.evidence.screenshots.length ? f.evidence.screenshots : r.steps.flatMap((s) => (f.steps.includes(s.step) && s.screenshot ? [s.screenshot] : []));
@@ -263,7 +291,7 @@ function merge(recorded: Weighed[], judged: Weighed[], artifacts: Issue["refs"][
   const out = recorded.filter((w) => w.issue.kind === "strain");
   for (const c of judged) {
     const mine = marksOf(records, c.issue.refs);
-    const same = [...left].filter((w) => w.issue.kind === c.issue.kind).map((w) => ({ w, v: overlap(marks.get(w)!, mine) })).filter((x) => x.v >= SAME_EVENT).sort((a, b) => b.v - a.v || b.w.loss - a.w.loss).map((x) => x.w);
+    const same = [...left].filter((w) => w.issue.kind === c.issue.kind).map((w) => ({ w, v: overlap(marks.get(w)!, mine) })).filter((x) => x.v >= SAME_EVENT).sort((a, b) => b.w.loss - a.w.loss || b.v - a.v).map((x) => x.w); // いくつもに重なれば、一番多く失った方を出す
     if (!same.length) {
       out.push(c);
       continue;
@@ -392,7 +420,7 @@ function eventsOf(records: TrialRecord[], run: RunJudgement): Weighed[] {
   const artifact = (c: Cluster) => c.cause === "simulation_artifact";
   const ok = checker(records);
   const events = merge(
-    gather(records.flatMap(findIn).filter(ok), records.length, (id) => records[0].name(id)),
+    gather(records.flatMap(findIn).filter(ok), records, (id) => records[0].name(id), ok),
     j.clusters.filter((c) => !artifact(c)).flatMap((c) => fromCluster(c, j, byTrial, ok) ?? []),
     j.clusters.filter(artifact).map(refsOf),
     byTrial,
@@ -404,7 +432,7 @@ function eventsOf(records: TrialRecord[], run: RunJudgement): Weighed[] {
     const mine = marksOf(byTrial, refs);
     const at = events.findIndex(({ issue: x }) => x.kind === kind && x.actor === actor && x.size.of === size.of && (kind === "strain" || overlap(marksOf(byTrial, x.refs), mine) >= SAME_EVENT));
     if (at < 0) all.push(w);
-    else if (!all[at].issue.note && all[at].issue.refs.some((r) => r.trial === note!.trial)) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note!, text: `${title}。${note!.text}` } } };
+    else if (note && !all[at].issue.note && all[at].issue.refs.some((r) => r.trial === note.trial)) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note, text: `${title}。${note.text}` } } };
   }
   return all;
 }

@@ -2,6 +2,7 @@
 // - 手間: 手の時間（pace.ts）と、画面の外の仕事（work_time）を、用件ごとに足す
 // - 疲れ: 続けて働いた長さ・遅い時刻・長い 1 日・割り込み・締め切りで、同じ 1 分の負担がどれだけ増えるか
 import type { Action } from "./actions.ts";
+import { describeAction } from "./actor.ts";
 import { readBlob, type ActorStepRecord } from "./records.ts";
 import { addPace, noPace, paceMs, type Pace } from "./pace.ts";
 import { parseClock, type Scenario, type World } from "./schema.ts";
@@ -74,6 +75,8 @@ export interface Work {
   /** 対象のアプリと、その版。 */
   apps: unknown;
   days: Day[];
+  /** 人ごとの、中身を開いた・入れた・送った手（時刻・用件と、何をしたか）。 */
+  hands: Map<string, { t: number; case: string; text: string }[]>;
   /** 人ごとの、届いた連絡（時刻と用件。届いた順。手を付けたかは問わない）。 */
   arrivals: Map<string, { t: number; case: string }[]>;
   cases: Map<string, Case>;
@@ -109,6 +112,9 @@ export function dueOf(text: string, after: number): number | undefined {
 export const hasPace = (store: RecordStore) => store.readText("resolved_world.json") !== undefined && readJsonl<ActorStepRecord>(store, "actors.jsonl").some((s) => s.pace);
 
 /** 仕事の軌跡の用件ごとの集まりを、人ごとの 1 日に並べ、両側を比べるための材料を添える。 */
+/** 何を開き、何を入れ、何を送ったかが分かる手。画面を見直す・押す・待つだけの手は、並べても何をしたかが分からない。 */
+const HANDS = new Set<Action["type"]>(["goto", "fill", "select", "pick_files", "read_file", "write_file", "copy_file", "move_file", "read_mail", "send_mail", "say", "note", "gui_open", "gui_type", "app"]);
+
 export function readWork(store: RecordStore, input = recordsOf(store), trace = buildWorkTrace(input)): Work {
   const { world } = readJson<{ world: World }>(store, "resolved_world.json")!;
   const scenario = readJson<Scenario>(store, "scenario.json");
@@ -116,7 +122,7 @@ export function readWork(store: RecordStore, input = recordsOf(store), trace = b
   const { services } = world.infrastructure;
   const work: Work = {
     world, events: scenario?.events ?? [], apps: { services, commit: meta?.app_commit ?? null },
-    days: world.actors.map((a) => ({ actor: a.id, visits: [] })), arrivals: new Map(world.actors.map((a) => [a.id, []])),
+    days: world.actors.map((a) => ({ actor: a.id, visits: [] })), hands: new Map(world.actors.map((a) => [a.id, []])), arrivals: new Map(world.actors.map((a) => [a.id, []])),
     cases: new Map(), materials: new Map(), listings: [], outputs: new Set(), waits: new Map(),
   };
   const byId = new Map(trace.productions.map((p) => [p.id, p]));
@@ -138,6 +144,7 @@ export function readWork(store: RecordStore, input = recordsOf(store), trace = b
     work.waits.set(pairKey(seg.actor, key), seg.demand.wait);
     for (const s of seg.steps.map((n) => steps.get(n)!)) {
       const a = s.action as Action | null;
+      if (a && HANDS.has(a.type)) work.hands.get(seg.actor)!.push({ t: s.t, case: key, text: a.type === "read_mail" ? `read_mail 「${work.cases.get(key)!.title}」` : describeAction(a) });
       if (a && ["write_file", "copy_file", "move_file", "send_mail"].includes(a.type)) work.outputs.add(key);
       const read = s.response && readBlob(store, s.response);
       if (a?.type === "ls" && read) work.listings.push({ dir: a.path, text: read });
@@ -145,6 +152,7 @@ export function readWork(store: RecordStore, input = recordsOf(store), trace = b
     }
   }
   for (const { visits } of work.days) visits.sort((x, y) => x.from - y.from);
+  for (const hands of work.hands.values()) hands.sort((x, y) => x.t - y.t);
   return work;
 }
 
@@ -253,6 +261,12 @@ export function dayAsRecorded(w: Work, actor: string) {
     return ms / (to - from);
   };
   return { slots, interruptions, dues: duesOf(w, slots).sort((x, y) => x - y), moments: [...walk(w, slots, after)] };
+}
+
+/** 1 人が、挙げた用件に当たっていた間の手の量と、席を離れてした仕事（分）。 */
+export function spentOn(w: Work, actor: string, cases: string[]): { pace: Pace; away: number[] } {
+  const visits = w.days.find((d) => d.actor === actor)!.visits.filter((v) => cases.includes(v.case));
+  return { pace: sumPace(visits), away: visits.flatMap((v) => v.work.map((x) => x.min)) };
 }
 
 export interface Load {

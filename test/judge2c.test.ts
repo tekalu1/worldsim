@@ -381,6 +381,21 @@ test("画面の引用は、渡した文字のまま（部品の番号なし・�
   assert.equal(ask(3, "赤い箱を三つ", "N-10"), undefined, "1 つは step の画面から取る");
 });
 
+test("画面の表示の課題は、引いた文が同じ画面に出た回なら、見直し役が見落としても起きた回にする", async () => {
+  const d = trialOnDisk();
+  fs.mkdirSync(path.join(d, "snapshots"));
+  fs.writeFileSync(path.join(d, "snapshots/1.txt"), "窓口\nhttp://pleiad/item/3\n\n- text: 登録 10 月 2 日\n- text: 更新 1 月 1 日\n- text: 未承認");
+  fs.writeFileSync(path.join(d, "actors.jsonl"), JSON.stringify(st(1, "tanaka", "look", {}, { snapshot: "snapshots/1.txt" })));
+  fs.writeFileSync(path.join(d, "facts.jsonl"), JSON.stringify(fact("f0001", 0, "action_result", { actor: "tanaka", step: 1, ok: true })));
+  const llm = new ScriptedProvider({ recheck: [{ results: ["p1", "p2", "p3"].map((id) => ({ id, reached: true, occurred: false, facts: [], reason: "見えない", differs: "" })) }] });
+  const issue = (key: string, ...screen: string[]) => ({ key, title: `課題 ${key}`, description: "", screen });
+  const { results } = await recheckTrial(fsStore(d), [issue("both", "登録 10 月 2 日", "更新 1 月 1 日"), issue("one", "登録 10 月 2 日", "更新 1 月 9 日"), issue("inside", "未承認", "承認")], llm, defaultParts());
+  assert.deepEqual(results.map((r) => [r.key, r.result, r.facts]), [["both", "occurred", ["f0001"]], ["one", "not_occurred", []], ["inside", "not_occurred", []]]);
+  // 一部だけ出ている回は、どこに出ているかを見直し役に渡して決めさせる
+  assert.match(llm.calls[0].prompt, /「登録 10 月 2 日」: この記録では、手 #1（事実 f0001）で tanaka が見た画面に出ている/);
+  assert.match(llm.calls[0].prompt, /「更新 1 月 9 日」: この記録の画面には、同じ文が無い/);
+});
+
 test("画面の引用は操作した部品と操作後の画面で照合し、同じ表示と対象外のサイトを除く", async () => {
   const d = trialOnDisk();
   fs.mkdirSync(path.join(d, "snapshots"));
