@@ -2,7 +2,7 @@
    studio.js から部品（kit）を受け取り、#viewIntake と引き出しを描く。読むのは /api/intake/<名前> の形だけ（src/studio-intake.ts）。 */
 window.studioIntake = (kit) => {
 'use strict';
-const { $, esc, si, api, state, small, parseTc, fmtM, hlYaml, headsW, gridHtml, rulerHtml, redraw, TOKEN } = kit;
+const { $, esc, si, api, state, small, parseTc, fmtM, minTxt, hlYaml, headsW, gridHtml, rulerHtml, redraw, TOKEN } = kit;
 const enc = encodeURIComponent, HOUR = 3600000, MIN = 60000;
 const ic = (id) => '<svg class="i" aria-hidden="true"><use href="#' + id + '"/></svg>';
 const at = (name, rest) => '/intake/' + enc(name) + (rest || '');
@@ -30,6 +30,7 @@ let D = null, sending = null, queue = Promise.resolve(), watch = null;
 const fresh = () => ({ tab: 'src', mark: 'all', src: null, bad: false, drTab: 'src', day: 0, refused: [], redo: [], first: true, back: null, before: {}, replace: null, seen: [] });
 let V = fresh();
 const texts = new Map(); // 取り込み|資料 -> 原文
+const touched = new Map(); // 取り込み -> この画面で最後に直した時刻
 const on = () => state.mode === 'studio' && (state.main === 'intake' || !state.runId);
 const job = () => (state.job && state.job.kind === 'intake' && state.job.intake === state.intake ? state.job : null);
 const running = () => !!D && D.state === 'running';
@@ -103,10 +104,9 @@ const SKEL = {
 };
 function render() {
   const v = viewOf(), body = $('wBody'), key = (state.intake || '') + '|' + v, m = v === 'place' ? placeModel() : null;
-  $('wHead').hidden = draft();
-  if (!draft()) renderHead(v, m);
   if (body.dataset.view !== key) { body.dataset.view = key; body.innerHTML = SKEL[v](); body.scrollTop = 0; body.scrollLeft = 0; }
   body.classList.toggle('wide', v === 'place');
+  body.classList.toggle('bigput', v === 'empty');
   if (v === 'src') {
     if (canAdd() !== !!$('wPut').firstChild) $('wPut').innerHTML = canAdd() ? putHtml(false) : '';
     const refused = V.refused.map((r) => ['r:' + r.title, badRow('r' + r.title, ['i-doc', 'ファイル'], r.title, r.why, '入れ直す', xBtn('r' + r.title, 'data-unrefuse="' + esc(r.title) + '"'))]);
@@ -116,57 +116,260 @@ function render() {
   if (v === 'say') renderSays();
   if (v === 'lack') renderLack();
   if (v === 'place') renderPlace(m);
-  renderFoot(v);
+  renderFoot();
+  renderHead(v, m);
 }
-function renderHead(v, m) {
-  const marks = m ? m.marks : D.claims.map(markOf), count = (k) => marks.filter((x) => x === k).length;
-  const chips = v === 'say' || v === 'place' ? '<div class="chips">' + ['f', 'g', 'u', 'p'].filter((k) => k !== 'p' || count('p')).map((k) => '<button type="button" class="chip" data-k="m-' + k + '" data-mark="' + k + '" aria-pressed="' + (V.mark === k) + '">' + mk(k) + MARK[k][1] + ' ' + count(k) + '</button>').join('') + '</div>' : '';
-  const tabs = [['src', 'i-folder', '資料 ' + D.sources.length, true], ['say', 'i-eye', '言えること ' + D.claims.length, D.claims.length || D.state !== 'ready'], ['place', 'i-world', '職場', D.place || isLack()]];
-  const cur = v === 'lack' ? 'place' : v;
-  $('wHead').innerHTML = '<span class="fr-title" title="' + esc(title()) + '">' + esc(title()) + '</span><span class="sp"></span>' + chips + '<div class="seg" role="tablist">' + tabs.map(([t, i, l, ok]) => '<button type="button" role="tab" data-k="t-' + t + '" data-wtab="' + t + '" aria-selected="' + (cur === t) + '"' + (ok ? '' : ' disabled') + '>' + si(i, '') + l + '</button>').join('') + '</div>';
+/* ================= 道（いまどこにいるか）と、足（1 日の進みと、次にすること） ================= */
+/** 同じ形なら、値だけを替える（棒の伸び・矢印の動き・フォーカスを途切れさせない） */
+function morph(a, b) {
+  const x = [...a.childNodes], y = [...b.childNodes], key = (n) => (n.nodeType === 1 && n.getAttribute('data-k')) || '';
+  if (x.length !== y.length || x.some((n, i) => n.nodeName !== y[i].nodeName || key(n) !== key(y[i]))) { a.replaceChildren(...y); return; }
+  x.forEach((n, i) => {
+    const m = y[i];
+    if (n.nodeType !== 1) { if (n.data !== m.data) n.data = m.data; return; }
+    for (const at of [...n.attributes]) if (!m.hasAttribute(at.name)) n.removeAttribute(at.name);
+    for (const at of [...m.attributes]) if (n.getAttribute(at.name) !== at.value) n.setAttribute(at.name, at.value);
+    morph(n, m);
+  });
+}
+const put = (box, html) => { const t = document.createElement('template'); t.innerHTML = html; morph(box, t.content); };
+
+const runsOf = () => ((state.index && state.index.runs) || []).filter((r) => D && r.intake === D.name);
+const viewed = () => runsOf().find((r) => r.id === state.runId) || null;
+/** この職場の Run。職場の側では一番新しい物、Run・課題の側では見ている物 */
+const theRun = () => (on() ? runsOf().sort((a, b) => b.mtime - a.mtime)[0] : viewed()) || null;
+const has = (id) => runsOf().some((r) => r.id === id);
+/** 道を出すのは、資料から作る面と、そうして作った職場の Run・課題の面 */
+const flow = () => on() || (state.mode !== 'compare' && !!viewed());
+const busy = () => !!(state.job && state.job.status === 'running') || state.starting;
+const jobOf = (kind, run) => { const j = state.job; return j && j.status === 'running' && j.kind === kind && run && j.run_id === run.id ? j : null; };
+/** Run から直接開いた時も、その職場の中身を読んでおく */
+let syncing = '';
+function sync() {
+  if (on() || state.mode === 'compare') return;
+  const r = kit.runEntry(state.runId), name = r && r.intake;
+  if (!name || (D && D.name === name) || syncing === name || !rowOf(name)) return;
+  syncing = name; state.intake = name; V = fresh(); D = null;
+  load(name).catch(fail).then(() => { syncing = ''; redraw(); });
+}
+let loadingRun = '';
+/** 記録の中身。まだ手元に無ければ、読んで描き直す */
+function recordOf(run) {
+  const rv = run && kit.runCache.get(run.id);
+  if (run && !rv && loadingRun !== run.id) { loadingRun = run.id; kit.loadRun(run.id).then(() => { loadingRun = ''; redraw(); }, () => { loadingRun = ''; }); }
+  return rv || null;
 }
 
-/** 足: 送る前の件数・大きさ・送り先 → 読んでいる間の進み → 止めた後の続きから */
-function renderFoot(v) {
-  const f = $('wFoot'), go = (label, can) => '<button type="button" class="btn-primary" data-k="go" data-act="start"' + (can ? '' : ' disabled') + '>' + ic('i-play') + label + '</button>';
-  const busy = state.job && state.job.status === 'running'; // ほかの Run・分析が走っている間は、始められない
-  const prog = (n, all, cls) => '<span class="g" data-n>' + n + ' / ' + all + '</span><span class="prog' + cls + '"><i style="transform:scaleX(' + (all ? n / all : 0).toFixed(3) + ')"></i></span>';
-  let key = '', h = '', n = 0, all = 0;
-  if (sending) {
-    [n, all] = [sending.done, sending.total]; key = 'send|' + all;
-    h = prog(n, all, '');
-  } else if (running()) {
-    const j = job(), build = D.stage === 'build';
-    [n, all] = [D.read.length, D.total]; key = ['run', all, build, !!j, !!(j && j.stopping)].join('|');
-    h = prog(n, all, build ? ' build' : '') + (build ? '<span class="g">' + si('i-world', '') + '職場</span>' : '') + (j ? '<button type="button" class="btn" data-k="stop" data-act="stop" aria-disabled="' + !!j.stopping + '">' + ic('i-stop') + '止める</button>' : '');
-  } else if (D && (D.state === 'stopped' || D.state === 'failed') && !isLack()) {
-    [n, all] = [D.read.length, D.total];
-    h = (D.error ? '<span class="g err" title="' + esc(D.error.message) + '">' + si('i-err', 'c-over') + '<span>' + esc(D.error.code === 'no_answer' ? toName(D.to) + ' から返事が来ない' : D.error.message) + '</span></span>' : '') + prog(n, all, '') + go('続きから', !busy);
-  } else if (v === 'src' || (D && D.state === 'ready' && v === 'say')) {
-    if (!D || D.state !== 'done' || pending().length) {
-      const g = D ? (pending().length ? pending() : readable()) : [], b = badCount(), doc = '<span class="d">' + si('i-doc', '') + '</span>';
-      h = '<span class="g">' + si('i-doc', '') + g.length + ' 件 · ' + sizeOf(g.reduce((x, s) => x + s.chars, 0)) + '</span><span class="pipe' + (g.length ? ' run' : '') + '" aria-hidden="true"><svg class="ln" viewBox="0 0 88 20" aria-hidden="true"><path d="M2 10h82M78 4.5l6 5.500-6 5.500"/></svg>' + (g.length ? doc + doc + doc : '') + '</span>' +
-        (D && D.to ? '<span class="g" title="' + esc(D.to) + '">' + si('i-server', '') + esc(toName(D.to)) + '</span>' : '') +
-        (b && v === 'src' ? '<button type="button" class="chip" data-k="bad" data-act="bad" aria-pressed="' + V.bad + '">' + si('i-warn', 'c-over') + '読めない ' + b + '</button>' : '') + '<span class="sp"></span>' + (edited() ? '' : go('始める', g.length && !busy));
-      if (edited()) h = '';
+/** 1 日の終わり方。最後まで・AI の回数の上限で途中まで・人が止めた・失敗した */
+const END = { done: ['i-ok', 'c-ok', '終わった'], cut: ['i-warn', 'c-hot', '止まった'], stopped: ['i-stop', '', '止めた'], failed: ['i-err', 'c-over', '失敗した'] };
+const endOf = (why) => (/^(stop_time|quiescent|stop_condition|checkpoint_done)/.test(why) ? 'done' : /^limit/.test(why) ? 'cut' : why === 'aborted' ? 'stopped' : 'failed');
+/** 試行が動かした 1 日の番号。1 日だけの Run も、何日かをまとめた Run（試行 1 つが 1 日）もある */
+function dayNo(run, t) {
+  const days = D.place.days, name = (t.run_meta && t.run_meta.scenario) || run.scenario, i = days.findIndex((d) => d.name === name);
+  return i >= 0 ? i + 1 : days.length > 1 ? t.trial : 1;
+}
+/** 作り直した・直した後の職場には、前の Run の結果を重ねない */
+const stale = (run) => on() && Math.max((rowOf(D.name) || {}).updated || 0, touched.get(D.name) || 0) > run.mtime;
+/** 1 回の試行が、どこまで動いたか */
+function endAt(run, t, from, to) {
+  const meta = t.run_meta || {}, cut = (t.metrics && t.metrics.cut) || null, x = { trial: t.trial, state: 'live', at: from, people: [], missed: cut ? cut.missed.filter((m) => m.kind === 'mail').length : 0 };
+  if (meta.stop_reason) { x.state = endOf(meta.stop_reason); x.at = x.state === 'done' ? to : Number.isFinite(meta.virtual_end_ms) ? Math.min(to, meta.virtual_end_ms) : null; }
+  else if (!run.running) { x.state = run.stopped ? 'stopped' : 'failed'; x.at = null; }
+  else if (run.id === state.runId && t.trial === state.trial && kit.curTrial()) x.at = Math.max(from, Math.min(to, kit.curTrial().last));
+  if (cut && x.state === 'done') { x.state = 'cut'; x.people = cut.people; } // 1 日は終わりまで動いたが、先に止まった人が居る
+  x.sort = x.people.length ? parseTc(x.people[0].at) : x.at || from;
+  return x;
+}
+/** 1 日ごとの、どこまで動かしたか。同じ 1 日を何回か動かした Run は、一番手前で止まった回を出す */
+function daysOf(run) {
+  return D.place.days.map((d, i) => {
+    const from = parseTc(d.start), to = parseTc(d.stop.at), jobs = (d.goals || []).map((g) => g.name);
+    const x = { n: i + 1, from, to, name: jobs[0] || d.name, more: jobs.length - 1, mails: d.events.filter((e) => e.action.kind === 'mail').map((e) => parseTc(e.at)), state: 'before', at: from, people: [], missed: 0, run: null, trial: 0 };
+    for (const r of [run, ...runsOf().filter((r) => r !== run && r.scenario === d.name)]) {
+      if (!r || stale(r)) continue;
+      const rv = recordOf(r);
+      if (!rv && r.scenario === d.name) break; // 読んでいる間
+      const ends = ((rv && rv.trials) || []).filter((t) => dayNo(r, t) === x.n).map((t) => endAt(r, t, from, to)).sort((a, b) => a.sort - b.sort);
+      if (!ends.length) continue;
+      const live = ends.filter((e) => e.state === 'live');
+      return { ...x, ...(live.find((e) => e.trial === state.trial) || live[0] || ends.find((e) => e.state !== 'done') || ends[0]), run: r, times: ends.length, whole: ends.some((e) => e.state === 'done' || e.state === 'cut') };
     }
+    return x;
+  });
+}
+/** いま見ている試行の 1 日 */
+const dayNow = (days) => { const r = viewed(), rv = r && kit.runCache.get(r.id), t = rv && rv.trials.find((q) => q.trial === state.trial); return t ? days.find((x) => x.n === dayNo(r, t)) : null; };
+/** 見ている 1 日を動かしたのが 1 回だけか。何回かあれば、試行の切り替えを出す */
+const once = () => { const x = D && D.place ? dayNow(daysOf(viewed())) : null; return !x || !(x.times > 1); };
+/** 課題を探し終えた Run。判定できなかった試行があれば、まだ */
+function found(run) {
+  if (!run || !run.analyzed) return false;
+  const rv = recordOf(run), j = rv && rv.judge;
+  return !rv || !!(rv.analysis && rv.analysis.issues && !(j && ((j.llm && j.llm.error) || (j.trials || []).some((t) => t.status === 'failed' || (t.llm && t.llm.error)))));
+}
+const nameOf = (id) => ((D.place.world.actors.find((a) => a.id === id) || {}).name || id);
+const stopWord = (x) => (x.people.length === 1 ? esc(nameOf(x.people[0].actor)) + ' <b class="tnum">' + esc(x.people[0].at) + '</b> で止まった' : x.people.length ? x.people.length + ' 人が止まった' : (x.state === 'done' || x.at == null ? '' : '<b class="tnum">' + fmtM(x.at) + '</b> で') + END[x.state][2]);
+const share = (x) => (x.at == null ? 0 : Math.max(0, Math.min(1, (x.at - x.from) / (x.to - x.from))));
+function stateHtml(x) {
+  if (x.state === 'before') return 'まだ動かしていない';
+  if (x.state === 'live') return '<b class="tnum">' + fmtM(x.at) + '</b>';
+  return si(END[x.state][0], END[x.state][1]) + '<span>' + stopWord(x) + '</span>' + (x.missed ? '<span class="ms">' + si('i-mail', '') + '届いていない ' + x.missed + '</span>' : '');
+}
+/** 帯が入らない所では、1 つにたたむ。気にする 1 日（まだの日・止まった日）があれば、それを出す */
+function foldHtml(days) {
+  const w = ['live', 'before', 'failed', 'stopped', 'cut', 'done'].find((s) => days.some((x) => x.state === s)), of = days.filter((x) => x.state === w), x = { ...of[0], missed: 0 };
+  return '<button type="button" class="dy fold is-' + w + '" data-day="' + x.n + '" data-k="d-' + x.n + '"><span class="st">' + (of.length === 1 || w === 'before' || w === 'done' ? stateHtml(x) : si(END[w][0], END[w][1]) + '<span>' + END[w][2] + '</span>') + (days.length > 1 && w !== 'done' ? '<span class="tnum">' + of.length + ' / ' + days.length + (small() ? '' : ' 日') + '</span>' : '') + '</span></button>';
+}
+function bandHtml(x, cur, many) {
+  const tag = many ? 'button' : 'div';
+  return '<' + tag + (many ? ' type="button" data-day="' + x.n + '" data-k="d-' + x.n + '" aria-pressed="' + cur + '"' : '') + ' class="dy is-' + x.state + '"><span class="dh"><span class="nm" title="' + esc(x.name) + '">' + esc(x.name) + '</span>' + (x.more > 0 ? '<span class="mo">ほか ' + x.more + '</span>' : '') + '<span class="st">' + stateHtml(x) + '</span></span>' +
+    '<span class="dl2"><span class="tnum">' + fmtM(x.from) + '</span><span class="tr"><i style="transform:scaleX(' + share(x).toFixed(3) + ')"></i>' + x.mails.map((m) => '<span class="mt' + (x.state !== 'before' && x.at != null && m <= x.at ? ' in' : x.missed ? ' no' : '') + '" style="left:' + (((m - x.from) / (x.to - x.from)) * 100).toFixed(1) + '%"></span>').join('') + '</span><span class="tnum">' + fmtM(x.to) + '</span></span></' + tag + '>';
+}
+const forText = (ms) => '約 ' + (ms < MIN ? '1 分' : minTxt(Math.round(ms / MIN)));
+
+/* ---- 道 ---- */
+const stepNow = () => (on() ? { empty: 'src', lack: 'place' }[viewOf()] || viewOf() : state.mode === 'analyze' ? 'list' : 'run');
+function runMark(run) {
+  const tight = innerWidth < 1060;
+  if ($('wFoot').classList.contains('top')) return ''; // すぐ右に、同じことが出ている
+  if (!run || !D.place) return '';
+  const days = daysOf(run), ran = days.filter((x) => x.run === run), bad = ran.find((x) => x.state !== 'done');
+  if (!ran.length || ran.some((x) => x.state === 'live')) return '';
+  if (!bad) return si('i-ok', 'c-ok', '終わった');
+  return si(END[bad.state][0], END[bad.state][1], END[bad.state][2]) + '<span class="tnum">' + (ran.length === 1 && bad.people.length ? bad.people.length + ' 人' : ran.length === 1 ? (bad.at == null ? (tight ? '' : END[bad.state][2]) : fmtM(bad.at) + (tight ? '' : ' まで')) : (tight ? '' : END[bad.state][2] + ' ') + ran.filter((x) => x.state === bad.state).length + ' / ' + ran.length) + '</span>';
+}
+function renderHead(v, m) {
+  const h = $('wHead'), show = flow();
+  h.hidden = !show;
+  if (!show) return;
+  const chipsOn = on() && (v === 'say' || v === 'place'), marks = !chipsOn ? [] : m ? m.marks : D.claims.map(markOf), count = (k) => marks.filter((x) => x === k).length;
+  const chips = chipsOn ? '<div class="chips">' + ['f', 'g', 'u', 'p'].filter((k) => k !== 'p' || count('p')).map((k) => '<button type="button" class="chip" data-k="m-' + k + '" data-mark="' + k + '" aria-pressed="' + (V.mark === k) + '">' + mk(k) + MARK[k][1] + ' ' + count(k) + '</button>').join('') + '</div>' : '';
+  const run = D && theRun(), rv = run && recordOf(run), list = found(run) && rv ? rv.analysis.issues.issues.length : null, cur = stepNow(), n = D ? D.sources.length : 0;
+  const steps = [
+    ['src', 'i-folder', '資料', n || '', true],
+    ['say', 'i-eye', '言えること', D && D.claims.length ? D.claims.length : '', !!D && !draft() && (D.claims.length > 0 || D.state !== 'ready')],
+    ['place', 'i-world', '職場を直す', '', !!D && (!!D.place || isLack())],
+    ['run', 'i-play', 'Run', D ? runMark(run) : '', !!run],
+    ['list', 'k-find', '課題', list == null ? '' : list, list != null],
+  ];
+  put(h, '<div class="seg path" role="tablist">' + steps.map(([t, i, l, more, ok], x) => (x ? '<svg class="si nx" aria-hidden="true"><use href="#i-chev"/></svg>' : '') + '<button type="button" role="tab" data-k="t-' + t + '" data-wtab="' + t + '" aria-selected="' + (cur === t) + '" aria-label="' + l + (typeof more === 'number' ? ' ' + more : '') + '"' + (ok ? '' : ' disabled') + '>' + si(i, '') + '<span class="tx">' + l + '</span>' + (more === '' ? '' : '<span class="mo tnum">' + more + '</span>') + '</button>').join('') + '</div>' + (chips ? '<span class="sp"></span>' + chips : ''));
+}
+function goStep(t) {
+  const run = theRun();
+  if (t === 'run' || t === 'list') {
+    const mode = t === 'run' ? 'studio' : 'analyze';
+    if (!run) return;
+    if (state.runId !== run.id) { state.main = 'run'; state.mode = mode; void kit.openRun(run.id, mode); } else { state.main = 'run'; kit.setMode(mode); }
+  } else {
+    kit.stopPlaying();
+    Object.assign(state, { mode: 'studio', main: 'intake' });
+    Object.assign(V, { tab: t, src: null, mark: 'all' }); state.open.studio = false; state.sel.studio = null;
+    choose(); redraw();
   }
-  key = key || h;
+  focusOn('t-' + t);
+}
+function goDay(n) {
+  const run = theRun(), x = daysOf(run)[n - 1];
+  if (on() || !x.trial) { V.day = n - 1; V.first = true; goStep('place'); }
+  else if (x.run === run) { if (state.mode !== 'studio') kit.setMode('studio'); kit.pickTrial(x.trial); }
+  else { state.want = x.trial; void kit.openRun(x.run.id, 'studio'); }
+  focusOn('d-' + n);
+}
+
+/* ---- 足 ---- */
+const mainBtn = (icon, label, act, can, cls) => '<button type="button" class="' + (cls || 'btn-primary') + '" data-k="main" data-act="' + act + '" aria-disabled="' + !can + '">' + ic(icon) + label + '</button>';
+const barHtml = (n, all, build) => '<span class="prog' + (build ? ' build' : '') + '"><i style="transform:scaleX(' + (all ? n / all : 0).toFixed(3) + ')"></i></span>';
+/** 送る物から、押すボタンまでを 1 本の矢印でつなぐ */
+const wire = (icon, live) => '<span class="send' + (live ? ' run' : '') + '" aria-hidden="true"><i></i>' + (live ? [0, 1, 2].map(() => '<span class="d">' + si(icon, '') + '</span>').join('') : '') + '<svg viewBox="0 0 8 12"><path d="M1.500 1l5 5-5 5"/></svg></span>';
+function readFoot(v) {
+  if (sending) return '<span class="g tnum">' + si('i-doc', '') + sending.done + ' / ' + sending.total + '</span>' + barHtml(sending.done, sending.total);
+  if (running()) {
+    const j = job(), build = D.stage === 'build';
+    return '<span class="g tnum">' + (build ? si('i-world', '') + '職場を作る' : si('i-eye', '') + '読み取り ' + D.read.length + ' / ' + D.total) + '</span>' + barHtml(D.read.length, D.total, build) + (j || state.starting ? mainBtn('i-stop', '止める', 'stop', !!j && !j.stopping, 'btn') : '');
+  }
+  if (D && (D.state === 'stopped' || D.state === 'failed') && !isLack()) {
+    return (D.error ? '<span class="g err" title="' + esc(D.error.message) + '">' + si('i-err', 'c-over') + '<span>' + esc(D.error.code === 'no_answer' ? toName(D.to) + ' から返事が来ない' : D.error.message) + '</span></span>' : '') + '<span class="g tnum">' + si('i-eye', '') + '読み取り ' + D.read.length + ' / ' + D.total + '</span>' + barHtml(D.read.length, D.total) + mainBtn('i-eye', '続きから読み取る', 'start', !busy());
+  }
+  if ((v === 'src' || (D && D.state === 'ready' && v === 'say')) && (!D || D.state !== 'done' || pending().length) && !edited()) {
+    const g = D ? (pending().length ? pending() : readable()) : [], b = badCount();
+    return (b && v === 'src' ? '<button type="button" class="chip" data-k="bad" data-act="bad" aria-pressed="' + V.bad + '">' + si('i-warn', 'c-over') + '読めない ' + b + '</button>' : '') + '<span class="g tnum">' + si('i-doc', '') + g.length + ' 件 · ' + sizeOf(g.reduce((x, s) => x + s.chars, 0)) + '</span>' + wire('i-doc', g.length > 0) + mainBtn('i-eye', esc(toName(D && D.to)) + ' に送って読み取る', 'start', g.length > 0 && !busy());
+  }
+  return null;
+}
+function placeFoot() {
+  if (!V.llm) { V.llm = true; state.llm = 'claude'; } // 資料から作った職場には、台本が無い
+  const run = theRun(), days = daysOf(run), step = stepNow(), now = on() ? { n: V.day + 1 } : step === 'list' ? null : dayNow(days);
+  const next = nextHtml(run, days, step), room = innerWidth - 110 - (next ? 470 : 190), top = !next && innerWidth >= 1240, fold = step === 'list' && (small() || (top && days.length > 1) || days.length * 190 > room);
+  return '<div class="days' + (fold ? ' one' : '') + '" style="--n:' + days.length + '">' + (fold ? foldHtml(days) : days.map((x) => bandHtml(x, !!now && x.n === now.n, days.length > 1)).join('')) + '</div><div class="acts">' + next + '</div>';
+}
+const TODO = ['before', 'stopped', 'failed'];
+/** 次にすること。青いボタンは、いつも 1 つ */
+function nextHtml(run, days, step) {
+  const j = state.job, live = jobOf('run', run) || (j && j.status === 'running' && j.kind === 'run' && j.intake === D.name && !has(j.run_id) ? j : null); // 記録ができるまでは、一覧の Run からは引けない
+  if (live) return mainBtn('i-stop', '止める', 'stop', !live.stopping, 'btn');
+  if (jobOf('analyze', run)) return '<span class="g">' + si('k-find', '') + '課題を探している</span>' + barHtml(1, 1, true);
+  const todo = days.some((x) => TODO.includes(x.state));
+  if (step !== 'place' || !todo) {
+    if (run && !found(run) && !run.stopped && days.some((x) => x.run === run && x.whole)) return mainBtn('k-find', '課題を探す', 'find', !busy());
+    if (!todo && found(run) && step !== 'place') return step === 'list' ? '' : mainBtn('k-find', '課題を見る', 'list', true);
+  }
+  const ms = busy() ? null : kit.usualWall();
+  return (ms ? '<span class="g tnum">' + si('i-wait', '', '目安の時間') + forText(ms) + '</span>' : '') +
+    '<span class="set"><button type="button" class="pill mono" data-k="llm" data-act="llm" title="Actor の LLM">' + state.llm + '</button><button type="button" class="pill tnum" data-k="n" data-act="n" title="試行回数（1 / 2 / 3 / 5）">N=' + state.n + '</button></span>' + mainBtn('i-play', 'Run', 'run', !busy());
+}
+function renderFoot() {
+  const f = $('wFoot'), v = on() ? viewOf() : null, held = f.contains(document.activeElement);
+  let h = '';
+  if (flow() && v !== 'empty' && v !== 'lack') { h = on() ? readFoot(v) : null; if (h === null) h = D && D.place ? placeFoot() : ''; }
+  if (sending) h = readFoot(v);
   f.hidden = !h;
-  // 中身が同じ形なら、数だけを替える（矢印の動きと棒の伸びを途切れさせない）
-  if (key !== f._k) {
-    // 「止める」と「続きから」が入れ替わっても、キーボードの居場所は足に残す
-    const held = f.contains(document.activeElement);
-    f.innerHTML = h; f._k = key;
-    const b = held && f.querySelector('[data-k="stop"], [data-k="go"]');
-    if (b) b.focus({ preventScroll: true });
-  } else if (f.querySelector('[data-n]')) {
-    f.querySelector('[data-n]').textContent = n + ' / ' + all;
-    f.querySelector('.prog i').style.transform = 'scaleX(' + (all ? n / all : 0).toFixed(3) + ')';
-  }
-  const live = running() ? D.read.length + ' / ' + D.total : '';
+  // 課題の一覧では、一覧の高さを使わない所へ。広ければ道の行の右、次にすることがある時と狭い時は一番下の行
+  const list = !!h && !on() && stepNow() === 'list', act = /data-k="main"|課題を探している/.test(h), top = list && !act && innerWidth >= 1240;
+  f.classList.toggle('top', top);
+  f.classList.toggle('bar', list && !top && !(small() && /data-k="main"/.test(h)));
+  const main = () => f.querySelector('[data-k="main"]'), was = main() && main().dataset.act;
+  put(f, h);
+  // 入れ替わった直後の押しは、前のボタンへの続き（二度押し）なので効かせない
+  if (!main()) f._at = 0; else if (was && was !== main().dataset.act) f._at = performance.now();
+  if (held && !f.contains(document.activeElement)) { if (main()) main().focus({ preventScroll: true }); else focusOn('t-' + stepNow()); }
+  const live = running() ? '読み取り ' + D.read.length + ' / ' + D.total : D && D.place && flow() ? [...f.querySelectorAll('.dy .st')].map((n) => n.textContent).join('、') : '';
   if ($('live').textContent !== live) $('live').textContent = live;
 }
+const again = () => performance.now() - ($('wFoot')._at || -Infinity) < 600;
+const FLOW_ACTS = {
+  run: () => {
+    const days = daysOf(theRun());
+    // 職場では開いている 1 日を、Run と課題の側では、まだ終わっていない 1 日を先に
+    if (!on()) V.day = (days.find((x) => TODO.includes(x.state)) || dayNow(days) || days[0]).n - 1;
+    choose();
+    state.shown = null;
+    kit.doRun();
+    redraw();
+  },
+  find: () => { void kit.startJob('/analyze', { run: theRun().id, specs: 'none' }); },
+  list: () => goStep('list'),
+  llm: () => { state.llm = state.llm === 'scripted' ? 'claude' : 'scripted'; redraw(); },
+  n: () => { const s = [1, 2, 3, 5]; state.n = s[(s.indexOf(state.n) + 1) % s.length]; redraw(); },
+};
+
+/** 届かなかった出来事。止まった 1 日の cut から */
+function unsent() {
+  const rv = kit.runCache.get(state.runId), t = rv && rv.trials.find((x) => x.trial === state.trial), cut = t && t.metrics && t.metrics.cut;
+  return cut ? cut.missed.map((m) => ({ t: parseTc(m.at), label: m.subject || '', w: m.kind === 'mail' ? '届いていない' : '起きていない', i: m.kind === 'mail' ? 'i-mail' : 'i-wait' })) : [];
+}
+/** 止まった先に置く物。止まった理由と、届かなかった連絡 */
+function afterEnd(tm, pxOf, W, top) {
+  const why = endOf(tm.meta.stop_reason || ''), n = tm.meta.llm_calls, rows = [];
+  const items = [{ x: pxOf(tm.last) + 14, i: END[why][0], c: END[why][1], h: why === 'cut' && /llm_calls/.test(tm.meta.stop_reason) ? '上限 AI ' + n + ' 回' : END[why][2], w: 120 }, ...unsent().map((e) => ({ x: pxOf(e.t), i: e.i, c: 'c-hot', h: '<span class="tnum">' + fmtM(e.t) + '</span> ' + e.w, w: 150, tip: e.label, m: true }))];
+  return '<div class="gone" style="left:' + pxOf(tm.last).toFixed(1) + 'px" aria-hidden="true"></div>' + items.map((q) => {
+    const l = q.m && W - q.x < q.w, a = l ? q.x - q.w : q.x, b = a + q.w;
+    let k = rows.findIndex((r) => r.every(([s, e]) => b <= s || a >= e));
+    if (k < 0) k = rows.push([]) - 1;
+    rows[k].push([a, b]);
+    return '<div class="unsent' + (l ? ' l' : '') + '" style="left:' + q.x.toFixed(1) + 'px;top:' + (top + k * 22) + 'px"' + (q.tip ? ' title="' + esc(q.tip) + '"' : '') + '>' + si(q.i, q.c) + '<span>' + q.h + '</span></div>';
+  }).join('');
+}
+function chrome() { const v = on() ? viewOf() : null; renderFoot(); renderHead(v, v === 'place' ? placeModel() : null); }
 
 /* ================= 言えること ================= */
 const srcById = (id) => D.sources.find((s) => s.id === id);
@@ -231,7 +434,7 @@ const hitsRedo = (x) => (x.paths || []).some((p) => V.redo.includes(p));
 function clockSelect(f, k) {
   const now = parseTc(f.value), list = new Set([now]), m = placeModel();
   for (let t = Math.ceil((now - 3 * HOUR) / (15 * MIN)) * 15 * MIN; t <= now + 3 * HOUR; t += 15 * MIN) if (t >= 0 && t < 24 * HOUR && fits(f.path, t, m)) list.add(t);
-  return '<span class="sel-wrap"><select data-k="' + k + '" data-fix="' + esc(f.path) + '" aria-label="' + esc(f.label) + '">' + [...list].sort((a, b) => a - b).map((t) => '<option value="' + fmtM(t) + '"' + (t === now ? ' selected' : '') + '>' + fmtM(t) + '</option>').join('') + '</select>' + ic('i-chev') + '</span>';
+  return '<span class="sel-wrap clk">' + ic('k-effort') + '<select data-k="' + k + '" data-fix="' + esc(f.path) + '" aria-label="' + esc(f.label) + '">' + [...list].sort((a, b) => a - b).map((t) => '<option value="' + fmtM(t) + '"' + (t === now ? ' selected' : '') + '>' + fmtM(t) + '</option>').join('') + '</select>' + ic('i-chev') + '</span>';
 }
 /** 1 日の外に出る時刻は、選べる中に入れない */
 function fits(p, t, m) {
@@ -447,7 +650,7 @@ async function start() {
   redraw();
   await kit.startJob(at(state.intake, '/start'), {});
   if (!state.job) await load(state.intake).catch(fail);
-  redraw(); focusOn('stop');
+  redraw(); focusOn('main');
 }
 /** 入れる。1 つずつ送り、断られた物は理由と一緒に残す */
 function add(files, replace) {
@@ -473,7 +676,7 @@ async function send(list, replace) {
         if (r && r.ok) V.refused = V.refused.filter((x) => x.title !== f.path); else refuse(f.path, r ? (told || {}).error || 'HTTP ' + r.status : '読めなかった');
       }
       sending.done++;
-      renderFoot('src');
+      renderFoot();
     }
   }));
   // 直した物を入れたら、読めなかった方は外す
@@ -488,7 +691,7 @@ async function send(list, replace) {
 async function edit(what, body) {
   try {
     const d = await api(at(state.intake, '/' + what), body);
-    D = d; yaml = null; state.jobMsg = null;
+    D = d; yaml = null; state.jobMsg = null; touched.set(D.name, Date.now());
     if (d.claim && state.sel.studio) state.sel.studio = { kind: 'intake', id: 'claim:' + d.claim };
     await kit.loadIndex();
   } catch (e) { fail(e); }
@@ -508,16 +711,18 @@ const input = (dir) => { const el = document.createElement('input'); el.type = '
 const beside = (p) => (p && p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : '');
 const pickFiles = input(false), pickFolder = input(true);
 const ACTS = {
+  ...FLOW_ACTS,
   files: () => { V.replace = null; pickFiles.click(); },
   folder: () => { V.replace = null; pickFolder.click(); },
   start,
-  stop: () => { const j = job(); if (j) kit.stopJob(j); },
+  stop: () => { if (state.job) kit.stopJob(state.job); },
   bad: () => { V.bad = !V.bad; redraw(); },
 };
 function onClick(e) {
   const b = e.target.closest('button');
   if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return;
   const d = b.dataset;
+  if (d.k === 'main' && again()) return;
   if (d.act && ACTS[d.act]) ACTS[d.act]();
   else if (d.del) edit('remove', { title: d.del }).then(() => { if (!badCount()) V.bad = false; redraw(); focusOn('pf'); });
   else if (d.unrefuse) { V.refused = V.refused.filter((r) => r.title !== d.unrefuse); if (!badCount()) V.bad = false; redraw(); focusOn('pf'); }
@@ -530,9 +735,11 @@ function onClick(e) {
   else if (d.unvalue) setValue(d.unvalue, V.before[d.unvalue], true);
   else if (d.say) pick(d.say);
   else if (d.mark) { V.mark = V.mark === d.mark ? 'all' : d.mark; redraw(); }
-  else if (d.wtab) { V.tab = d.wtab; V.src = null; V.mark = 'all'; state.open.studio = false; redraw(); }
+  else if (d.wtab) goStep(d.wtab);
+  else if (d.day) goDay(Number(d.day));
 }
-$('viewIntake').addEventListener('click', onClick);
+for (const id of ['viewIntake', 'wHead', 'wFoot']) $(id).addEventListener('click', onClick);
+$('wFoot').addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }); // 押したままで、入れ替わった次の物まで押さない
 $('drBody').addEventListener('click', (e) => { if ($('drBody')._own) onClick(e); });
 $('drBody').addEventListener('submit', (e) => {
   const f = e.target, v = f.querySelector('input').value.trim();
@@ -568,7 +775,7 @@ async function filesOf(x, dir) {
 }
 
 return {
-  on, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf, mk, quote,
+  on, flow, has, sync, chrome, afterEnd, once, open, blank, follow, render, renderDrawer, toggle, close, title, titleOf, idOf, mk, quote,
   /** 引き出しのタブ。自分の物なら true */
   tab(t) { if (!$('drBody')._own) return false; V.drTab = t; redraw(); return true; },
   canInspect: () => !!D && (D.claims.length > 0 || !!D.place),

@@ -137,6 +137,12 @@
   <!-- ===== Main surface ===== -->
   <main class="main">
 
+    <!-- 道: 資料 › 言えること › 職場 › Run › 課題（intake.js） -->
+    <div class="w-head" id="wHead" hidden></div>
+    <!-- 足: 1 日がどこまで進んだかと、次にすること。長い中身を通らずに Tab で届くよう、道のすぐ後に置く（見た目は下） -->
+    <div class="w-foot" id="wFoot" hidden></div>
+
+    <div class="views">
     <!-- Studio -->
     <section class="view on" id="viewStudio">
       <div class="trace" id="trace" hidden></div>
@@ -150,9 +156,7 @@
 
     <!-- 資料を入れる → 読み取り → 職場 → 直す（intake.js） -->
     <section class="view" id="viewIntake">
-      <div class="w-head" id="wHead" hidden></div>
       <div class="w-body" id="wBody"></div>
-      <div class="w-foot" id="wFoot" hidden></div>
       <div class="sr" id="live" aria-live="polite"></div>
     </section>
 
@@ -175,6 +179,7 @@
         </div>
       </div>
     </section>
+    </div>
   </main>
 
   <!-- ===== Bottom drawer ===== -->

@@ -660,13 +660,14 @@ async function passIntake(theme) {
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   try {
     // ---------- 入れる ----------
+    page.on("filechooser", () => {}); // ファイルを選ぶ窓を、押す前から受け止めておく
     await page.waitForSelector(".put.big");
     eq("何も無いときは、入れる所だけを出し、Run は押せない", [await count("#wFoot:not([hidden])"), await count("#btnNew:not([hidden])"), await page.locator("#btnRun").isDisabled()], [0, 0, true]);
     await key("pf").focus();
     const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.keyboard.press("Enter")]);
     await chooser.setFiles([...samples, made("打ち合わせ.m4a")]);
     await rows(5);
-    check("入れると、件数・字数・送り先が出る", /^4 件 · [\d,]+ 字/.test(await text("#wFoot .g")) && (await text("#wFoot")).includes("Claude"), await text("#wFoot"));
+    check("入れると、件数・字数・送り先が出る", /^4 件 · [\d,]+ 字/.test(await text("#wFoot .g")) && (await text('[data-k="main"]')) === "Claude に送って読み取る", await text("#wFoot"));
     check("読めない物は、理由と一緒に一番上に出る", (await page.locator("#wSrc .s-row").first().getAttribute("class")).includes("bad") && (await text("#wSrc .s-row .why")).length > 0);
     await key("bad").click();
     eq("読めない物だけに絞れる", await count("#wSrc .s-row"), 1);
@@ -690,30 +691,36 @@ async function passIntake(theme) {
 
     // ---------- 読む・止める・続きから ----------
     ai.allow.read = 2;
-    await key("go").focus();
+    const road = () => page.locator("#wHead .path [data-wtab]").evaluateAll((l) => l.map((e) => (e.disabled ? "-" : "") + e.dataset.wtab + (e.getAttribute("aria-selected") === "true" ? "*" : "")).join(" "));
+    eq("道は 5 つで、まだ行けない所は押せない", await road(), "src* -say -place -run -list");
+    await key("main").focus();
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.querySelectorAll("#wBelt .tile.done").length === 2);
-    eq("読んでいる間は、進みと言えることが増え、フォーカスは「止める」にある", [await text("#wFoot [data-n]"), (await count("#wSays .y-row")) > 0, await focused()], ["2 / 4", true, "stop"]);
+    eq("読んでいる間は、進みと言えることが増え、フォーカスは「止める」にある", [await text("#wFoot .g"), (await count("#wSays .y-row")) > 0, await focused(), await text('[data-k="main"]')], ["読み取り 2 / 4", true, "main", "止める"]);
     eq("読んでいる間は、一覧に進みが付き、入れる所を出さない", [await count("#listWorlds .item .bar"), await count(".put")], [1, 0]);
     await shot("reading");
+    await page.waitForTimeout(SWAP);
     await page.keyboard.press("Enter");
-    await key("go").waitFor();
-    eq("止めると、AI の呼び出しが残らず、続きから始められる", [ai.waiting(), await text("#wFoot [data-n]"), await text('[data-k="go"]')], [0, "2 / 4", "続きから"]);
-    eq("止めた後のフォーカスは「続きから」にある", await focused(), "go");
+    const MORE = "続きから読み取る", main = (t) => page.locator(`[data-k="main"]:has-text("${t}")`);
+    await main(MORE).waitFor();
+    eq("止めると、AI の呼び出しが残らず、続きから始められる", [ai.waiting(), await text("#wFoot .g")], [0, "読み取り 2 / 4"]);
+    eq("止めた後のフォーカスは「続きから読み取る」にある", await focused(), "main");
     await page.reload();
     await page.waitForSelector("#wBelt .tile.done");
-    eq("開き直しても、続きが分かる", [await count("#wBelt .tile.done"), await text("#wFoot [data-n]"), await text('[data-k="go"]')], [2, "2 / 4", "続きから"]);
+    eq("開き直しても、続きが分かる", [await count("#wBelt .tile.done"), await text("#wFoot .g"), await text('[data-k="main"]')], [2, "読み取り 2 / 4", MORE]);
     await shot("stopped");
     ai.release();
     ai.allow.build = 0;
-    await key("go").click();
+    await main(MORE).click();
     await page.waitForSelector("#wFoot .prog.build");
     eq("読み終えた資料は、送り直さない（止めた 2 件だけを送り直す）", ai.steps.filter((s) => s === "read").length, 6);
     ai.release();
 
     // ---------- 職場 ----------
     await page.waitForSelector("#wPlace .clip");
-    await page.waitForFunction(() => !document.getElementById("btnRun").disabled);
+    await main("Run").waitFor();
+    const band = () => text("#wFoot .dy .st");
+    eq("足に 1 日の帯と Run が出て、右上の Run と重ならない", [await count("#wFoot .dy"), await count("#wFoot .dy .mt"), await band(), await page.locator("#btnRun").isVisible()], [1, 2, "まだ動かしていない", false]);
     eq("職場に、人・連絡・送った人からの線・不明が出る", [await count("#wPlace .lane"), await count("#wPlace .lane > .clip"), await count("#wPlace .flow path"), await count("#wUnk .y-row")], [4, 2, 2, 1]);
     eq("人の行に、資料の中の名前が並ぶ", await page.locator("#wPlace button.th .nm").evaluateAll((l) => l.map((e) => [e.firstChild.textContent, e.querySelector(".was").textContent])), [["石田", "三浦"], ["青木", "早川"], ["上野", "沢田"], ["江口", "岡"]]);
     await key("h-ishida").click();
@@ -753,7 +760,10 @@ async function passIntake(theme) {
     await page.locator("#wFix [data-ok]").nth(1).click();
     await page.waitForFunction(() => document.querySelectorAll('#wFix [data-ok][aria-pressed="true"]').length === 2);
     check("合っていると言った物も、「確かめた」に数える", (await chips()).p >= 2);
-    eq("人が直した職場には、上書きになる「始める」と入れる所を出さない", [await count("#wFoot:not([hidden])"), await count(".put")], [0, 0]);
+    eq("人が直した職場には、上書きになる「送って読み取る」と入れる所を出さない", [await count('#wFoot [data-act="start"]'), await count(".put")], [0, 0]);
+    await key("t-src").click();
+    eq("資料の面へ戻っても、同じ", [await count('#wFoot [data-act="start"]'), await count(".put")], [0, 0]);
+    await key("t-place").click();
     await shot("fixed");
     await page.setViewportSize({ width: 360, height: 740 });
     await page.evaluate(() => { window.__studio.state.browserOpen = false; window.__studio.renderAll(); });
@@ -769,65 +779,103 @@ async function passIntake(theme) {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() => { window.__studio.state.browserOpen = true; window.__studio.renderAll(); });
 
-    // ---------- 動かす → 止める → もう一度 → 課題 ----------
-    const becomes = (w) => page.waitForFunction((w) => document.getElementById("runLabel").textContent === w, w, { timeout: 60000 });
+    // ---------- 動かす → 止める → もう一度 → 途中で止まる → 課題 ----------
     ai.allow.other = 0;
-    await page.click("#btnRun");
-    await becomes("止める");
+    await main("Run").focus();
+    await page.keyboard.press("Enter");
+    await main("止める").waitFor();
     for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
     eq("直した職場を、そのまま動かせる", ai.waiting() > 0, true);
+    await page.waitForSelector("#wFoot .dy.is-live");
+    eq("動き出すと、道が Run へ進み、足は「止める」のまま", [await road(), await focused()], ["src say place run* -list", "main"]);
+    await shot("live");
+    await page.reload();
+    await page.waitForSelector("#wFoot .dy.is-live");
+    eq("動いている間に開き直しても、その Run に戻り、止められる", [await road(), await text('[data-k="main"]')], ["src say place run* -list", "止める"]);
+    await key("main").focus();
     await page.waitForTimeout(SWAP);
-    await page.click("#btnRun");
-    await becomes("Run");
-    eq("止めると、AI の呼び出しが残らない", ai.waiting(), 0);
+    await page.keyboard.press("Enter");
+    await main("Run").waitFor({ timeout: 60000 });
+    eq("止めると、AI の呼び出しが残らず、止めた 1 日が出る", [ai.waiting(), /止めた/.test(await band()), await count("#wFoot .dy.is-stopped")], [0, true, 1]);
+    await shot("halted");
     ai.release();
     await page.waitForTimeout(SWAP);
-    await page.click("#btnRun");
-    await becomes("止める");
-    await becomes("Run");
+    await main("Run").click();
+    await main("止める").waitFor();
+    await main("課題を探す").waitFor({ timeout: 60000 });
     await page.waitForSelector("#tlBody .clip");
-    await page.click('#modeSeg [data-mode="analyze"]');
-    await page.click('#anBody [data-act="analyze"]');
+    eq("最後まで動くと、帯が伸び切り、連絡が全部届いた形になる", [await band(), await count("#wFoot .dy .mt.in"), await count("#tlBody .gone")], ["終わった", 2, 0]);
+    // 上限で止まった 1 日。記録の終わり方だけを、上限で止まった形にする
+    const runs5 = path.join(root5, "runs"), last5 = fs.readdirSync(runs5, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort().at(-1), t5 = path.join(runs5, last5, "trial-01");
+    const [meta5, mets5] = ["run_meta.json", "metrics.json"].map((f) => ({ file: path.join(t5, f), was: fs.readFileSync(path.join(t5, f), "utf8") })), half = (9 * 60 + 10) * 60000; // 直した連絡は 9:10 より前、もう 1 つは 9:20
+    fs.writeFileSync(meta5.file, JSON.stringify({ ...JSON.parse(meta5.was), stop_reason: "limit:max_llm_calls", virtual_end_ms: half, llm_calls: 600 }));
+    fs.writeFileSync(mets5.file, JSON.stringify({ ...JSON.parse(mets5.was), cut: { until: "09:10", people: [], missed: [{ id: "m1", at: "09:20", kind: "mail", to: ["ishida"], subject: "会議室の予約" }] } }));
+    await page.goto(`${srv5.url}&run=${last5}&theme=${theme}`);
+    await page.waitForSelector("#wFoot .dy.is-cut");
+    eq("途中で止まった 1 日は、時刻と、届いていない連絡の数を帯に出す", (await band()).replace(/\s+/g, " "), "09:10 で止まった 届いていない 1");
+    eq("届いていない連絡の印は、帯の本来の時刻に残る", [await count("#wFoot .dy .mt.in"), await count("#wFoot .dy .mt.no")], [1, 1]);
+    check("道の Run にも、どこで止まったかが出る", (await key("t-run").innerText()).includes("09:10 まで"), await key("t-run").innerText());
+    const after = await page.locator("#tlBody .unsent").allInnerTexts();
+    check("時間の軸の、止まった先に、理由と届いていない連絡が並ぶ", after.length === 2 && after[0].trim() === "上限 AI 600 回" && after[1].includes("09:20") && after[1].includes("届いていない"), JSON.stringify(after));
+    await shot("cut");
+    for (const f of [meta5, mets5]) fs.writeFileSync(f.file, f.was);
+    await main("課題を探す").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#wFoot .acts .prog.build");
     await page.waitForSelector("#anBody .fr-row.is", { timeout: 60000 });
-    check("動かした後の Run から、課題の一覧まで行ける", (await count("#anBody .fr-row.is")) > 0);
+    await page.waitForFunction(() => !document.querySelector("#wFoot .prog"));
+    eq("見つけ終えると、続けて課題の一覧が開く", [await road(), (await count("#anBody .fr-row.is")) > 0], ["src say place run list*", true]);
+    check("道の課題の数が、一覧の数と合う", (await key("t-list").getAttribute("aria-label")) === `課題 ${await count("#anBody .fr-row.is")}`, await key("t-list").getAttribute("aria-label"));
     const kinds = await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label")));
     check("課題に、資料に書いてあった物と、動かして分かった物の印が付く", kinds.length === (await count("#anBody .fr-row.is")) && kinds.some((k) => k === "資料に" || k === "両方"), JSON.stringify(kinds));
     await page.locator('#anBody .fr-row.is:has([aria-label="資料に"], [aria-label="両方"])').first().click();
     const told = await page.locator("#drBody .pane.src mark").allTextContents();
     check("課題を開くと、資料の元の文が出る", told.length > 0 && told.every((q) => raw.includes(q)), JSON.stringify(told));
     await shot("issues");
-    await page.click('#modeSeg [data-mode="studio"]');
-    await page.click("#listWorlds .item");
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => { window.__studio.state.browserOpen = false; window.__studio.state.open.analyze = false; window.__studio.renderAll(); });
+    const slim = [await wide()];
+    await shot("issues-narrow");
+    await key("t-run").click();
+    slim.push(await wide());
+    await shot("run-narrow");
+    eq("360 幅でも、Run と課題の面が横にはみ出さない", slim, [0, 0]);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(() => { window.__studio.state.browserOpen = true; window.__studio.renderAll(); });
+    await key("t-place").click();
     await page.waitForSelector("#wPlace .clip");
-    eq("一覧から、直した職場へ戻れる", await time.inputValue(), now);
-    eq("資料から作った職場は、台本ではなく claude で動かす", await text("#btnLlm"), "claude");
+    eq("道から、直した職場へ戻れる", await time.inputValue(), now);
+    eq("資料から作った職場は、台本ではなく claude で動かす", await text('[data-k="llm"]'), "claude");
 
     // ---------- 失敗 ----------
     await page.click("#btnNew");
     await page.waitForSelector(".put.big");
     await page.setInputFiles('[data-pick="files"]', [made("お知らせ.md", "食堂は水曜が休みです。\n")]);
     await rows(1);
-    await key("go").click();
+    await page.waitForFunction(() => document.querySelector('[data-k="main"]').getAttribute("aria-disabled") === "false");
+    await key("main").click();
     await page.waitForSelector("#wLack h1");
     eq("仕事が読み取れないときは、そう出し、資料を足せる", [await text("#wLack h1"), await count("#wBody .put")], ["仕事が 1 つも読み取れない", 1]);
     await shot("lack");
     await page.setInputFiles('[data-pick="files"]', samples);
     await rows(5);
     process.env.WORLDSIM_ANTHROPIC_BASE_URL = "http://127.0.0.1:1";
-    await key("go").click();
+    await key("main").click();
     await page.waitForSelector("#wFoot .err", { timeout: 120000 });
-    eq("AI に届かないときは、理由と「続きから」を出す", [(await text("#wFoot .err")).trim().length > 0, await text('[data-k="go"]')], [true, "続きから"]);
+    eq("AI に届かないときは、理由と「続きから読み取る」を出す", [(await text("#wFoot .err")).trim().length > 0, await text('[data-k="main"]')], [true, MORE]);
     await shot("failed");
     process.env.WORLDSIM_ANTHROPIC_BASE_URL = ai.env.WORLDSIM_ANTHROPIC_BASE_URL;
-    await key("go").click();
+    await page.waitForTimeout(SWAP);
+    await key("main").click();
     await page.waitForSelector("#wPlace .clip");
     check("届くようになれば、続きから最後まで行ける", true);
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.reload();
+    await page.goto(`${srv5.url}&theme=${theme}`);
     await page.waitForSelector("#wPlace .clip");
     eq("動きを減らす設定では、動かない", await page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running" && a.effect.getTiming().duration > 1).length), 0);
   } catch (e) {
-    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false);
+    const now = await page.evaluate(() => [document.getElementById("ctxName").innerText, document.getElementById("wFoot").innerText, document.getElementById("wBody").dataset.view]).catch(() => []);
+    check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false, now.join(" / "));
     if (shotsDir) await page.screenshot({ path: path.join(shotsDir, `intake-${theme}-FAILED.png`) }).catch(() => {});
   }
   check(`コンソールのエラー・警告・失敗した要求が 0（${theme}）`, errs.length === 0, errs.join(" / "));
@@ -944,7 +992,7 @@ async function passIssues(theme) {
     const bars = () => page.locator("#anBody .fr-row.is").evaluateAll((l) => l.map((r) => { const b = r.querySelector(".vl .wt"), v = r.querySelector(".vl"); return { w: b.offsetWidth / v.clientWidth, px: b.offsetWidth, same: getComputedStyle(b).backgroundColor === getComputedStyle(r.querySelector("svg.si")).color, name: b.getAttribute("aria-label") }; }));
     const drawn = await bars(), given = VIEW.issues.map((x) => x.weight);
     check("棒の長さは、並べるのに使った値の割合", drawn.every((b, i) => Math.abs(b.w - given[i]) < 0.02 || (b.px === 2 && given[i] < 0.02)), JSON.stringify(drawn));
-    check("棒は種類の色で、読み上げの名前がある", drawn.every((b) => b.same && b.name) && drawn[1].name === "失う分は 1 番の 82%", JSON.stringify(drawn.slice(0, 2)));
+    check("棒は種類の色で、読み上げの名前がある", drawn.every((b) => b.same && b.name) && drawn[0].name === "失う分が一番大きい" && drawn[1].name === "失う分は 1 番の約 8 割", JSON.stringify(drawn.slice(0, 2)));
     const grow = () => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running" && a.effect.target.classList.contains("wt")).length);
     await page.evaluate(() => { window.__studio.state.fresh = true; window.__studio.renderAll(); });
     eq("棒は、一覧が出るときに伸びる", await grow(), VIEW.issues.length);

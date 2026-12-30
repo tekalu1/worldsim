@@ -190,7 +190,7 @@ function buildTrial(v, run) {
   const maxT = ts.length ? Math.max(...ts) : start;
   let end = Number.isFinite(meta.virtual_end_ms) ? Math.max(meta.virtual_end_ms, maxT) : maxT;
   // 流している途中・途中で止めた試行は、予定の終わりまで枠を描く。記録があるのは last まで
-  const cut = !meta.stop_reason || meta.stop_reason === 'aborted', last = end;
+  const made = !!(runEntry(v.run) || {}).intake, stopped = made && /^(aborted|error|limit)/.test(meta.stop_reason || ''), cut = !meta.stop_reason || meta.stop_reason === 'aborted' || stopped, last = end;
   end = Math.max(end + 60000, start + 5 * 60000, cut ? parseTc(v.scenario && v.scenario.stop && v.scenario.stop.at) || 0 : 0);
 
   // 行: Environment と Actor（World の定義順 → 記録に出た順）
@@ -233,7 +233,7 @@ function buildTrial(v, run) {
       const cp = o.type === 'checkpoint_taken' || o.type === 'checkpoint_missed';
       clips.push({
         key: 'e' + o.id, kind: 'env', variant: cp ? 'checkpoint' : null, row: 'env', t: o.t, line: null, facts: [f], findings: [], order: 100000 + i,
-        label: o.type === 'event_fired' ? (o.event_id || 'event') : o.type === 'stop_condition_met' ? 'stop' : cp ? (o.id || 'checkpoint') + (o.type === 'checkpoint_missed' ? '（取れず）' : '') : o.type,
+        label: made && o.type === 'limit_exceeded' && o.limit === 'max_llm_calls' ? 'AI ' + o.llm_calls + ' 回' : o.type === 'event_fired' ? (o.event_id || 'event') : o.type === 'stop_condition_met' ? 'stop' : cp ? (o.id || 'checkpoint') + (o.type === 'checkpoint_missed' ? '（取れず）' : '') : o.type,
         icon: o.type === 'event_fired' ? 'i-event' : cp ? 'i-flag' : 'i-minus', sev: factSev(o), eventId: o.event_id || null, cpId: cp ? o.id : null,
       });
     }
@@ -323,7 +323,7 @@ function buildTrial(v, run) {
   }).filter(Boolean);
 
   return {
-    run: v.run, trial: v.trial, start, end, last: cut ? last : end, cut, rows, clips, groups, groupOf, facts, stepMap, factById: new Map(facts.map((f) => [f.o.id, f])),
+    run: v.run, trial: v.trial, start, end, last: cut ? last : end, cut, stopped, rows, clips, groups, groupOf, facts, stepMap, factById: new Map(facts.map((f) => [f.o.id, f])),
     paced: stepsL.some((s) => s.o.began < s.o.t), findings, clusterOf, shots, meta, scenario: v.scenario, steps: stepsL, tdir: v.trial,
     messages: v.messages || [], branch, restoreCheck: v.restore_check || null, checkpoints: meta.checkpoints || [], desktopOps: dops,
   };
@@ -404,6 +404,9 @@ function usualWall() {
 }
 /** 次の Run のまとまり。流している間、Run は同じ場所で「止める」になる */
 function renderNext() {
+  intake.chrome();
+  const elsewhere = jobRunning() && state.job.kind === 'run' && !!runEntry(state.job.run_id) && !intake.has(state.job.run_id);
+  document.querySelector('.next-run').hidden = intake.flow() && !elsewhere;
   const st = state.mode === 'studio', busy = runBusy(), defs = runDefs();
   const can = !busy && !jobRunning() && (st ? state.world && state.scenario : defs.worlds.length && defs.scenarios.length);
   if (busy !== state.busy) { state.busy = busy; state.swapAt = performance.now(); }
@@ -427,14 +430,14 @@ function jobProgressText(j) {
   if (!j) return '';
   const tr = (j.progress && j.progress.trials) || [];
   if (j.kind === 'run') return (j.run_id || '') + ' · ' + (tr.length ? tr.map((t) => '#' + t.trial + ' ' + t.steps + '手' + (t.done && t.stop_reason !== 'aborted' ? ' 完了' : '')).join(' · ') : '立ち上げ中');
-  if (j.kind === 'intake') { const x = state.index && state.index.intakes.find((y) => y.name === j.intake); return x ? intake.titleOf(x) + ' · ' + x.read + ' / ' + x.total : ''; }
+  if (j.kind === 'intake') { const x = state.index && state.index.intakes.find((y) => y.name === j.intake); return x ? intake.titleOf(x) + (x.read < x.total ? ' · ' + x.read + ' / ' + x.total : '') : ''; }
   return j.label || '';
 }
 
 function renderCtx() {
   const el = $('ctxName');
   const j = state.job;
-  if (j && j.status === 'running' && !(j.kind === 'intake' && intake.on() && j.intake === state.intake)) { el.innerHTML = si('i-runs', 'c-keep') + '<span class="ctx-t">' + esc(jobProgressText(j)) + '</span>'; el.title = (j.log_tail || []).join('\n'); return; }
+  if (j && j.status === 'running' && !(j.kind === 'intake' && intake.on() && j.intake === state.intake) && !(intake.flow() && (j.kind === 'analyze' ? j.run_id === state.runId : j.kind === 'intake' && j.intake === state.intake))) { el.innerHTML = si('i-runs', 'c-keep') + '<span class="ctx-t">' + esc(jobProgressText(j)) + '</span>'; el.title = (j.log_tail || []).join('\n'); return; }
   if (state.jobMsg) { el.innerHTML = si('i-err', 'c-over') + '<span class="ctx-t">' + esc(state.jobMsg.text) + '</span>'; el.title = state.jobMsg.title || ''; return; }
   el.title = '';
   if (intake.on()) { el.innerHTML = intake.title() ? '<span class="ctx-t">' + esc(intake.title()) + '</span>' : ''; return; }
@@ -867,7 +870,9 @@ function renderStudio() {
     return '<div class="lane dl">' + grid + awayHtml(day, pxOf) + html + '<div class="over">' + restHtml(day, tm.start, tm.end) + strainSvg(day, tm.start, tm.end) + upsHtml(day, tm.start, tm.end) + '</div></div>';
   }).join('');
 
-  tl.innerHTML = ruler + (tr ? marksHtml(tm, tr, pxOf) : '') + lanes + flowsHtml(tm, tr, days, pxOf, W) + '<div class="playhead"></div>';
+  // 止まった後は、レーンの面を無くし、届かなかった連絡を本来の時刻に置く
+  const gone = tm.stopped ? intake.afterEnd(tm, pxOf, W, 28 + 6 + (tr ? 34 : 0) + 14) : '';
+  tl.innerHTML = ruler + (tr ? marksHtml(tm, tr, pxOf) : '') + lanes + gone + flowsHtml(tm, tr, days, pxOf, W) + '<div class="playhead"></div>';
   tl.classList.toggle('go', state.fresh);
   if (state.fresh) flyMail(tl);
   state.fresh = false;
@@ -968,6 +973,7 @@ function renderTransport() {
     const oc = state.trace && state.trace.run === state.runId ? outcomeOf(state.trace.cluster, n) : '';
     return '<button type="button" class="tnum" role="tab" data-trial="' + n + '" aria-selected="' + (n === state.trial) + '" title="' + esc(stop ? '終わり方: ' + stop : '') + '">#' + n + (oc ? ' <span class="oc">' + OUTCOME[oc] + '</span>' : '') + '</button>';
   }).join('');
+  $('trialSeg').hidden = intake.flow() && (nums.length < 2 || (!curTrace() && intake.once()));
   $('btnSpeed').textContent = state.speed + 'x';
   $('playUse').setAttribute('href', state.playing ? '#i-pause' : '#i-play');
   document.querySelectorAll('[data-set="n"]').forEach((b) => { b.textContent = 'N=' + state.n; });
@@ -1014,7 +1020,9 @@ function openFirstIssue() {
 }
 const noHtml = (no) => '<span class="no tnum">' + no + '</span>';
 /** 並べるのに使った値の棒。1 番がいっぱいの長さ。値の無い、前の版の分析では出さない */
-const weightBar = ({ kind, weight: w }) => (w == null ? '' : '<span class="wt k-' + kind + '" role="img" aria-label="失う分は 1 番の ' + pct(w) + '%" style="width:' + (w * 100).toFixed(1) + '%"></span>');
+/** 棒の読み上げ。何と比べた量かを言う */
+const weightText = (w) => (w === 1 ? '失う分が一番大きい' : w >= 0.95 ? '失う分は 1 番とほぼ同じ' : '失う分は 1 番の' + (w < 0.05 ? ' 1 割より小さい' : '約 ' + Math.max(1, Math.round(w * 10)) + ' 割'));
+const weightBar = ({ kind, weight: w }) => (w == null ? '' : '<span class="wt k-' + kind + '" role="img" aria-label="' + weightText(w) + '" style="width:' + (w * 100).toFixed(1) + '%"></span>');
 function issueRow(rv, is, no) {
   const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id, sized = !(onPaper(is) && is.size.unit === 'trials');
   return '<div class="fr-row is' + (is.seen ? ' o' : '') + '" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '">' + noHtml(no) + kindIcon(is.kind) + '<span class="nm">' + esc(is.title) + guessMark(is) + '</span>' + (is.seen ? seenMark(is.seen) : '') +
@@ -1038,13 +1046,13 @@ function renderAnalyze() {
   const an = rv.analysis;
   const failed = (rv.judge?.trials || []).filter(t => t.status === 'failed' || t.llm?.error);
   const groupingFailed = rv.judge?.llm?.error;
-  const head = (tools) => '<div class="cmp-head an"><span class="fr-title">Analyze</span><span class="meta">' + esc(state.runId) + (entry && entry.world ? ' · ' + esc(entry.world + ' / ' + entry.scenario) : '') + '</span><span class="sp"></span>' + tools + '</div>';
+  const inFlow = intake.flow(), head = (tools) => inFlow ? '<div class="cmp-head an fl"><span class="sp"></span>' + tools + '</div>' : '<div class="cmp-head an"><span class="fr-title">Analyze</span><span class="meta">' + esc(state.runId) + (entry && entry.world ? ' · ' + esc(entry.world + ' / ' + entry.scenario) : '') + '</span><span class="sp"></span>' + tools + '</div>';
   if (groupingFailed || failed.length || !an || !an.issues) {
     const isTrial = entry && entry.kind === 'trial';
     const busy = jobRunning();
     el.innerHTML = head('') + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '判定できなかった（試行のまとめ・割合の見直し）' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : an ? 'この分析には課題が入っていない' : 'この Run はまだ分析していない') + '</div>' +
-      '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>' +
-      (isTrial ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>';
+      (intake.flow() && !isTrial ? '' : '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>') +
+      (isTrial || intake.flow() ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>';
     return;
   }
   const all = issueView(rv).issues, count = (k) => all.filter((x) => x.kind === k).length, seen = (s) => all.filter((x) => x.seen === s).length;
@@ -1063,8 +1071,8 @@ function renderAnalyze() {
   const origins = all.some((is) => is.seen) ? '<div class="oline">' + from('all', '', 'すべて', all.length) + Object.keys(SEEN).filter(seen).map((s) => from(s, seenIcons(s), SEEN[s][1], seen(s))).join('') + '</div>' : '';
   const body = ask
     ? '<div class="asks">' + askGroups(asks).map(([to, list]) => '<div>' + whoHead(rv, to) + list.map((a) => '<button type="button" class="ask-row" data-is="' + esc(a.is.id) + '" aria-current="' + !!(state.open.analyze && state.sel.analyze && state.sel.analyze.id === a.is.id) + '" title="' + esc(a.is.title) + '">' + noHtml(a.no) + kindIcon(a.is.kind) + '<span>' + esc(a.text) + '</span></button>').join('') + '</div>').join('') + '</div>'
-    : origins + '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
-  el.innerHTML = head(tools) + body;
+    : (inFlow ? '' : origins) + '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
+  el.innerHTML = head((inFlow && !ask ? origins : '') + tools) + body;
   if (!ask) state.fresh = false;
 }
 
@@ -1614,7 +1622,7 @@ function renderDrawer() {
   const app = $('app'), was = app.classList.contains('drawer-open');
   app.classList.toggle('drawer-open', open);
   $('btnInspector').setAttribute('aria-pressed', String(open));
-  if (intake.renderDrawer()) return;
+  if (intake.renderDrawer()) { drawnIssue = ''; return; }
   if (!open) { drawnIssue = ''; return; }
   const own = state.sel[m].kind === 'def' ? null : drawerIssue();
   $('drawer').classList.toggle('is', !!own);
@@ -1645,6 +1653,7 @@ function renderAll() {
   else { renderCompare(); }
   renderDrawer();
   ensureLoaded();
+  intake.sync();
   if (state.mode === 'compare') ensureCompare();
 }
 
@@ -1796,7 +1805,7 @@ function pickDefsOf(id) {
 
 async function openRun(id, mode) {
   setPlaying(false);
-  state.runId = id; state.trial = 1; state.err = null; state.main = 'run';
+  state.runId = id; state.trial = state.want || 1; state.want = null; state.err = null; state.main = 'run';
   const e = runEntry(id);
   pickDefsOf(id);
   state.sel.studio = null; state.sel.analyze = null; state.open.studio = false; state.open.analyze = false; state.trace = null;
@@ -1805,7 +1814,8 @@ async function openRun(id, mode) {
   try {
     const rv = await loadRun(id);
     if (state.mode === 'analyze') openFirstIssue();
-    const tm = await loadTrial(id, rv.trials.length ? rv.trials[0].trial : 1);
+    if (!rv.trials.some((t) => t.trial === state.trial)) state.trial = rv.trials.length ? rv.trials[0].trial : 1;
+    const tm = await loadTrial(id, state.trial);
     state.head = tm.cut;
     state.t = tm.cut ? tm.last : tm.start;
     $('tlScroll').scrollLeft = 0;
@@ -1902,6 +1912,7 @@ function pollJob(id) {
       else if (j.kind === 'compare') { cmpCache.clear(); state.sel.compare = null; }
       if (reading) await intake.follow(j);
       if (j.run_id && j.run_id === state.runId) await followRun(j.run_id);
+      if (j.kind === 'analyze' && j.status === 'ok' && intake.has(state.runId) && j.run_id === state.runId && state.mode === 'studio' && state.main === 'run' && !state.open.studio) { const lost = document.activeElement === document.body || document.activeElement.dataset.k === 't-run'; setMode('analyze'); if (lost) document.querySelector('[data-k=t-list]').focus({ preventScroll: true }); return; }
       keepFocus(renderAll);
     } catch (e) {
       state.jobMsg = { text: String(e.message || e) };
@@ -2182,19 +2193,22 @@ $('btnPlay').addEventListener('click', () => setPlaying(!state.playing));
 $('btnSpeed').addEventListener('click', () => { state.speed = state.speed === 1 ? 2 : state.speed === 2 ? 4 : 1; $('btnSpeed').textContent = state.speed + 'x'; });
 $('trialSeg').addEventListener('click', (e) => {
   const b = e.target.closest('[data-trial]'); if (!b) return;
+  pickTrial(Number(b.dataset.trial));
+});
+function pickTrial(n) {
   setPlaying(false);
-  const n = Number(b.dataset.trial), tr = state.trace && state.trace.run === state.runId ? state.trace : null;
+  const tr = state.trace && state.trace.run === state.runId ? state.trace : null;
   const open = () => {
     state.trial = n;
     state.sel.studio = null;
     renderAll();
     const tm = curTrial();
-    if (tm) updatePlayhead(false);
+    if (tm) { state.head = tm.cut; if (tm.cut) state.t = tm.last; updatePlayhead(false); }
   };
   // 困りごとをたどっている間は、起きた回を押すとその回で起きた所を開く。所が分からなければ、回を切り替えるだけ
   if (tr && n !== state.trial && outcomeOf(tr.cluster, n) === 'occurred') (tr.issue ? issueEvidence(state.runId, tr.issue.id, n) : evidenceIn(state.runId, tr.cluster, n)).then((ev) => (ev && !ev.missing ? jumpTo(ev) : open()), open);
   else open();
-});
+}
 $('btnInspector').addEventListener('click', toggleInspector);
 
 $('exTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-ex]'); if (!b) return; state.exTab = b.dataset.ex; renderExport(); });
@@ -2222,7 +2236,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ================= init ================= */
-intake = window.studioIntake({ $, esc, si, api, state, small, parseTc, fmtM, hlYaml, headsW, gridHtml, rulerHtml, loadIndex, startJob, stopJob: stopRun, TOKEN, stopPlaying: () => setPlaying(false), redraw: () => keepFocus(renderAll) });
+intake = window.studioIntake({ $, esc, si, api, state, small, parseTc, fmtM, minTxt, hlYaml, headsW, gridHtml, rulerHtml, loadIndex, loadRun, runCache, runEntry, curTrial, usualWall, openRun, setMode, pickTrial, doRun, startJob, stopJob: stopRun, TOKEN, stopPlaying: () => setPlaying(false), redraw: () => keepFocus(renderAll) });
 async function init() {
   let th = Q.get('theme');
   if (th !== 'light' && th !== 'dark') { try { th = localStorage.getItem('worldsim-theme'); } catch (_) { th = null; } }
@@ -2241,7 +2255,7 @@ async function init() {
     if (runningJob) { if (runEntry(runningJob.run_id)) state.shown = runningJob.run_id; state.job = runningJob; pollJob(runningJob.id); }
     if (state.mode === 'compare') pickCompareDefaults();
     // 読み取りの途中か、最後にしていたのが資料から作る方なら、そこから続ける
-    const last = ix.intakes[0], making = runningJob ? runningJob.intake : last && !want && !mode && (!pick || last.updated > pick.mtime) ? last.name : null;
+    const last = ix.intakes[0], making = runningJob ? (runningJob.kind === 'intake' ? runningJob.intake : null) : last && !want && !mode && (!pick || last.updated > pick.mtime) ? last.name : null;
     if (making) {
       if (pick) { state.runId = pick.id; await loadRun(pick.id); }
       await intake.open(making);
