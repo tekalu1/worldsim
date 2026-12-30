@@ -148,6 +148,7 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[],
   burdens?: { id? /* b1.. */, trial /* 1 日を見せた回 */, actor, title, text, kind: "effort"|"strain", quotes: string[], spans: {from, to, case}[], count /* 表れている量 */, ask,
     rechecks?: {trial, key, result, facts, reason, shows? /* 1 日を見せた回だけ */}[] }[],  // 人の時間が記録にあるときだけ。rechecks は全部の試行の見直しで、前の版の判定には無い
+  recorded?: { id /* r1.. */, key /* 規則の側の見分け */, title, actor, trial /* 大きさが真ん中の回 */, asks: {to, text}[], seen: {trial, text, steps, facts}[] /* 規則が拾った回 */, rechecks? /* burdens と同じ形 */ }[],  // 記録から規則で拾った課題。前の版の判定には無い
   llm {calls, cost_usd, wall_ms, error?} }
 TrialJudgement {
   trial, dir, model, status: "ok" | "failed", findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
@@ -182,9 +183,10 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 ```
 
 - 根拠の事実の id が記録に 1 つも無い判定は `rejected` に入れ、採らない（主観だけの判定を落とす）。
-- まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。複数試行のとき、模擬の都合を除き、全部の課題を全部の試行で見直す。
+- まとまりは、原因と直しが同じものを LLM で作る（同じ試行の 2 件は入れない。1 試行だけなら LLM を呼ばない）。答えが壊れていれば `signature` の一致でまとめる。模擬の都合を除き、全部の課題を全部の試行で見直す（1 試行だけでも見直す）。
 - `title` は数えた全部の試行で本当になる言い方。起きた試行と違えば言い直し、それでも合わない試行は `members` から外す。`members` は初回の指摘。ほかの見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
 - 手間・疲れ（`burdens`）も、まとまりと同じ見直しと題の言い直しを通す（同じ呼び出しの中で聞く）。1 回分の 1 日の並びから挙がっただけなので、その回でも起きたかから聞き、起きた回は全部 `rechecks` の `result: "occurred"` で決める。`title`・`text`・`ask` は、記録と違えば直したもの。1 回だけの Run でも見直す。
+- 記録から規則で拾った課題（`recorded`）も、同じ見直しと題の言い直しを通す（同じ呼び出しの中で聞く）。規則が拾った回も、拾わなかった回も `rechecks` で決める。同じ形の物をはじめから書いた課題は、どれが同じ形かを見直しで挙がった手で決め、回数と時間は規則で数え直す。`recorded` の無い前の判定は、これまでどおり規則の結果をそのまま使う。
 - まとまりの `asks` は、見直しで直した聞くこと。記録に無い動きを前提にしていた時だけ付き、無ければ初めの指摘の `asks` を使う。画面の表示の指摘（`evidence.quotes`）は、引いた文の全部が同じ画面に出た試行を、AI の答えによらず起きた回に数える。
 - 見直しは、困る人（画面の課題を除く）に起きた回だけを起きた回とし、題が「した」と言う動きごとに、それをした手の事実を挙げさせる。手の無い動き（本人の知識や決まりに書いてあるだけのこと）は題と違う所として扱い、題を言い直すか、その試行を数から外す。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。

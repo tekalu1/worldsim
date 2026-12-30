@@ -9,9 +9,9 @@ import { countLines, countText, dayOf } from "../src/core/burden-compare.ts";
 import { findBurdens } from "../src/core/burden-find.ts";
 import type { DoubtReport } from "../src/core/doubts.ts";
 import { awayAt, checker, type Event } from "../src/core/issue-check.ts";
-import { copiedDocs, findIn, lostIn, measure, messageOf, pictureOf, quotedIn, readTrial, sheetsOf, talkOf, typedIn, type TrialRecord } from "../src/core/issue-finds.ts";
+import { copiedDocs, findIn, groupsOf, lostIn, measure, messageOf, pictureOf, quotedIn, readTrial, sheetsOf, talkOf, typedIn, type TrialRecord } from "../src/core/issue-finds.ts";
 import { buildIssues, order, rulesOf, sizeText, type Issue, type Size, type Weighed } from "../src/core/issues.ts";
-import type { Finding, RunJudgement } from "../src/core/judge.ts";
+import { ruleIssue, type Finding, type RunJudgement } from "../src/core/judge.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
 import { personOf, staffOf, withNames, withoutIds, withoutMail, type Named } from "../src/core/names.ts";
@@ -467,6 +467,14 @@ test("前の仕事の書類でも、開いた連絡にそのまま返事をす�
   assert.deepEqual([await day(reply), await day(write("棚の表", "北 青\n南 白"))], ["ラベルの色", "棚の表"]);
 });
 
+test("まだ無い文書をいくつもの用件が挙げていれば、初めに頼んだ用件が作る物で、後の用件はそれを使う", async () => {
+  const order: Mail = { at: "09:00", to: "sato", subject: "棚の表", body: "/mnt/shared/棚の表.txt を作ってください。" };
+  const notice: Mail = { at: "09:10", to: "sato", subject: "棚の案内", body: "/mnt/shared/棚の表.txt を見て、/mnt/shared/棚の案内.txt を書いてください。" };
+  const r = await trial([order, notice], { sato: [{ mail: "棚の表", at: "09:20" }, { mail: "棚の案内" }, write("棚の表", "北 青"), write("棚の案内", "北の棚は青です。"), write("棚の表", "北 青\n南 白")] });
+  const of = r.steps.filter((x) => (x.action as { type: string }).type === "write_file").map((x) => r.trace.segments.find((g) => g.steps.includes(x.step))!.case!.split("\n")[1]);
+  assert.deepEqual(of.slice(0, 2), ["棚の表", "棚の案内"]);
+});
+
 test("社員が新しい件名で送った連絡は、件名が挙げている物の用件に数える。途中で付けた件名への返事も、その用件の続き", async () => {
   const first: Mail = { at: "09:00", to: "sato", subject: "棚の貸し出し", body: "北町の田村です。棚を 2 つ借りられるか、確認してください。" };
   const second: Mail = { at: "09:10", to: "sato", subject: "椅子の返却", body: "南町の大野（K-120）です。椅子を返す日を決めてください。" };
@@ -483,6 +491,45 @@ test("社員が新しい件名で送った連絡は、件名が挙げている�
   const told = await trial([first, second], { sato: [{ mail: "椅子の返却", at: "09:20" }, { mail: "棚の貸し出し" }, { action: { type: "say", to: "高橋", text: "大野さんの椅子は、いつ引き取りますか。" } }] });
   assert.equal(told.trace.segments.find((x) => x.steps.includes(told.steps.find((s) => (s.action as { type: string }).type === "say")!.step))!.case!.split("\n")[1], "椅子の返却", "声は、話した中の物で見る");
 });
+test("休まず続いた長さは、挙がった仕事の所で切らずに、その続きの終わりまで測る。間が空けば、そこまで", async () => {
+  const day = async (at: string) => {
+    const r = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", list("申請書", 3)), { at, ...write("台帳", list("台帳", 3).replaceAll("円", "円（2 階）")) }] });
+    const [first] = r.work!.days.find((d) => d.actor === "sato")!.visits, all = measure(r, "sato", [{ from: 0, to: Infinity }], "stretch").size!.value;
+    const wrote = r.steps.filter((s) => (s.action as { type: string }).type === "write_file").map((s) => s.began ?? s.t);
+    return [measure(r, "sato", [{ from: first.from, to: wrote[1] }], "stretch").size!.value, all];
+  };
+  const [cut, whole] = await day("09:00");
+  assert.equal(cut, whole);
+  const [before, late] = await day("15:00");
+  assert.ok(before <= late && before < whole, `${before} ${late} ${whole}`);
+});
+
+test("規則で拾った課題も、見直しの結果で起きた回を決め、挙がった手から数え直す。別々に拾った同じことは 1 件にする", async () => {
+  const labels = ["日付", "名前", "場所", "数量", "理由", "返す日"], names = ["鍵の貸出票", "部屋の予約票", "清掃の点検票"];
+  const asked = [1, 2, 3].map((n) => ({ ...ORDER, at: `09:0${n}`, subject: `頼みごと ${n}` }));
+  // 2 回目は、同じ 3 つの物を、欄の名前を 1 つずつ変えて書く。欄の名前だけでは、同じ形と分からない
+  const day = (no: number, own: boolean) => trial(asked, { sato: names.flatMap((x, n) => [{ mail: `頼みごと ${n + 1}` }, write(`票/${x}`, form(own ? labels.map((l) => `${l}（${n + 1}）`) : labels, n + 1))]) }, no);
+  const records = [await day(1, false), await day(2, true)], ok = checker(records), groups = groupsOf(records, ok).filter((g) => g.key.startsWith("scratch"));
+  assert.deepEqual(groups.map((g) => g.found.map((f) => f.trial)), [[1]]);
+  const wrote = (no: number) => records[no - 1].facts.filter((f) => f.type === "file_created").map((f) => f.id!);
+  const rule = { id: "r1", ...ruleIssue(groups[0], records) };
+  assert.ok(rule.seen[0].text.includes("「鍵の貸出票」（用件「頼みごと 1」）"), rule.seen[0].text);
+  const made = (results: string[], more: object = {}) => find(records, { ...NONE, recorded: [{ ...rule, ...more, rechecks: results.map((result, i) => ({ key: "r1", trial: i + 1, result, facts: wrote(i + 1), reason: "" })) }] } as unknown as RunJudgement).filter((i) => /はじめから書/.test(i.title));
+  const seen = (xs: Issue[]) => xs.map((i) => [i.title, i.trials, i.n, i.refs.map((x) => x.steps.length)]);
+  const title = "「鍵の貸出票」と同じ形の物を、3 回はじめから書いている";
+  assert.deepEqual(seen(find(records).filter((i) => i.title === title)), [[title, [1], 2, [3]]], "見直しの無い前の判定は、拾った回だけ");
+  assert.deepEqual(seen(made(["occurred", "occurred"])), [[title, [1, 2], 2, [3, 3]]]);
+  assert.deepEqual(seen(made(["occurred", "not_reached"])), [[title, [1], 1, [3]]]);
+  assert.deepEqual(made(["not_occurred", "not_occurred"]), []);
+  assert.deepEqual(made(["occurred", "occurred"], { title: "票を、毎回はじめから書いている" }).map((i) => i.title), ["票を、毎回はじめから書いている"], "言い直した題を使う");
+  // 別々の回から別の名前で拾った同じことは、見直すと同じ手を指す
+  const other = await trial(asked, { sato: [1, 0, 2].flatMap((n) => [{ mail: `頼みごと ${n + 1}` }, write(`票/${names[n]}`, form(labels, n + 1))]) }, 2);
+  const both = [records[0], other], two = groupsOf(both, checker(both)).filter((g) => g.key.startsWith("scratch"));
+  assert.equal(two.length, 2);
+  const recorded = two.map((g, k) => ({ id: `r${k + 1}`, ...ruleIssue(g, both), rechecks: both.map((r) => ({ key: `r${k + 1}`, trial: r.trial, result: "occurred", facts: r.facts.filter((f) => f.type === "file_created").map((f) => f.id!), reason: "" })) }));
+  assert.deepEqual(find(both, { ...NONE, recorded } as unknown as RunJudgement).filter((i) => /はじめから書/.test(i.title)).map((i) => i.trials), [[1, 2]]);
+});
+
 test("用件の一部だけが挙がった負担は、ほかの回でも同じ所だけを数える。用件ごとの量は、その用件に当たっていた間だけを足す", async () => {
   const other: Mail = { at: "13:00", to: "sato", subject: "棚の案内", body: "/mnt/shared/棚の案内.txt を書いてください。" };
   const shelf: Move = write("棚の案内", list("北の棚", 3));
@@ -562,6 +609,24 @@ test("課題の「待つ」は、名前の出ている社員 1 人が、その�
   near(wait(both, "sato", [shelf.step]), 15);
   near(wait(both, "sato", [chairs.step]), 100);
   assert.deepEqual(find([both]).filter((i) => i.size.of === "wait").map((i) => i.title), ["高橋の返事が来るまで、佐藤の仕事が止まる"]);
+  // 同じ人に同じ用件で後から別の指示を出したら、待っているのは後の指示の返事。同じ頼みを送り直しただけなら、前の頼みの返事も待ち続けている
+  const again = async (to: string[]) => {
+    const x = await trial([{ at: "09:00", to: "sato", subject: "椅子の表", body: "椅子の表を作ってください。" }], {
+      sato: [{ mail: "椅子の表" }, send("takahashi", "数の確認", "椅子は何脚ですか。教えてください。"), { at: "10:00", action: { type: "send_mail", to: to.map((id) => `${id}@example.test`), subject: "表の置き場所", body: "表はどこに置きますか。教えてください。" } }, { at: "12:00", ...write("控え", "まだ") }],
+      takahashi: [{ at: "15:00", ...write("当番", "当番") }], mori: [{ at: "15:00", ...write("棚の控え", "3 段") }],
+    }, 1, place);
+    return wait(x, "sato", [sentBy(x, "sato")]);
+  };
+  near(await again(["takahashi", "mori"]), 60);
+  near(await again(["takahashi"]), 180);
+  // 声には題が無い。題が無いことだけで、同じ人への別の用件の声を、同じ頼みとはみなさない
+  const spoken = await trial([{ at: "09:00", to: "sato", subject: "棚の表", body: "棚の表を作ってください。" }, { at: "10:00", to: "sato", subject: "椅子の表", body: "椅子の表を作ってください。" }], {
+    sato: [{ mail: "棚の表" }, say("高橋", "棚は何段ですか。教えてください。"), { mail: "椅子の表" }, say("高橋", "椅子は何脚ですか。教えてください。"), { at: "12:00", ...write("控え", "10 脚") }],
+    takahashi: [{ at: "15:00", ...write("当番", "当番") }],
+  }, 1, place);
+  const [shelves, seats] = spoken.steps.filter((s) => s.actor === "sato" && (s.action as { type: string }).type === "say");
+  near(wait(spoken, "sato", [shelves.step]), 60);
+  near(wait(spoken, "sato", [seats.step]), 120);
 });
 
 test("評価役の課題で失った時間は、その課題が無ければ要らなかった分だけを数え、画面の数字と並べる値を同じ測りから出す", async () => {
@@ -923,7 +988,7 @@ test("analyze に決まりの文書を渡すと、迷いを課題と digest.md �
     fs.writeFileSync(rules, "急ぎのときは、課長の了承で発注してよい。\n\n使った後は、棚に戻す。\n");
     const scene = { facts: "事実。", question: "どうするか。", main: "r1" };
     const rulesLlm = () => new ScriptedProvider({ "doubts-rate": [{ r1: 9, r2: 1 }], "doubts-scene": [{ cases: Array(6).fill(scene) }], "doubts-why": [(q) => (q.prompt.includes("provision [r1]") ? { ...REPORT.rules[0].doubt, quote: "課長の了承", settled_by: "" } : { ...REPORT.rules[0].doubt, quote: "棚に戻す", settled_by: "r1" })] });
-    const opts = { specs: "none" as const, judgeLlm: new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }], "burden-find": [{ burdens: [] }] }), log: () => {} };
+    const opts = { specs: "none" as const, judgeLlm: new ScriptedProvider({ judge: [{ findings: [] }], "judge-work": [{ findings: [] }], "burden-find": [{ burdens: [] }], recheck: [(q) => ({ results: [{ id: "p1", reached: true, occurred: true, facts: [/f\d{4}/.exec(q.prompt)![0]], reason: "見た", differs: "" }] })] }), log: () => {} };
     const first = await analyzeRun(run, { ...opts, rules: [rules], rulesLlm });
     const kinds = (a: typeof first) => a.issues!.issues.map((i) => i.kind).sort();
     assert.deepEqual(kinds(first), ["doubt", "gap"]);

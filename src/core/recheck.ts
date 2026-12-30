@@ -96,6 +96,12 @@ const SYSTEM = `あなたは業務ソフトの使いやすさを調べる記録�
 答えは JSON だけ（前後に説明を書かない）。一覧の全部の id に 1 件ずつ答える:
 {"results":[{"id":"p1","reached":true,"did":[{"act":"開き直した","facts":["f0012","f0042"]}],"differs":"","occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く","told":[{"no":1,"did":[{"act":"表を写した","facts":["f0042"]}],"seen":"…","ok":true}],"shows":[{"fact":"f0012","quote":"…","key":"…"},{"fact":"f0042","quote":"","lacks":"…"}]}]}`;
 
+/** 数えて出すことの無い、日付と金額。数字と単位の間の空き・桁の区切りは見ない。 */
+const FIXED = /\d+月(?:\d+日)?|\d+(?:\.\d+)?[万千]?円/g;
+const plain = (s: string) => s.normalize("NFKC").replace(/\\n|\s/g, "").replace(/(?<=\d),(?=\d{3})/g, "");
+/** 文が挙げる日付と金額のうち、記録のどこにも書いていないもの。 */
+export const unwritten = (text: string, record: string): string[] => [...new Set(plain(text).match(FIXED) ?? [])].filter((x) => !record.includes(x));
+
 const DidSchema = z.array(z.object({ act: z.string(), facts: z.array(z.string()).default([]) })).default([]).catch([]);
 
 const AnswerSchema = z.object({
@@ -158,6 +164,8 @@ ${describeEnd(meta.stop_reason)}
 ${work.length ? `\n## 人ごとの 1 日（記録の時刻と字の数から、決まった数え方で数えたもの）\n${dayText(dayOf(work))}\n${countLines(work[0])}\n` : ""}
 ## 記録（時刻順）
 ${renderTimeline(rows).text}`;
+  const record = plain([facts, steps, world].map((x) => JSON.stringify(x)).join("\n"));
+  const absent = (text: string) => unwritten(text, record).map((x) => `「${x}」: この記録のどこにも書いていない`);
   const usage: TrialRecheck["llm"] = { calls: 0, cost_usd: 0, wall_ms: 0 };
   const done = new Map<string, IssueCheck>();
   const ordered = blindOrder(issues);
@@ -191,10 +199,11 @@ ${renderTimeline(rows).text}`;
         if (p.data.occurred && (!p.data.reached || !good.length || p.data.differs === undefined)) continue;
         // した手が記録に無い動きは、題と違う所に入れる。題を直す係が、その言葉を落とすか、回を数から外す
         const undone = (did: z.infer<typeof DidSchema>) => did.filter((d) => !d.facts.some((id) => deeds.has(id))).map((d) => `「${d.act}」: それをした手が、この記録に無い`);
-        const differs = [p.data.differs?.trim(), ...(p.data.occurred ? undone(p.data.did) : [])].filter(Boolean).join("\n");
-        const untold = p.data.told.flatMap(({ no, did, seen, ok }) => {
-          const wrong = [...(ok ? [] : [seen]), ...undone(did)];
-          return wrong.length && target.issue.told?.[no - 1] ? `${target.issue.told[no - 1]} → ${wrong.join("、")}` : [];
+        const differs = [p.data.differs?.trim(), ...(p.data.occurred ? [...undone(p.data.did), ...absent(target.issue.title)] : [])].filter(Boolean).join("\n");
+        // 画面に出す文は、AI の答えが欠けた行も含めて、1 行ずつ全部を照らす
+        const untold = (target.issue.told ?? []).flatMap((line, i) => {
+          const wrong = [...p.data.told.filter((x) => x.no === i + 1).flatMap(({ did, seen, ok }) => [...(ok ? [] : [seen]), ...undone(did)]), ...absent(line)];
+          return wrong.length ? `${line} → ${wrong.join("、")}` : [];
         }).join("\n");
         done.set(target.issue.key, {
           key: target.issue.key,

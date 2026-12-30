@@ -79,6 +79,9 @@ function match(prompt: string) {
 /** 全部の文が、1 つの仕事のこと。 */
 const jobs = (prompt: string) => ({ jobs: [{ id: "n1", name: "申し込みを受けて返事をする", who: ["管理係"] }], of: [...prompt.matchAll(/^([sp]\d+(?:\.\d+)?) /gm)].map((m) => ({ claim: m[1], job: "n1" })) });
 
+/** 挙がった課題は、どれもその 1 日で起きたとする。 */
+const again = (prompt: string) => ({ results: [...prompt.slice(prompt.indexOf("## 確かめる課題")).matchAll(/^### (p\d+): /gm)].map((m) => ({ id: m[1], reached: true, occurred: true, facts: [/f\d{4}/.exec(prompt)?.[0]], reason: "見た", differs: "" })) });
+
 type Step = "read" | "said" | "jobs" | "build" | "judge" | "other";
 function answer(prompt: string, system: string): [Step, object] {
   if (system.includes("ある職場の資料を 1 つ読み")) return ["read", READ[/^資料 [0-9a-f]+: (?:.*\/)?(.*)$/m.exec(prompt)![1]] ?? OTHER];
@@ -88,6 +91,7 @@ function answer(prompt: string, system: string): [Step, object] {
   if (system.includes("置いた日付・時刻")) return ["other", { violations: [] }];
   if (system.includes("困りごとと、その職場を模擬して見つけた課題")) return ["judge", match(prompt)];
   if (/評価者です|点検する|負担を見つけます/.test(system)) return ["judge", { findings: [], burdens: [] }];
+  if (prompt.includes("## 確かめる課題")) return ["judge", again(prompt)];
   return ["other", { thought: "", action: { type: "wait", minutes: 20 } }];
 }
 
