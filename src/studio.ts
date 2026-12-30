@@ -2,9 +2,8 @@
 // - 127.0.0.1 だけで待つ。起動のたびにランダムなトークンを作り、/api/* はトークンが無いと 401（画面の HTML・CSS・JS だけはトークン無しで返す）
 // - 読むだけの API: 一覧・Run・試行・画面の写真・World/Scenario の YAML・compare の結果
 // - 書く API（Run・資料の読み取りを始める・止める、analyze・compare を作る）は CLI を子のプロセスで走らせる。同時に走らせる Run / 読み取り / analyze は 1 本まで
-// - 資料を受け取る・直す口は studio-intake.ts
+// - 起こした処理の進み・止め方・引き取りは studio-jobs.ts、資料を受け取る・直す口は studio-intake.ts
 // - 形は docs/artifact-schema.md のとおり。UI はこれ以外を読まない
-import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -13,22 +12,20 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { runIdWithoutTrialSuffix } from "./checkpoint.ts";
 import { decide, displayOrder, type CompareResult } from "./core/compare.ts";
-import { maskSecrets } from "./core/records.ts";
 import type { RecordStore } from "./core/store.ts";
 import { buildWorkTrace, type WorkTrace } from "./core/trace.ts";
 import { recordsOf } from "./core/trace-input.ts";
 import { buildWorkFlow, unopened, type WorkFlow } from "./core/work-flow.ts";
-import { projectName } from "./infra/compose.ts";
-import { removeProject } from "./infra/docker.ts";
-import { DEFAULT_BASE } from "./intake-store.ts";
-import { killTree } from "./kill.ts";
+import { DEFAULT_BASE, listIntakes, readIntake } from "./intake-store.ts";
 import { actorTuning, createProvider } from "./llm/index.ts";
 import { listRuns } from "./mcp.ts";
+import { sameWorkplace } from "./run-days.ts";
+import { readRunProgress } from "./run-progress.ts";
 import { fsStore } from "./store-fs.ts";
-import { HttpError, intakeApi, LIMITS, statusOf } from "./studio-intake.ts";
+import { HttpError, intakeApi, LIMITS, statusOf, type RanDay } from "./studio-intake.ts";
+import { studioJobs, type Job } from "./studio-jobs.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(HERE, "cli.js");
 const ASSETS = path.resolve(HERE, "..", "..", "studio");
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -52,25 +49,6 @@ export interface StudioServer {
   token: string;
   port: number;
   close(): Promise<void>;
-}
-
-interface Job {
-  id: string;
-  kind: "run" | "analyze" | "compare" | "intake";
-  label: string;
-  run_id?: string;
-  /** 読み取っている取り込みの名前。 */
-  intake?: string;
-  n?: number;
-  args: string[];
-  started: string;
-  ended?: string;
-  status: "running" | "ok" | "error" | "stopped";
-  exit_code: number | null;
-  log: string;
-  child: ChildProcess;
-  /** 止める合図を送った。片付けが済むまで status は running のまま。 */
-  stopping?: NodeJS.Timeout;
 }
 
 const readText = (f: string): string | null => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null);
@@ -115,10 +93,10 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
   const worldsDir = path.resolve(o.worldsDir ?? path.join(root, "worlds"));
   const scenariosDir = path.resolve(o.scenariosDir ?? path.join(root, "scenarios"));
   const token = o.token ?? crypto.randomBytes(24).toString("base64url");
-  const jobs = new Map<string, Job>();
-  let jobSeq = 0;
-  const stopTimeoutMs = o.stopTimeoutMs ?? 120_000;
-  const intakes = intakeApi(path.join(root, DEFAULT_BASE));
+  const base = path.join(root, DEFAULT_BASE);
+  const jobs = studioJobs({ root, runsDir, stopTimeoutMs: o.stopTimeoutMs ?? 120_000, intakes: () => listIntakes(base) });
+  await jobs.ready;
+  const intakes = intakeApi(base, ranDays);
 
   /** いま claude を選ぶと使われる AI の名前（run_meta.json の llm_provider と同じ形）。使えなければ null。 */
   let claudeName: string | null = null;
@@ -166,7 +144,30 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
       .sort((a, b) => a.n - b.n);
   };
 
-  const runningRunIds = () => new Set([...jobs.values()].filter((j) => j.status === "running" && j.run_id).map((j) => j.run_id as string));
+  const runningRunIds = () => new Set(jobs.list().filter((j) => j.status === "running" && j.run_id).map((j) => j.run_id as string));
+
+  type Summary = { world?: string; scenario?: string; runs?: number; wall_ms?: number; stopped?: boolean; trials?: { trial?: number; status?: string; day?: number; loaded?: number }[] };
+  const summaryOf = (dir: string) => readJson<Summary>(path.join(dir, "summary.json"));
+  const placeOf = (dir: string) => readJson<{ name?: string }>(path.join(dir, "intake.json"))?.name ?? null;
+
+  /** 試行 → 職場の何番目の 1 日か。要約は終わりに書くので、流している間は進みの控えから。 */
+  function daysOf(dir: string): Map<number, number> {
+    const marks = [...(summaryOf(dir)?.trials ?? []), ...(readRunProgress(dir)?.trials ?? [])], here = new Set(trialDirs(dir).map((t) => t.n));
+    return new Map(marks.flatMap((t) => (t.trial !== undefined && t.day !== undefined && here.has(t.trial) ? [[t.trial, t.day] as const] : [])));
+  }
+
+  /** その職場の 1 日ごとに、最後まで動かした一番新しい Run。止めた Run と失敗した日は数えない。 */
+  function ranDays(): Map<string, Map<number, RanDay>> {
+    const out = new Map<string, Map<number, RanDay>>();
+    for (const id of fs.existsSync(runsDir) ? fs.readdirSync(runsDir) : []) {
+      const dir = path.join(runsDir, id), name = placeOf(dir), sum = name === null ? null : summaryOf(dir);
+      if (name === null || !sum || sum.stopped) continue;
+      const mine = out.get(name) ?? new Map<number, RanDay>();
+      for (const t of sum.trials ?? []) if (t.status === "ok" && t.day !== undefined && t.loaded !== undefined && t.loaded > (mine.get(t.day)?.ran_at ?? 0)) mine.set(t.day, { ran_at: t.loaded, run: id });
+      out.set(name, mine);
+    }
+    return out;
+  }
 
   /**
    * 目録の要約だけを返す（docs/artifact-schema.md §8）。Run の一覧が親子と Checkpoint の数を描くための材料で、
@@ -202,7 +203,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
       .filter((r) => r.kind !== "compare")
       .map((r) => {
         const dirs = trialDirs(r.dir);
-        const sum = readJson<{ world?: string; scenario?: string; runs?: number; wall_ms?: number; stopped?: boolean; trials?: { status?: string }[] }>(path.join(r.dir, "summary.json"));
+        const sum = summaryOf(r.dir);
         const first = dirs[0] ? readJson<{ world?: string; scenario?: string; stop_reason?: string; wall_ms?: number; llm_provider?: string }>(path.join(dirs[0].dir, "run_meta.json")) : null;
         const meta = r.kind === "trial" ? first : null;
         // 流している途中の Run には、まだどちらも無い。試行が始めに書く World と Scenario から
@@ -210,7 +211,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         const stopped = r.kind === "trial" ? meta?.stop_reason === "aborted" : sum?.stopped === true;
         const whole = !stopped && (r.kind === "trial" ? meta?.stop_reason !== "error" : Boolean(sum?.trials?.every((t) => t.status === "ok")));
         const an = readJson<{ clusters?: { k: number; n: number; cause: string }[] }>(path.join(r.dir, "analysis.json"));
-        const clusters = an?.clusters ?? [];
+        const clusters = an?.clusters ?? [], days = [...new Set(daysOf(r.dir).values())].sort((a, b) => a - b), last = readRunProgress(r.dir);
         return {
           ...lineageOf(dirs),
           id: r.id,
@@ -226,7 +227,9 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
           running: running.has(r.id),
           stopped,
           // 資料から作った職場の Run なら、その取り込みの名前
-          intake: readJson<{ name?: string }>(path.join(r.dir, "intake.json"))?.name ?? null,
+          intake: placeOf(r.dir),
+          days: days.length ? days : null,
+          last: last && { stage: last.stage, status: last.status },
           // 始めてから終わるまでの実時間。最後まで流れなかった Run には入れない（次の Run の目安にならない）
           wall_ms: whole ? ((sum ?? meta)?.wall_ms ?? null) : null,
           llm: first?.llm_provider === undefined ? null : first.llm_provider === claudeName ? "claude" : first.llm_provider,
@@ -234,7 +237,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         };
       })
       .sort((a, b) => b.mtime - a.mtime);
-    return { worlds: defs(worldsDir), scenarios: defs(scenariosDir), runs, intakes: intakes.list(), intake_limits: LIMITS, jobs: [...jobs.values()].map(jobView) };
+    return { worlds: defs(worldsDir), scenarios: defs(scenariosDir), runs, intakes: intakes.list(), intake_limits: LIMITS, jobs: jobs.list().map(jobs.view) };
   }
 
   function runView(id: string) {
@@ -242,7 +245,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     const specsDir = path.join(dir, "specs");
     const specFiles: Record<string, string> = {};
     if (fs.existsSync(specsDir)) for (const f of fs.readdirSync(specsDir).sort()) if (/^c\d+\.spec\.ts$/.test(f)) specFiles[f] = fs.readFileSync(path.join(specsDir, f), "utf8");
-    const trials = trialDirs(dir);
+    const trials = trialDirs(dir), days = daysOf(dir);
     return {
       id,
       people: trials[0] ? peopleOf(trials[0].dir) : [],
@@ -253,7 +256,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
       judge: readJson(path.join(dir, "judge.json")),
       digest: readText(path.join(dir, "digest.md")),
       specs: { results: readJson(path.join(specsDir, "results.json")), files: specFiles },
-      trials: trials.map((t) => ({ trial: t.n, run_meta: normalizeRunMeta(readJson(path.join(t.dir, "run_meta.json"))), metrics: readJson(path.join(t.dir, "metrics.json")) })),
+      trials: trials.map((t) => ({ trial: t.n, day: days.get(t.n) ?? null, run_meta: normalizeRunMeta(readJson(path.join(t.dir, "run_meta.json"))), metrics: readJson(path.join(t.dir, "metrics.json")) })),
     };
   }
 
@@ -357,129 +360,52 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     return { found: false };
   }
 
-  // ---------- 走らせる（CLI を子のプロセスで） ----------
-  const tail = (f: string, lines = 8): string[] => {
-    if (!fs.existsSync(f)) return [];
-    const size = fs.statSync(f).size;
-    const fd = fs.openSync(f, "r");
-    try {
-      const len = Math.min(size, 6000);
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, size - len);
-      return maskSecrets(buf.toString("utf8")).split(/\r?\n/).filter(Boolean).slice(-lines);
-    } finally {
-      fs.closeSync(fd);
-    }
-  };
-
-  function progressOf(job: Job) {
-    if (job.kind !== "run" || !job.run_id) return null;
-    const dir = path.join(runsDir, job.run_id);
-    if (!fs.existsSync(dir)) return { trials: [] as unknown[] };
-    const trials = trialDirs(dir).map((t) => {
-      const meta = readJson<{ stop_reason?: string }>(path.join(t.dir, "run_meta.json"));
-      const actors = readText(path.join(t.dir, "actors.jsonl")) ?? "";
-      const steps = actors ? actors.split("\n").filter(Boolean).length : 0;
-      return { trial: t.n, steps, done: Boolean(meta), stop_reason: meta?.stop_reason ?? null };
-    });
-    return { trials };
-  }
-
-  function jobView(j: Job) {
-    return { id: j.id, kind: j.kind, label: j.label, run_id: j.run_id ?? null, intake: j.intake ?? null, n: j.n ?? null, started: j.started, ended: j.ended ?? null, status: j.status, exit_code: j.exit_code, stopping: Boolean(j.stopping), progress: progressOf(j), log_tail: tail(j.log) };
-  }
-
-  function startJob(kind: Job["kind"], label: string, args: string[], extra: { run_id?: string; intake?: string; n?: number; log: string }): Job {
-    if (kind !== "compare" && [...jobs.values()].some((j) => j.status === "running" && j.kind !== "compare")) throw new HttpError(409, "ほかの Run・読み取り・analyze が走っている。終わるまで待つ");
-    fs.mkdirSync(runsDir, { recursive: true });
-    const id = `job-${++jobSeq}`;
-    const logFile = path.join(runsDir, extra.log);
-    const fd = fs.openSync(logFile, "w");
-    const child = spawn(process.execPath, [CLI, ...args], { cwd: root, stdio: ["ignore", fd, fd, "ipc"], windowsHide: true });
-    const job: Job = { id, kind, label, run_id: extra.run_id, intake: extra.intake, n: extra.n, args, started: new Date().toISOString(), status: "running", exit_code: null, log: logFile, child };
-    fs.closeSync(fd);
-    child.on("error", (e) => {
-      job.status = "error";
-      job.ended = new Date().toISOString();
-      fs.appendFileSync(logFile, `\n起動できなかった: ${e.message}\n`);
-    });
-    child.on("exit", (code) => {
-      job.exit_code = code;
-      const end = (status: Job["status"]) => {
-        job.status = status;
-        job.ended = new Date().toISOString();
-      };
-      if (!job.stopping) return end(code === 0 ? "ok" : "error");
-      clearTimeout(job.stopping);
-      cleanUp(job).then(end, (e) => {
-        fs.appendFileSync(logFile, `\n片付けが失敗: ${e}\n`);
-        end("error");
-      });
-    });
-    jobs.set(id, job);
-    return job;
-  }
-
-  /** 止めた Run の後始末。自分で終わった Run は、記録もコンテナも片付いている。読み取りは、読み終えた控えが残るだけで、片付ける物が無い。 */
-  async function cleanUp(job: Job): Promise<Job["status"]> {
-    if (job.kind === "intake") return job.exit_code === 0 ? "ok" : "stopped";
-    const dir = path.join(runsDir, job.run_id!);
-    const file = path.join(dir, "summary.json");
-    const summary = readJson<{ stopped?: boolean }>(file);
-    if (summary) return summary.stopped ? "stopped" : job.exit_code === 0 ? "ok" : "error"; // 合図より先に最後まで流れていた
-    for (let k = 1; k <= job.n!; k++) await removeProject(projectName(`${job.run_id}-t${String(k).padStart(2, "0")}`));
-    if (fs.existsSync(dir)) {
-      const name = (f: string) => trialDirs(dir).map((t) => readJson<{ name?: string; world?: { name?: string } }>(path.join(t.dir, f))).find(Boolean);
-      const [world, scenario] = [name("resolved_world.json")?.world?.name, name("scenario.json")?.name];
-      fs.writeFileSync(file, JSON.stringify({ run_id: job.run_id, world, scenario, runs: job.n, stopped: true, trials: [], totals: {} }, null, 2));
-    }
-    return "stopped";
-  }
-
-  function stopJob(id: string): Job {
-    const job = jobs.get(id);
-    if (!job) throw new HttpError(404, "ジョブが無い");
-    if (job.kind !== "run" && job.kind !== "intake") throw new HttpError(400, "止められるのは Run と資料の読み取りだけ");
-    if (job.status !== "running" || job.stopping) return job;
-    job.stopping = setTimeout(() => killTree(job.child), job.kind === "intake" ? Math.min(stopTimeoutMs, 15_000) : stopTimeoutMs);
-    // 合図が届かない（ちょうど終わった）ときは、exit が後を引き受ける
-    job.child.send("stop", () => {});
-    return job;
-  }
-
-  const rel = (p: string) => path.relative(root, p).split(path.sep).join("/");
+  // ---------- 走らせる（studio-jobs.ts が、CLI を子のプロセスで） ----------
   const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
 
-  /** 流す World と Scenario のファイル。worlds/・scenarios/ にある物か、資料から作った職場の 1 日。 */
-  function filesToRun(body: Record<string, unknown>): { world: string; scenario: string; label: string; stem: string } {
-    if (body.intake !== undefined) {
-      const name = String(body.intake), day = Number(body.day ?? 1);
-      return { ...intakes.placeFiles(name, day), label: `${name} × ${day}`, stem: "intake" };
-    }
+  /** 流す World と Scenario のファイル。worlds/・scenarios/ にある物。 */
+  function filesToRun(body: Record<string, unknown>) {
     const world = safeId(body.world, "World");
     const scenario = safeId(body.scenario, "Scenario");
     const wf = defs(worldsDir).find((d) => d.id === world);
     const sf = defs(scenariosDir).find((d) => d.id === scenario);
     if (!wf) throw new HttpError(404, `World が無い: ${world}`);
     if (!sf) throw new HttpError(404, `Scenario が無い: ${scenario}`);
-    return { world: path.join(worldsDir, wf.file), scenario: path.join(scenariosDir, sf.file), label: `${world} × ${scenario}`, stem: scenario };
+    return { world: path.join(worldsDir, wf.file), scenarios: [path.join(scenariosDir, sf.file)], label: `${world} × ${scenario}`, stem: scenario };
+  }
+
+  /** 資料から作った職場の、いくつかの 1 日。 */
+  function daysToRun(body: Record<string, unknown>) {
+    const intake = String(body.intake), days = Array.isArray(body.days) ? body.days.map(Number) : [Number(body.day ?? 1)];
+    if (body.days !== undefined && (!Array.isArray(body.days) || !days.length)) throw new HttpError(400, "days は 1 日の番号の並び");
+    if (new Set(days).size !== days.length) throw new HttpError(400, "同じ 1 日が 2 つある");
+    const files = days.map((d) => intakes.placeFiles(intake, d));
+    return { world: files[0].world, scenarios: files.map((f) => f.scenario), label: `${intake} × ${days.join("・")}`, stem: "intake", intake, days };
+  }
+
+  /** 後ろに足してよい Run か。 */
+  function runToExtend(id: string, intake: string): string {
+    const dir = runDirOf(id), place = readIntake(path.join(base, intake))?.place;
+    if (placeOf(dir) !== intake || !place || !sameWorkplace(dir, place.world, place.days)) throw new HttpError(409, "今の職場を最後まで動かした Run ではないので、足せない。新しい Run にする");
+    return id;
   }
 
   function startRun(body: Record<string, unknown>): Job {
-    const files = filesToRun(body);
+    const place = body.intake === undefined ? null : daysToRun(body), files = place ?? filesToRun(body);
+    if (!place && ["days", "analyze", "add_to"].some((k) => body[k] !== undefined)) throw new HttpError(400, "days・analyze・add_to は、資料から作った職場だけ");
     const n = Number(body.n ?? 1);
     if (!Number.isInteger(n) || n < 1 || n > 5) throw new HttpError(400, "N は 1〜5");
     const llm = String(body.llm ?? "scripted");
     if (llm !== "scripted" && llm !== "claude") throw new HttpError(400, "llm は scripted か claude");
-    const runId = `ui-${files.stem}-${stamp()}`;
-    const out = path.join(runsDir, runId);
-    const args = ["run", "--world", files.world, "--scenario", files.scenario, "--out", out, "--runs", String(n), "--llm", llm];
-    return startJob("run", `Run ${files.label} × N=${n} (${llm})`, args, { run_id: runId, n, log: `${runId}.log` });
+    const add = place && body.add_to !== undefined, analyze = body.analyze === true;
+    const runId = add ? runToExtend(safeId(body.add_to, "Run"), place.intake) : `ui-${files.stem}-${stamp()}`;
+    const args = ["run", "--world", files.world, ...files.scenarios.flatMap((f) => ["--scenario", f]), "--out", path.join(runsDir, runId), "--runs", String(n), "--llm", llm, ...(add ? ["--append"] : []), ...(analyze ? ["--analyze"] : [])];
+    return jobs.start({ kind: "run", label: `Run ${files.label} × N=${n} (${llm})`, args, run_id: runId, n, intake: place?.intake, days: place?.days, log: `${runId}.log` });
   }
 
-  /** 資料を読んで職場を作る。続きからも同じ。 */
-  function startIntake(name: string): Job {
-    return startJob("intake", `Intake ${name}`, intakes.startArgs(name), { intake: name, log: `intake-${stamp()}.log` });
+  /** 資料を読んで職場を作る。続きからも同じ。仕事を選んで渡せば、もうある職場に 1 日を足す。 */
+  function startIntake(name: string, add?: string[]): Job {
+    return jobs.start({ kind: "intake", label: `Intake ${name}`, args: intakes.startArgs(name, add), intake: name, jobs: add, log: `intake-${stamp()}.log` });
   }
 
   function startAnalyze(body: Record<string, unknown>): Job {
@@ -487,7 +413,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     const dir = runDirOf(id);
     const specs = String(body.specs ?? "none");
     if (!["none", "write", "run"].includes(specs)) throw new HttpError(400, "specs は none / write / run");
-    return startJob("analyze", `Analyze ${id} (specs=${specs})`, ["analyze", dir, "--specs", specs], { run_id: id, log: `${id}.analyze.log` });
+    return jobs.start({ kind: "analyze", label: `Analyze ${id} (specs=${specs})`, args: ["analyze", dir, "--specs", specs], run_id: id, intake: placeOf(dir) ?? undefined, log: `${id}.analyze.log` });
   }
 
   function startCompare(body: Record<string, unknown>): Job {
@@ -496,7 +422,7 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
     if (a === b) throw new HttpError(400, "同じ Run どうしは比べない");
     const match = String(body.match ?? "cause");
     if (match !== "title" && match !== "llm" && match !== "cause") throw new HttpError(400, "match は cause / title / llm");
-    return startJob("compare", `Compare ${a} → ${b} (${match})`, ["compare", runDirOf(a), runDirOf(b), "--match", match], { log: `compare-${a}-vs-${b}${match === "llm" ? "" : `-${match}`}.log` });
+    return jobs.start({ kind: "compare", label: `Compare ${a} → ${b} (${match})`, args: ["compare", runDirOf(a), runDirOf(b), "--match", match], log: `compare-${a}-vs-${b}${match === "llm" ? "" : `-${match}`}.log` });
   }
 
   // ---------- 配る ----------
@@ -583,18 +509,15 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         return sendFile(res, f, "private, max-age=3600");
       }
       if (a1 === "compare" && a2 && a3) return sendJson(res, 200, compareView(a2, a3, url.searchParams.get("match")));
-      if (a1 === "jobs" && !a2) return sendJson(res, 200, { jobs: [...jobs.values()].map(jobView) });
-      if (a1 === "job" && a2) {
-        const j = jobs.get(a2);
-        if (!j) throw new HttpError(404, "ジョブが無い");
-        return sendJson(res, 200, jobView(j));
-      }
+      if (a1 === "jobs" && !a2) return sendJson(res, 200, { jobs: jobs.list().map(jobs.view) });
+      if (a1 === "job" && a2) return sendJson(res, 200, jobs.view(jobs.get(a2)));
     } else {
       if (a1 === "intake" && a2 && a3 === "file" && !a4) return sendJson(res, 201, await intakes.receive(a2, url.searchParams.get("path") ?? "", req));
       const body = await readBody(req);
       if (a1 === "intake" && !a2) return sendJson(res, 201, intakes.create());
       if (a1 === "intake" && a2 && a3 && !a4) {
-        if (a3 === "start") return sendJson(res, 202, jobView(startIntake(a2)));
+        if (a3 === "start") return sendJson(res, 202, jobs.view(startIntake(a2)));
+        if (a3 === "add") return sendJson(res, 202, jobs.view(startIntake(a2, intakes.jobsToAdd(a2, body.jobs))));
         if (a3 === "prepare") return sendJson(res, 200, await intakes.prepare(a2));
         if (a3 === "remove") {
           intakes.remove(a2, body.title);
@@ -602,10 +525,10 @@ export async function serveStudio(o: StudioOptions = {}): Promise<StudioServer> 
         }
         return sendJson(res, 200, await intakes.edit(a2, a3, body));
       }
-      if (a1 === "run" && !a2) return sendJson(res, 202, jobView(startRun(body)));
-      if (a1 === "job" && a2 && a3 === "stop" && !a4) return sendJson(res, 202, jobView(stopJob(a2)));
-      if (a1 === "analyze" && !a2) return sendJson(res, 202, jobView(startAnalyze(body)));
-      if (a1 === "compare" && !a2) return sendJson(res, 202, jobView(startCompare(body)));
+      if (a1 === "run" && !a2) return sendJson(res, 202, jobs.view(startRun(body)));
+      if (a1 === "job" && a2 && a3 === "stop" && !a4) return sendJson(res, 202, jobs.view(jobs.stop(a2)));
+      if (a1 === "analyze" && !a2) return sendJson(res, 202, jobs.view(startAnalyze(body)));
+      if (a1 === "compare" && !a2) return sendJson(res, 202, jobs.view(startCompare(body)));
     }
     throw new HttpError(404, "そのパスは無い");
   }

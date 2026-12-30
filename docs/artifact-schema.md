@@ -16,6 +16,7 @@
 
 ```
 runs/<run_id>/                    worldsim run --runs N
+  progress.json                   動かしている処理の進みと終わり方（§3.1）
   summary.json                    Run の要約（試行ごとの終わり方・費用・並列・メモリ）
   trial-01/ .. trial-NN/          1 試行 = 1 つの Compose の世界（project: worldsim-<run_id>-tNN）
   judge.json                      worldsim analyze: 試行ごとの判定 + 試行をまたいだまとまり（k/N）
@@ -123,12 +124,21 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 
 `run_id, world, scenario, runs, concurrency, concurrency_reason, wall_ms, serial_wall_ms_estimate`、`stopped?`（途中で止めた Run だけ `true`。始めていなかった試行は `trials[]` に入らない）、
 `memory {host_total_mb, host_free_start_mb, host_free_min_mb, containers_peak_mb, samples}`、`budget? {limit_usd, spent_usd}`（`--max-run-cost-usd` を付けたとき。上限に達して始めなかった試行は `stop_reason: limit:max_run_cost_usd`）、
-`trials[] {run_id, trial, stop_reason, out_dir, steps, llm_error_steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, completed, completion_min, cut? /* §2.3 に、止まった時刻 at を足した物 */}`、
+`trials[] {run_id, trial, day? /* 資料から作った職場の、何番目の 1 日か */, loaded /* World と Scenario を読み込んだ時刻（ミリ秒） */, stop_reason, out_dir, steps, llm_error_steps, llm_calls, cost_usd, wall_ms, llm_share, browser_op_success_rate, actor_blocked_rate, status, error?, at? /* 失敗した試行が最後に動いた、世界の中の時刻 */, completed, completion_min, cut? /* §2.3 に、止まった時刻 at を足した物 */}`、
 `totals {llm_calls, cost_usd, ai_stand_in_cost_usd, ai_stand_in_calls, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens}`。
 
-1 つの Run に、同じ World の違う Scenario の試行が並ぶことがある（`intake` のいくつかの 1 日）。`scenario` は 1 つ目の名前で、試行ごとの Scenario は `trial-NN/scenario.json`。まとまり・見直し・手間と疲れ・目標の割合・課題の回数 `n` は、同じ名前の Scenario の回だけで数える。
+1 つの Run に、同じ World の違う Scenario の試行が並ぶことがある（`intake` のいくつかの 1 日。`run --runs N` に `--scenario` をいくつか渡しても同じ）。`--append` は、もうある Run の後ろに試行を足す。足している途中で止めると、足した分を消して前のままにする。途中で止めた Run（`stopped`）には足せない。`scenario` は 1 つ目の名前で、試行ごとの Scenario は `trial-NN/scenario.json`。まとまり・見直し・手間と疲れ・目標の割合・課題の回数 `n` は、同じ名前の Scenario の回だけで数える。
 
 試行の `llm_error_steps` は AI 呼び出しの失敗で人物が手を決められなかった回数。送り直して決まった手は含めない。
+
+### 3.1 `progress.json`（Run）
+
+`--runs` を付けた `run`・`intake`・`analyze` の処理が、動いている間に書く。書くのは 1 つの処理だけで、次の処理が始まると書き直す。読むのは `readRunProgress`（`src/run-progress.ts`）。
+
+`stage(run/analyze), status(running/ok/error/stopped), pid, started(今の段を始めた時刻), studio?(Studio が起こした), intake?(取り込みの名前), analyze?(Run の後に続けて分析する), days?[](この処理が動かす 1 日), n?(1 日ごとの回数), before?(前からある試行の数), concurrency?, trials?[] {trial, day?, started, ended?, error?}, steps? {done, total}(分析の済んだ数と全部の数)`
+
+- 動いている間、処理はファイルの時刻を 2 秒ごとに進める。`running` のままで、処理が無いか、時刻が 1 分進んでいなければ、途中で落ちたものとして `stopped` と読む。
+- `steps` は、試行ごとの判定・1 日ごとのまとめ・（資料から作った職場なら）資料との照らし合わせを 1 つずつ数える。
 
 ## 4. `judge.json`（Run）
 
@@ -205,11 +215,13 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 
 `burden`: 手間と疲れ（課題とは別の種類）。`{trials, total, worked, extra /* 疲れで増えた分の内訳 */, longest, breaks, late, interruptions, cases: {actor, title, minutes, read_chars, typed_chars, copied_chars, scanned, switches, interruptions, waited_min, away_min}[]}`。値は、届いた用件に一番多く手を付けた試行の中央値で、時間は分。`interruptions` は仕事の途中で届いた連絡の回数。`digest.md` にも係数の幅と出どころを付けて出す。
 
+`wall_ms`・`judged`: この分析にかかった時間（ミリ秒）と、その中で判定した試行の数（前の判定を使い回した試行は数えない）。Studio が、次の分析の残りを見込むのに使う。
+
 `issues`: 画面と `digest.md` に出す課題（`src/core/issues.ts` の `IssueView`）。組み立て方は [`architecture.md`](architecture.md) の「課題を組み立てる」。時刻は仮想ミリ秒、長さは分。
 
 ```ts
 IssueView {
-  issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */,
+  issues: { id, kind: "effort"|"strain"|"doubt"|"gap"|"app", title, actor /* 困る人 */, work /* 用件の題 */, said? /* 用件が、件名の無い発言から始まるとき。話した人と相手 */: {from, to: string[]},
             size: {of, value, unit /* of ごとに 1 つ。時間が測れない blocked は trials（起きた回の数） */}, counted? /* 大きさに数えた所の、evidence の回の 1 日の中の位置。割り込みと、席を立つ課題だけ */: {from, to}[], evidence /* 種類ごとの形。無ければ null */, asks: {to, text}[] /* 現場で聞くこと */,
             trials /* 起きた回 */, n, refs: {trial, steps, facts}[], cluster? /* 評価役のまとまり */, note? /* AI が 1 日を見て書いた、その回で起きていることの説明 */: {trial, text},
             weight? /* 並べるのに使った値を、1 番を 1 とした割合。1 番の値が 0 なら無い */,
@@ -531,7 +543,7 @@ DoubtReport {
 
 | ファイル | 中身 |
 |---|---|
-| `progress.json` | 進み具合: `state(ready/running/stopped/failed/done), stage(read/build), total, read[], reading[], folder, to, chars, pictures?(これから AI に写させる画像の枚数), started, updated, pid, days?{made, total}(組み立てた 1 日の数), error?{code, message}`。落ちた処理は `running` のまま残るので、`readIntake`（`src/intake-store.ts`）で読む |
+| `progress.json` | 進み具合: `state(ready/running/stopped/failed/done), stage(read/build), total, read[], reading[], folder, to, chars, pictures?(これから AI に写させる画像の枚数), started, updated, pid, studio?(Studio が起こした), adding?[](もうある職場に 1 日を足している間だけ、足す仕事の id。止まっても失敗しても `state` は足す前に戻る), days?{made, total}(組み立てた 1 日の数), error?{code, message}`。落ちた処理は `running` のまま残るので、`readIntake`（`src/intake-store.ts`）で読む |
 | `sources/<id>.txt` | 文字にした原文の控え |
 | `sources/<id>.json` | 文字と元の場所の対応: `[{from(何文字目から), at(「3 ページ」など), line?(場所の中の行も出す)}]`。Markdown・テキスト・CSV には無く、場所は頭から数えた行になる |
 | `copies.jsonl` | AI が写した画像の文字の控え: `sha256, model, ref(資料の中のどの画像か), text`。同じ画像は写し直さない |
@@ -542,8 +554,8 @@ DoubtReport {
 | `jobs.jsonl` | 資料にある仕事の全部を、動かす順に 1 件ずつ: `id, name, who[], claims[](言えることの id), counts{people, rules, times, messages}(並べた理由), day(入っている 1 日。null はまだ動かしていない), cannot?(動かせなかった理由), checked?` |
 | `sorted.jsonl` | 言えること → 仕事: `id, text, jobs[]`（空は、どの仕事にも限らないこと）。続きから始めるときに使う |
 | `world.yaml`・`scenario.yaml`・`scenario-2.yaml`… | 作った職場と、1 つ目・2 つ目からの 1 日。`worldsim run` にそのまま渡せる |
-| `basis.json` | World・Scenario の項目（例 `events[0].at`。2 つ目の 1 日は `day2.events[0].at`）→ `{text, status, from[], why?, by}` |
-| `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・取り込みの名前 `name`・推測で置いた連絡と書類と人の仕事 `guesses`（`path` は `basis.json` の項目）・動かせない範囲 `cannot`・仕事の一覧 `jobs[] {id, name, day, cannot?}`（名前は架空）。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
+| `basis.json` | World・Scenario の項目（例 `events[0].at`。2 つ目の 1 日は `day2.events[0].at`）→ `{text, status, from[], why?, by, edited?(人が中身を直した時刻。「合っている」としただけなら無い)}` |
+| `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・取り込みの名前 `name`・推測で置いた連絡と書類と人の仕事 `guesses`（`path` は `basis.json` の項目）・動かせない範囲 `cannot`・仕事の一覧 `jobs[] {id, name, day, who?[](関わる人・役割), cannot?}`（名前は架空）・1 日ごとの作った時刻 `made?[]`。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
 | `sent.jsonl` | AI に送った記録: `at, to, what, sources[], chars, pictures?` |
 
 **`sources/`・`sources.jsonl`・`reads.jsonl`・`claims.jsonl`・`names.json`・`sorted.jsonl`・`sent.jsonl` には実在の名前が入りうる。共有・commit しない。** Run のフォルダーの記録は架空の名前だが、仕事の中身から職場が分かりうるので、同じに扱う。

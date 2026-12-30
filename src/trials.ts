@@ -14,6 +14,7 @@ import { needsContainers, resolveWorld, type ResolvedWorld } from "./load.ts";
 import type { Cut } from "./core/analyze.ts";
 import type { Scenario } from "./core/schema.ts";
 import { runSimulation, type RunOptions, type TrialSummary } from "./run.ts";
+import { dropTrials, type TrialMark } from "./run-progress.ts";
 
 export interface TrialsOptions extends Omit<RunOptions, "outDir" | "runId" | "trial" | "imagesReady"> {
   outDir: string;
@@ -21,8 +22,14 @@ export interface TrialsOptions extends Omit<RunOptions, "outDir" | "runId" | "tr
   runs: number;
   /** scenario のほかに流す、同じ World の違う 1 日。 */
   more?: Scenario[];
-  /** outDir にもう試行があれば、その後ろに足す。 */
+  /** outDir にもう試行があれば、その後ろに足す。途中で止めたら、足す前に戻す。 */
   append?: boolean;
+  /** scenario・more が、職場の何番目の 1 日か（同じ並び）。 */
+  days?: number[];
+  /** 試行の始まりと終わり。 */
+  onTrial?: (t: TrialMark) => void;
+  /** 同時に走らせる数が決まったとき。 */
+  onStart?: (s: { concurrency: number; before: number }) => void;
   /** 同時に走らせる試行の数（省略は空きメモリから決める）。 */
   concurrency?: number;
 }
@@ -42,7 +49,7 @@ export interface RunsSummary {
   /** まとまりの費用の上限（指定したとき）。analyze はこの続きから評価役の分を数える。 */
   budget?: { limit_usd: number; spent_usd: number };
   memory: { host_total_mb: number; host_free_min_mb: number; host_free_start_mb: number; containers_peak_mb: number | null; samples: number };
-  trials: (TrialSummary & { status: "ok" | "error"; error?: string; completed: boolean; completion_min: number | null; /** 予定した所まで動かなかったとき。at は止まった時刻。 */ cut?: Cut & { at: string } })[];
+  trials: (TrialSummary & { /** 職場の何番目の 1 日か。 */ day?: number; /** Scenario を読み込んだ時刻（ミリ秒）。 */ loaded?: number; status: "ok" | "error"; error?: string; /** 失敗した試行が、最後に動いた時刻。 */ at?: string; completed: boolean; completion_min: number | null; /** 予定した所まで動かなかったとき。at は止まった時刻。 */ cut?: Cut & { at: string } })[];
   totals: { llm_calls: number; cost_usd: number; ai_stand_in_cost_usd: number; ai_stand_in_calls: number; input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number };
 }
 
@@ -61,6 +68,28 @@ export function autoConcurrency(runs: number, freeMb = os.freemem() / 2 ** 20, p
   return { n, reason: `空きメモリ ${Math.round(freeMb)} MB − 余白 ${reserve} MB を 1 試行 ${perTrialMb} MB で割った ${byMem}、上限 6、試行数 ${runs} の最小` };
 }
 
+/** 試行の記録で、職場の中の時刻がどこまで進んだか（"10:20"）。誰も何も起こしていなければ null。 */
+export function lastMoved(trialDir: string): string | null {
+  const file = path.join(trialDir, "facts.jsonl"), size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0, buf = Buffer.alloc(Math.min(size, 1 << 16));
+  if (!size) return null;
+  const fd = fs.openSync(file, "r");
+  try {
+    fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  let last = "";
+  for (const line of buf.toString("utf8").split("\n")) {
+    try {
+      const f = JSON.parse(line) as { type: string; tc: string };
+      if (!f.type.startsWith("run_") && f.tc > last) last = f.tc;
+    } catch {
+      /* 切れた行 */
+    }
+  }
+  return last ? last.slice(0, 5) : null;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
@@ -76,8 +105,11 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   const scenarios = [o.scenario, ...(o.more ?? [])], count = scenarios.length * o.runs;
   const file = path.join(outDir, "summary.json");
   const before: RunsSummary | undefined = o.append && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
-  const first = Math.max(0, ...(before?.trials.map((t) => t.trial ?? 0) ?? []));
+  if (before?.stopped) throw new Error(`途中で止めた Run には足せない: ${outDir}`);
+  const first = Math.max(0, ...(before?.trials.map((t) => t.trial ?? 0) ?? [])), listed = (k: number) => Boolean(before?.trials.some((t) => t.trial === k));
+  if (before) await dropTrials(outDir, listed); // 前に足しかけて、途中で落ちた分
   const conc = o.concurrency ? { n: Math.max(1, Math.min(count, o.concurrency)), reason: "指定" } : autoConcurrency(count, freeStart, containers ? TRIAL_MEMORY_MB : MEMORY_TRIAL_MB);
+  o.onStart?.({ concurrency: conc.n, before: first });
   say(`[runs ${id}] ${count} 試行を ${conc.n} 本ずつ（${conc.reason}）`);
   // 起こせない出来事のある Scenario は、イメージを作る前に止める
   const bad = scenarios.flatMap((s) => unsupportedEvents(s, { eventKinds: containers ? DOCKER_EVENT_KINDS : new Set() }));
@@ -124,26 +156,35 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
       const k = ++next;
       // 中止された後は次を始めない。1 本目だけは、始める前に中止されても記録を残す（Run として開けるように）
       if (k > first + count || (k > 1 && aborted())) return;
+      const at = Math.floor((k - first - 1) / o.runs), day = o.days?.[at], own = { ...(day === undefined ? {} : { day }), loaded: t0 };
       const name = `trial-${String(k).padStart(2, "0")}`;
       const tdir = path.join(outDir, name);
       const runId = `${id}-t${String(k).padStart(2, "0")}`;
       if (o.budget?.exceeded) {
         say(`[runs ${id}] ${name} は始めない: ${o.budget.message}`);
-        results.push({ run_id: runId, trial: k, stop_reason: "limit:max_run_cost_usd", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, llm_error_steps: 0, status: "error", error: `${o.budget.message}ので始めなかった`, completed: false, completion_min: null });
+        results.push({ ...own, run_id: runId, trial: k, stop_reason: "limit:max_run_cost_usd", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, llm_error_steps: 0, status: "error", error: `${o.budget.message}ので始めなかった`, completed: false, completion_min: null });
         continue;
       }
       say(`[runs ${id}] ${name} 開始`);
+      const mark: TrialMark = { trial: k, ...(day === undefined ? {} : { day }), started: Date.now() };
+      o.onTrial?.(mark);
+      const stoppedAt = () => {
+        const t = lastMoved(tdir);
+        return t ? { at: t } : {};
+      };
       try {
-        const s = await runSimulation({ ...o, scenario: scenarios[Math.floor((k - first - 1) / o.runs)], outDir: tdir, runId, trial: k, imagesReady: true, log: (m) => say(`[${name}] ${m}`) });
+        const s = await runSimulation({ ...o, scenario: scenarios[at], outDir: tdir, runId, trial: k, imagesReady: true, log: (m) => say(`[${name}] ${m}`) });
         const m = JSON.parse(fs.readFileSync(path.join(tdir, "metrics.json"), "utf8"));
         const failed = s.script_failures?.length ? { status: "error" as const, error: `台本の手が失敗: ${s.script_failures.join(" / ").slice(0, 800)}` } : { status: "ok" as const };
-        results.push({ ...s, ...failed, completed: m.outcome.completed, completion_min: m.outcome.completion_min, ...(m.cut ? { cut: { at: m.virtual.end.slice(0, 5), ...m.cut } } : {}) });
+        results.push({ ...own, ...s, ...failed, ...(failed.status === "error" ? stoppedAt() : {}), completed: m.outcome.completed, completion_min: m.outcome.completion_min, ...(m.cut ? { cut: { at: m.virtual.end.slice(0, 5), ...m.cut } } : {}) });
         say(`[runs ${id}] ${name} 終わり: ${s.stop_reason} 手数 ${s.steps} ${s.llm_error_steps ? '⚠ ' : ''}AI の失敗で決められなかった手 ${s.llm_error_steps} $${s.cost_usd}${failed.status === "error" ? ` ${failed.error}` : ""}`);
       } catch (e) {
         const msg = String((e as Error).message ?? e).slice(0, 800);
-        results.push({ run_id: runId, trial: k, stop_reason: "error", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, llm_error_steps: 0, status: "error", error: msg, completed: false, completion_min: null });
+        mark.error = msg;
+        results.push({ ...own, ...stoppedAt(), run_id: runId, trial: k, stop_reason: "error", out_dir: tdir, steps: 0, llm_calls: 0, cost_usd: 0, wall_ms: 0, llm_share: 0, browser_op_success_rate: null, actor_blocked_rate: null, llm_error_steps: 0, status: "error", error: msg, completed: false, completion_min: null });
         say(`[runs ${id}] ${name} 失敗: ${msg}`);
       }
+      o.onTrial?.({ ...mark, ended: Date.now() });
     }
   };
   // 立ち上げが重ならないよう、少しずつずらして始める
@@ -156,6 +197,11 @@ export async function runTrials(o: TrialsOptions): Promise<RunsSummary> {
   watching = false;
   await watcher;
   results.sort((a, b) => (a.trial ?? 0) - (b.trial ?? 0));
+  // 足している途中で止めたら、前の Run をそのまま残す
+  if (before && aborted()) {
+    await dropTrials(outDir, listed);
+    return { ...before, stopped: true };
+  }
 
   const totals = { llm_calls: 0, cost_usd: 0, ai_stand_in_cost_usd: 0, ai_stand_in_calls: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
   for (const t of results) {

@@ -8,19 +8,21 @@ function descendants(pid: number): number[] {
   return under(pid);
 }
 
-export function killTree(p: ChildProcess): void {
-  if (!p.pid || p.exitCode !== null || p.signalCode !== null) return;
-  if (process.platform === "win32") {
-    // Windows の kill は 1 つしか終わらせない（docker compose・docker build は、下で動く別の処理が続きをやる）
-    spawn("taskkill", ["/PID", String(p.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => p.kill());
-    return;
-  }
-  for (const pid of descendants(p.pid)) {
+/** 自分で起こしていない処理は、番号で指す。 */
+export function killTree(p: ChildProcess | number): void {
+  const pid = typeof p === "number" ? p : p.pid;
+  if (!pid || (typeof p !== "number" && (p.exitCode !== null || p.signalCode !== null))) return;
+  const kill = (id: number) => {
     try {
-      process.kill(pid);
+      process.kill(id);
     } catch {
       /* もう終わっている */
     }
+  };
+  if (process.platform === "win32") {
+    // Windows の kill は 1 つしか終わらせない（docker compose・docker build は、下で動く別の処理が続きをやる）
+    spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => kill(pid));
+    return;
   }
-  p.kill();
+  for (const id of [...descendants(pid), pid]) kill(id);
 }

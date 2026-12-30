@@ -701,6 +701,16 @@ test("analyze に決まりの文書を渡すと、迷いを課題と digest.md �
   }
 });
 
+test("件名の無い発言から始まった仕事の課題には、話した人と相手が付く", async () => {
+  const ask = "申請書を作って、台帳にも書いておいてください";
+  const spoken = await trial([], { takahashi: [{ action: { type: "say", to: "佐藤", text: ask } }], sato: [{ at: "09:20", ...write("申請書", list("申請書", 5)) }, write("台帳", list("台帳\n書いた日: 10 月 19 日", 5))] });
+  const i = find([spoken]).find((x) => x.size.of === "copy")!;
+  assert.ok(ask.startsWith(i.work!.replace("…", "")), i.work!);
+  assert.deepEqual(i.said, { from: "takahashi", to: ["sato"] });
+  const mailed = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", list("申請書", 5)), write("台帳", list("台帳\n書いた日: 10 月 19 日", 5))] });
+  assert.ok(find([mailed]).every((x) => x.work && !("said" in x)));
+});
+
 test("推測で書いた仕事の印: その人が自分から始めた用件の課題にだけ付け、届いた連絡への返事には付けない", async () => {
   const r = await trial([ORDER], {
     sato: [{ mail: "備品の申請" }, write("申請書", list("申請書")), { mail: "椅子の置き場" }, send("takahashi", "Re: 椅子の置き場", "倉庫です。")],

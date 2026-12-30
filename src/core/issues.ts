@@ -35,6 +35,8 @@ export interface Issue {
   id: string; kind: IssueKind; title: string;
   /** 困る人・仕事（用件の題）。 */
   actor: string | null; work: string | null;
+  /** 仕事が、口で言った件名の無い発言から始まるとき: 話した人と相手（社員は id、職場の外の人は名前）。 */
+  said?: { from: string; to: string[] };
   size: Size;
   /** 大きさに数えた所の、1 日の中の位置（evidence の回）。割り込みは届いた時刻（from と to が同じ）、席を立つ課題は立った 1 回ずつ。画面は、ここをそのまま 1 日の線に置く。 */
   counted?: { from: number; to: number }[];
@@ -400,11 +402,21 @@ function eventsOf(records: TrialRecord[], run: RunJudgement): Weighed[] {
   return all;
 }
 
+/** 課題の仕事の元が件名の無い発言なら、話した人と相手。題は発言の書き出しなので、それだけでは誰の話か分からない。 */
+function saidIn({ work, trials }: Pick<Issue, "work" | "trials">, records: TrialRecord[]): Pick<Issue, "said"> {
+  for (const r of work ? records.filter((x) => trials.includes(x.trial)) : []) {
+    const c = r.trace.cases.find((x) => caseTitle(r, x.key) === work!.replace(/ など \d+ 件$/, ""));
+    const first = c && r.trace.productions.find((p) => p.id === c.messages[0]), from = first?.from ?? first?.actor;
+    if (first?.place.kind === "voice" && !first.subject && from && first.to?.length) return { said: { from: r.who(from), to: first.to.map(r.who) } };
+  }
+  return {};
+}
+
 export function buildIssues(records: TrialRecord[], j: RunJudgement, doubts?: DoubtReport<RuleText>, paper?: PaperReport): IssueView {
   const all = [...new Set(records.map((r) => r.scenario))].flatMap((name) => eventsOf(records.filter((r) => r.scenario === name), j));
   const unsure = doubts ? fromDoubts(doubts, records) : [];
   return {
-    issues: order(paper ? withPaper(all, paper, records, unsure) : [...all, ...unsure]).map(({ issue }, i) => ({ id: `i${i + 1}`, ...issue })),
+    issues: order(paper ? withPaper(all, paper, records, unsure) : [...all, ...unsure]).map(({ issue }, i) => ({ id: `i${i + 1}`, ...issue, ...saidIn(issue, records) })),
     rules: doubts ? rulesOf(doubts) : [],
     days: records.flatMap(daysOf),
   };
