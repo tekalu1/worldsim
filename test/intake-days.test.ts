@@ -84,6 +84,44 @@ test("短い資料は 1 日だけ作り、残りの仕事は、選んで足せ�
   assert.ok(!more.paper.guesses.some((g) => g.path === "events[0].at"), "人が決めた時刻は、もう推測ではない");
 });
 
+test("日時が毎回食い違っても、最も少ない下書きで初日から3日分を作り、時刻順に理由を残す", async (t) => {
+  let checks = 0;
+  const llm = fake({ build(d) {
+    const e = d.events[0];
+    e.time = { ...e.time, from: e.from, at: checks % 3 === 1 ? "09:40" : "09:30" };
+    d.events.push({ ...e, time: { ...e.time, at: "09:10" } });
+  } });
+  const answer = llm.complete.bind(llm);
+  llm.complete = async (req) => {
+    const result = await answer(req);
+    if (req.actorId === "intake-placement") {
+      const keys = ["date", "start", "stop", "event-0"];
+      if (checks++ % 3 !== 1) keys.push("event-1");
+      result.text = JSON.stringify({ violations: keys.map((key) => ({ key, reason: key + " が受付時間と不一致", quotes: [] })) });
+    }
+    return result;
+  };
+  const first = await make(t, llm);
+  assert.equal(first.days.length, 1);
+  assert.ok(first.paper.guesses.some((g) => g.path === "date"));
+  const left = first.jobs.filter((j) => j.day === null);
+  const options = { provider: llm, log: () => {} };
+  await addDay(first.dir, [left[0].id], options);
+  const three = await addDay(first.dir, [left[1].id], options);
+  assert.equal(three.days.length, 3);
+  assert.equal(checks, 9);
+  for (const [i, day] of three.days.entries()) {
+    const prefix = i ? `day${i + 1}.` : "";
+    assert.equal(day.events[1].at, "09:40");
+    assert.equal(three.basis[prefix + "events[0].at"].status, "fact");
+    for (const key of ["date", "start", "stop", "events[1].at"]) {
+      const b = three.basis[prefix + key];
+      assert.equal(b.status, "guess");
+      assert.match(b.why!, /資料と合わせられなかった.*受付時間と不一致/);
+    }
+  }
+});
+
 test("曜日の根拠の無い仕事を足すたびに、前の 1 日の次の平日にする", async (t) => {
   const llm = fake(), r = await make(t, llm);
   const left = r.jobs.filter((j) => j.day === null);
