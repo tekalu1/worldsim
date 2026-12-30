@@ -546,11 +546,11 @@ test("根拠の絵に出すのは、評価役が写した文のうち、記録�
     j.trials = runs.map((shows, i) => ({ ...j.trials[0], trial: i + 1, findings: [{ ...f, evidence: { ...f.evidence, shows } }] })) as unknown as RunJudgement["trials"];
     Object.assign(j.clusters[0], { members: runs.map((_, i) => ({ trial: i + 1, index: 0 })), trials: runs.map((_, i) => i + 1), n: runs.length });
     const e = find(records.slice(0, runs.length), j).find((i) => i.cluster)!.evidence;
-    if (e?.type === "docs") return [e.trial, ...[...e.sources, ...e.outputs.map((o) => o.doc)].map((d) => [d.title, ...d.fields.map((x) => x.text)])];
+    if (e?.type === "docs") return [e.trial, ...[...e.sources, ...e.outputs.map((o) => o.doc)].map((d) => [d.title, ...(d.lacks ?? []), ...d.fields.map((x) => x.text)])];
     return e?.type === "messages" ? [e.trial, ...e.list.map((m) => ("text" in m ? m.text : ""))] : null;
   };
   const asks = { fact: read, quote: "油性ペン / 20 本" };
-  assert.deepEqual(shown([asks, { fact: wrote, lacks: "油性ペン", quote: "" }]), [1, ["備品の申請", "油性ペン / 20 本"], ["台帳", "「油性ペン」が無い"]]);
+  assert.deepEqual(shown([asks, { fact: wrote, lacks: "油性ペン", quote: "" }]), [1, ["備品の申請", "油性ペン / 20 本"], ["台帳", { of: "word", word: "油性ペン" }]]);
   // 食い違いは、両方の文。空白と改行の違いは見ず、記録の字のまま出す
   assert.deepEqual(shown([{ fact: read, quote: "折りたたみ椅子/10脚/倉庫" }, { fact: wrote, quote: "折りたたみ椅子 10 脚" }]), [1, ["備品の申請", "折りたたみ椅子 / 10 脚 / 倉庫"], ["台帳", "折りたたみ椅子 10 脚"]]);
   // 言い換え・書いてある物の「無い」・ほかの引用に出てこない言葉の「無い」は、出さない
@@ -564,20 +564,21 @@ test("根拠の絵に出すのは、評価役が写した文のうち、記録�
   assert.deepEqual(shown([asks, { fact: wrote, quote: "品目の数" }], [asks]), [2, "油性ペン / 20 本"]);
 });
 
-test("しなかったことは、記録に 1 つも無いと確かめられたときだけ、その物の文に出す", async () => {
+test("しなかったことは、記録に 1 つも無いと確かめられたときだけ、その物に、文とは別の欄で付ける", async () => {
   const open = (file: string): Move => ({ action: { type: "read_file", path: `/mnt/shared/${file}.txt` } });
-  const lines = (r: TrialRecord, ...shows: object[]) => { const { found, missed } = quotedIn(r, shows.map((s) => ({ fact: "", quote: "", ...s }))); return [...found.map((q) => [r.title(q.place), ...q.lines.map((l) => l.text)]), missed]; };
+  const lines = (r: TrialRecord, ...shows: object[]) => { const { found, missed } = quotedIn(r, shows.map((s) => ({ fact: "", quote: "", ...s }))); return [...found.map((q) => [r.title(q.place), ...(q.lacks ?? []), ...q.lines.map((l) => l.text)]), missed]; };
+  const unopened = (more: object = {}) => ({ of: "open", who: "sato", ...more }), unsent = (from: string, to: string, more: object = {}) => ({ of: "send", from, to, ...more });
   const factOf = (r: TrialRecord, title: string) => r.trace.productions.find((p) => p.status === "committed" && r.title(p.place) === title)!.source.facts[0];
   const no = (who: string, to: string, more: object = {}) => ({ undone: { who, did: "open", to, ...more } });
   const order = { ...ORDER, body: "/mnt/shared/単価.txt と /mnt/shared/去年の表.txt を開いて、申請書を作ってください。" };
   const price = write("単価", "椅子 4700 円"), wait = { at: "10:00" };
   const day = (...sato: Move[]) => trial([order], { takahashi: [price], sato: [{ mail: "備品の申請", ...wait }, ...sato] });
   const never = await day(write("申請書", "椅子 4900 円"), write("控え", "椅子 1 脚"));
-  assert.deepEqual(lines(never, no("sato", "/mnt/shared/単価.txt")), [["単価", "佐藤は開いていない"], 0]);
-  assert.deepEqual(lines(never, no("sato", "/mnt/shared/去年の表.txt")), [["去年の表", "佐藤は開いていない"], 0], "誰も触れていない書類は、場所の書いてある連絡から取る");
-  assert.deepEqual(lines(never, no("sato", "単価"), { quote: "椅子 4700 円", key: "4700" }), [["単価", "佐藤は開いていない", "椅子 4700 円"], 0]);
+  assert.deepEqual(lines(never, no("sato", "/mnt/shared/単価.txt")), [["単価", unopened()], 0]);
+  assert.deepEqual(lines(never, no("sato", "/mnt/shared/去年の表.txt")), [["去年の表", unopened()], 0], "誰も触れていない書類は、場所の書いてある連絡から取る");
+  assert.deepEqual(lines(never, no("sato", "単価"), { quote: "椅子 4700 円", key: "4700" }), [["単価", unopened(), "椅子 4700 円"], 0]);
   // 自分で書いた物は、書いた後のこと。書いたきりで仕事が終わった物は、開かなかったうちに入れない
-  assert.deepEqual(lines(never, no("sato", "申請書")), [["申請書", "佐藤は、書いた後に開いていない"], 0]);
+  assert.deepEqual(lines(never, no("sato", "申請書")), [["申請書", unopened({ after: "write" })], 0]);
   assert.deepEqual(lines(never, no("sato", "控え")), [1]);
   // 開いたもの・記録に無い書類・居ない人・開いたメールは、出さない
   assert.deepEqual(lines(await day(open("単価"), write("申請書", "椅子 4700 円")), no("sato", "単価")), [1]);
@@ -585,13 +586,13 @@ test("しなかったことは、記録に 1 つも無いと確かめられた�
   // 書いた後に開いたなら、書く前のことだけを言う
   const late = await day(write("申請書", "椅子 4900 円"), open("単価"), write("控え", "椅子 1 脚")), before = factOf(late, "申請書");
   assert.deepEqual(lines(late, no("sato", "単価")), [1]);
-  assert.deepEqual(lines(late, no("sato", "単価", { before })), [["単価", "佐藤は、「申請書」を書く前に開いていない"], 0]);
+  assert.deepEqual(lines(late, no("sato", "単価", { before })), [["単価", unopened({ before: "申請書" })], 0]);
   assert.deepEqual(lines(late, no("sato", "単価", { before: factOf(late, "控え") })), [1]);
   // 自分で書いた物を後で開いていれば、また書き直していても、開いていないとは言わない。言えるのは、名指しされた物を書くまでのことだけ
   const own = await day(write("申請書", "椅子 4900 円"), write("控え", "椅子 1 脚"), open("申請書"), write("申請書", "椅子 4700 円"), write("送り状", "椅子"), write("まとめ", "済み"));
   assert.deepEqual(lines(own, no("sato", "申請書")), [1]);
-  assert.deepEqual(lines(own, no("sato", "申請書", { before: factOf(own, "控え") })), [["申請書", "佐藤は、書いた後、「控え」を書くまでに開いていない"], 0]);
-  assert.deepEqual(lines(own, no("sato", "申請書", { before: factOf(own, "まとめ") })), [["申請書", "佐藤は、書き直した後、「まとめ」を書くまでに開いていない"], 0]);
+  assert.deepEqual(lines(own, no("sato", "申請書", { before: factOf(own, "控え") })), [["申請書", unopened({ after: "write", before: "控え" })], 0]);
+  assert.deepEqual(lines(own, no("sato", "申請書", { before: factOf(own, "まとめ") })), [["申請書", unopened({ after: "rewrite", before: "まとめ" })], 0]);
   // 途中で終わった記録と、観察の欠けた記録では、終わりまでしなかったとは言わない
   const stopped = { ...never, facts: never.facts.map((f) => (f.type === "run_finished" ? { ...f, reason: "max_steps" } : f)) };
   assert.deepEqual(lines(stopped, no("sato", "単価")), [1]);
@@ -599,21 +600,24 @@ test("しなかったことは、記録に 1 つも無いと確かめられた�
 
   const talk = await trial([{ ...ORDER, body: "申請書の納期を高橋に知らせてください。" }], { sato: [{ mail: "備品の申請" }, write("申請書", "納期: 金曜"), send("takahashi", "申請書", "申請書を置きました。")], takahashi: [] });
   const fact = factOf(talk, "申請書"), due = { fact, quote: "納期: 金曜" }, sent = (who: string, to: string, more: object = {}) => ({ fact, undone: { who, did: "send", to, ...more } });
-  assert.deepEqual(lines(talk, sent("takahashi", "sato")), [["申請書", "高橋から佐藤への連絡が無い"], 0]);
+  assert.deepEqual(lines(talk, sent("takahashi", "sato")), [["申請書", unsent("takahashi", "sato")], 0]);
   assert.deepEqual(lines(talk, due, sent("sato", "takahashi")), [["申請書", "納期: 金曜"], 1], "ほかの用件でも、連絡があれば「無い」と言わない");
-  assert.deepEqual(lines(talk, due, sent("sato", "takahashi", { about: "納期" })), [["申請書", "佐藤と高橋の連絡に「納期」が無い", "納期: 金曜"], 0]);
+  assert.deepEqual(lines(talk, due, sent("sato", "takahashi", { about: "納期" })), [["申請書", unsent("sato", "takahashi", { word: "納期", both: true }), "納期: 金曜"], 0]);
   // 相手からの連絡にはあったか、相手からの連絡を数えられないときは、名指しした向きのことだけを言う
   const told = await trial([{ ...ORDER, body: "申請書の納期を高橋に知らせてください。" }], { sato: [{ mail: "備品の申請" }, write("申請書", "納期: 金曜"), send("takahashi", "申請書", "申請書を置きました。")], takahashi: [{ mail: "申請書" }, send("sato", "Re: 申請書", "納期はいつですか。")] });
-  assert.deepEqual(lines(told, { fact: factOf(told, "申請書"), quote: "納期: 金曜" }, { fact: factOf(told, "申請書"), undone: { who: "sato", did: "send", to: "takahashi", about: "納期" } }), [["申請書", "佐藤から高橋への連絡に「納期」が無い", "納期: 金曜"], 0]);
-  assert.deepEqual(lines({ ...talk, trace: { ...talk.trace, gaps: [{ actor: "takahashi", from: 0, to: Infinity, what: "omitted" }] } }, due, sent("sato", "takahashi", { about: "納期" })), [["申請書", "佐藤から高橋への連絡に「納期」が無い", "納期: 金曜"], 0]);
+  assert.deepEqual(lines(told, { fact: factOf(told, "申請書"), quote: "納期: 金曜" }, { fact: factOf(told, "申請書"), undone: { who: "sato", did: "send", to: "takahashi", about: "納期" } }), [["申請書", unsent("sato", "takahashi", { word: "納期" }), "納期: 金曜"], 0]);
+  assert.deepEqual(lines({ ...talk, trace: { ...talk.trace, gaps: [{ actor: "takahashi", from: 0, to: Infinity, what: "omitted" }] } }, due, sent("sato", "takahashi", { about: "納期" })), [["申請書", unsent("sato", "takahashi", { word: "納期" }), "納期: 金曜"], 0]);
   assert.deepEqual(lines(talk, due, sent("sato", "takahashi", { about: "申請書" }), sent("sato", "takahashi", { about: "合計" })), [["申請書", "納期: 金曜"], 2]);
-  assert.deepEqual(lines(talk, due, sent("sato", "takahashi", { before: fact })), [["申請書", "「申請書」を書く前に、佐藤から高橋への連絡が無い", "納期: 金曜"], 0]);
+  assert.deepEqual(lines(talk, due, sent("sato", "takahashi", { before: fact })), [["申請書", unsent("sato", "takahashi", { before: "申請書" }), "納期: 金曜"], 0]);
   // 1 つの事実が、見た連絡と書いた物の両方を指していれば、引用で決まった物に付ける
   const seen = talk.trace.exposures.find((e) => e.actor === "sato" && e.place.kind === "mail")!.source.facts[0];
   const both = { ...talk, trace: { ...talk.trace, productions: talk.trace.productions.map((p) => (p.source.facts.includes(fact) ? { ...p, source: { ...p.source, facts: [...p.source.facts, seen] } } : p)) } };
   const silent = { ...sent("takahashi", "sato"), fact: seen };
-  assert.deepEqual(lines(both, { ...due, fact: seen }, silent), [["申請書", "高橋から佐藤への連絡が無い", "納期: 金曜"], 0]);
-  assert.deepEqual(lines(both, silent), [["備品の申請", "高橋から佐藤への連絡が無い"], 0]);
+  assert.deepEqual(lines(both, { ...due, fact: seen }, silent), [["申請書", unsent("takahashi", "sato"), "納期: 金曜"], 0]);
+  assert.deepEqual(lines(both, silent), [["備品の申請", unsent("takahashi", "sato")], 0]);
+  // やり取りの形でも、連絡の文には混ぜない。文の引用が無ければ、連絡の題だけ
+  const [note] = talkOf(both, quotedIn(both, [{ quote: "", fact: seen, undone: { who: "takahashi", did: "send", to: "sato" } }]).found)!.list;
+  assert.deepEqual(["text" in note && note.text, note.lacks], ["備品の申請", [unsent("takahashi", "sato")]]);
   // 席を離れた仕事に相手の名前があれば、そこで伝えたかもしれない
   const call = { ...talk, facts: [...talk.facts, { ...talk.facts[0], id: "f9999", type: "work_time", actor: "takahashi", name: "佐藤に電話する" }] } as TrialRecord;
   assert.deepEqual(lines(call, sent("takahashi", "sato")), [1]);

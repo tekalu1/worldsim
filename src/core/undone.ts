@@ -1,5 +1,6 @@
-// 評価役が名指しした「しなかったこと」（開かなかった・送らなかった）を、記録で確かめて文にする。確かめられないものは言わない。
+// 評価役が名指しした「しなかったこと」（開かなかった・送らなかった）を、記録で確かめる。確かめられないものは言わない。
 import type { TrialRecord } from "./issue-finds.ts";
+import type { Lack } from "./issues.ts";
 import { personOf } from "./names.ts";
 import type { Undone } from "./shows.ts";
 import type { Exposure, Place, Production } from "./trace.ts";
@@ -22,8 +23,8 @@ export function openable(r: TrialRecord, things: Entry[], name: string, cited: E
   return told && { place: { kind: "file", object: key }, order: told.order, t: told.t, text: "" };
 }
 
-/** しなかったことの文。place は開かなかった物、until はその前にしなかったと言う物、told は言葉がほかの引用にあるか。 */
-export function undoneIn(r: TrialRecord, u: Undone, place: Place, until: Production | undefined, told: (word: string) => boolean): string | undefined {
+/** しなかったこと。place は開かなかった物、until はその前にしなかったと言う物、told は言葉がほかの引用にあるか。 */
+export function undoneIn(r: TrialRecord, u: Undone, place: Place, until: Production | undefined, told: (word: string) => boolean): Lack | undefined {
   // 職場の外の人が何をしたかは、記録に無い
   const who = personOf(r.people, u.who);
   if (!who || !r.trace.people.some((p) => p.id === who.id)) return;
@@ -33,8 +34,8 @@ export function undoneIn(r: TrialRecord, u: Undone, place: Place, until: Product
   return (!stop || ["quiescent", "stop_time"].includes(String(stop)) ? say() : undefined) ?? (until && say(until));
 }
 
-/** end までの間にしていなければ文を返す。end が無ければ、記録の終わりまで。 */
-type Say = (end?: Production) => string | undefined;
+/** end までの間にしていなければ返す。end が無ければ、記録の終わりまで。 */
+type Say = (end?: Production) => Lack | undefined;
 
 function notOpened(r: TrialRecord, who: string, place: Place): Say {
   const { trace } = r;
@@ -54,9 +55,7 @@ function notOpened(r: TrialRecord, who: string, place: Place): Say {
     if (trace.exposures.some((e) => e.actor === who && during(e) && ((e.place.kind === place.kind && e.place.object === place.object) || ids.has(e.origin ?? "") || shown.has(e.id)))) return;
     // 書いてすぐ仕事が終わったのは、開かなかったうちに入らない
     if (own && !end && ![...trace.productions, ...trace.exposures].some((e) => e.actor === who && e.place.kind !== "observation" && e.place.object !== place.object && during(e))) return;
-    const name = r.name(who), title = end && `「${r.title(end.place)}」を書く`;
-    if (own) return `${name}は、${own === mine[0] ? "書いた" : "書き直した"}後${title ? `、${title}まで` : ""}に開いていない`;
-    return title ? `${name}は、${title}前に開いていない` : `${name}は開いていない`;
+    return { of: "open", who: r.who(who), ...(own && { after: own === mine[0] ? "write" : "rewrite" }), ...(end && { before: r.title(end.place) }) };
   };
 }
 
@@ -77,10 +76,10 @@ function notSent(r: TrialRecord, who: string, { to, about }: Undone, told: (word
     const lacks = (ps?: Production[]) => !!ps && !!word && !!clean(word) && told(word) && ps.every((p) => !clean(`${p.subject ?? ""}\n${p.text}`).includes(clean(word)));
     const got = sent(who, target.id, name);
     if (!got || (got.length && !lacks(got))) return;
-    const when = end ? `「${r.title(end.place)}」を書く前に、` : "";
-    if (!got.length) return `${when}${r.name(who)}から${name}への連絡が無い`;
+    const lack: Lack = { of: "send", from: r.who(who), to: r.who(target.id), ...(end && { before: r.title(end.place) }) };
+    if (!got.length) return lack;
     // 相手からの連絡にも無いと確かめられたら、2 人の間に無いと言う（職場の外の人が何を伝えたかは、記録に無いことがある）
     const both = r.trace.people.some((p) => p.id === target.id) && lacks(sent(target.id, who, r.name(who)));
-    return `${when}${r.name(who)}${both ? `と${name}の` : `から${name}への`}連絡に「${word}」が無い`;
+    return { ...lack, word, ...(both && { both }) };
   };
 }

@@ -3,7 +3,7 @@
 import type { Action } from "./actions.ts";
 import { dayAsRecorded, readWork, hasPace, type BurdenOf, type Work } from "./burden.ts";
 import { awayAt, hhmm, type Claim, type Thing } from "./issue-check.ts";
-import type { DayView, Doc, Issue, Line, Message, Size } from "./issues.ts";
+import type { DayView, Doc, Issue, Lack, Line, Message, Size } from "./issues.ts";
 import type { Finding } from "./judge.ts";
 import { wordsAt, type Shown } from "./shows.ts";
 import { isCode, personOf, withoutMail, withOutsiders, type Named } from "./names.ts";
@@ -248,7 +248,7 @@ export function docsOf(r: TrialRecord, steps: number[], facts: string[], share =
 }
 
 /** 引用のある物の 1 つの版か、席を離れてした仕事（deed）。書いた記録が残っていれば made、職場に初めからあった物なら、見た記録だけがある。 */
-interface Quoted { place: Place; order: number; t: number; text: string; actor?: string; deed?: boolean; made?: Production; written?: Written; lines: Line[] }
+interface Quoted { place: Place; order: number; t: number; text: string; actor?: string; deed?: boolean; made?: Production; written?: Written; lines: Line[]; lacks?: Lack[] }
 /** 1 つの物に見せる文の数。 */
 const LINES = 3;
 
@@ -297,25 +297,24 @@ export function quotedIn(r: TrialRecord, shows: Shown[]): { found: Quoted[]; mis
   }
   // 「無い」と言うのは、ほかの引用にある言葉が、名指しされた物に 1 度も出てこないときだけ
   const told = found.map((q) => ({ q, text: q.lines.map((l) => clean(l.text)).join("\n") }));
-  /** 記録の文でなく、記録に無いことを言う行。 */
-  const nothing = (q: Quoted, text: string) => q.lines.unshift({ text, words: [[0, text.length]] });
+  const nothing = (q: Quoted, lack: Lack) => (q.lacks ??= []).push(lack);
   for (const { fact, lacks } of shows) {
     if (!lacks || !clean(lacks)) continue;
     const e = at(fact).find((x) => !("deed" in x));
     const q = e && put(e, "");
-    if (q && !clean(q.text).includes(clean(lacks)) && told.some((x) => x.q !== q && x.text.includes(clean(lacks)))) nothing(q, `「${lacks.trim()}」が無い`);
+    if (q && !clean(q.text).includes(clean(lacks)) && told.some((x) => x.q !== q && x.text.includes(clean(lacks)))) nothing(q, { of: "word", word: lacks.trim() });
     else missed++;
   }
   for (const { fact, undone } of shows) {
     if (!undone) continue;
     const e = undone.did === "open" ? openable(r, things, undone.to, at(fact)) : at(fact)[0];
     const until = undone.before ? at(undone.before).find((x): x is Production => "status" in x) : undefined;
-    const text = e && undoneIn(r, undone, e.place, until, (word) => told.some((x) => x.text.includes(clean(word))));
+    const lack = e && undoneIn(r, undone, e.place, until, (word) => told.some((x) => x.text.includes(clean(word))));
     // 1 つの手で聞いて話すことがある。送らなかったことは、同じ事実からの引用がある物に付ける
-    if (text) nothing((undone.did === "send" && cited.get(fact)) || put(e, ""), text);
+    if (lack) nothing((undone.did === "send" && cited.get(fact)) || put(e, ""), lack);
     else missed++;
   }
-  return { found: found.map((q) => ({ ...q, lines: q.lines.slice(0, LINES) })).filter((q) => q.lines.length).sort(inTime), missed };
+  return { found: found.map((q) => ({ ...q, lines: q.lines.slice(0, LINES) })).filter((q) => q.lines.length || q.lacks).sort(inTime), missed };
 }
 
 /** 何行かを 1 つの文にする。決め手の位置は、つないだ文の中の位置に直す。 */
@@ -331,7 +330,7 @@ const words = (q: Quoted) => q.place.kind === "mail" || q.place.kind === "voice"
 export function talkOf(r: TrialRecord, found: Quoted[]): Messages | null {
   if (!found.some((q) => q.deed) && !found.every((q) => q.made && words(q))) return null;
   const list = found.map((q): Messages["list"][number] => {
-    const line = joined(q.lines);
+    const line = { ...(q.lines.length ? joined(q.lines) : { text: r.title(q.place) }), ...(q.lacks && { lacks: q.lacks }) };
     return q.made && words(q) ? { ...messageOf(r, q.made), ...line } : { own: q.actor ?? r.trace.people[0].id, at: q.t, ...line, act: q.deed ? "away" : q.made ? "type" : "read" };
   });
   return { type: "messages", trial: r.trial, people: [...new Set(list.flatMap((m) => ("own" in m ? [m.own] : [m.from, m.to])))], list };
@@ -343,11 +342,11 @@ export function sheetsOf(r: TrialRecord, found: Quoted[], who?: string, share = 
   const mine = found.filter((q) => q.made?.actor === actor && actor);
   const outputs = mine.filter((q, i) => !mine.slice(i + 1).some((x) => x.place.object === q.place.object)).slice(-4);
   const sources = found.filter((q) => !outputs.includes(q)).slice(0, 3);
-  const doc = (q: Quoted): Doc => ({ title: r.title(q.place), place: placeOf(q.place), fields: q.lines });
+  const doc = (q: Quoted): Doc => ({ title: r.title(q.place), place: placeOf(q.place), fields: q.lines, ...(q.lacks && { lacks: q.lacks }) });
   const written = outputs.flatMap((q) => q.written ?? []), of = written.length === outputs.length ? share(written) : null;
   return {
     type: "docs", trial: r.trial, actor: actor ?? r.trace.people[0].id, times: 1, sources: sources.map(doc),
-    outputs: outputs.map((q) => (q.written ? outputOf(r, q.written, doc(q).fields, of) : { doc: doc(q), min: 0, act: "type" as const, of: null })),
+    outputs: outputs.map((q) => (q.written ? { ...outputOf(r, q.written, q.lines, of), doc: doc(q) } : { doc: doc(q), min: 0, act: "type" as const, of: null })),
   };
 }
 
