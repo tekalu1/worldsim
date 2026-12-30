@@ -134,7 +134,7 @@ function reader(seen: string[] = []): LlmProvider {
       const record = req.prompt.slice(0, req.prompt.indexOf("## 確かめる課題"));
       const results = [...req.prompt.matchAll(/^### (p\d+): 課題 (\S+)$/gm)].map(([, id, x]) => {
         const occurred = record.includes(`[起きた ${x}]`);
-        return { id, reached: !record.includes(`[未到達 ${x}]`), occurred, facts: occurred ? ["f0001"] : [], reason: "", differs: "" };
+        return { id, reached: !record.includes(`[未到達 ${x}]`), occurred, facts: occurred ? ["f0001"] : [], reason: "", parts: [same] };
       });
       return { text: JSON.stringify({ results }), costUsd: 0, wallMs: 0, usage };
     },
@@ -142,6 +142,9 @@ function reader(seen: string[] = []): LlmProvider {
 }
 
 const parts = createParts();
+/** 題と比べた答え。wrong は、題と違う所。 */
+const same = { say: "題", who: "", facts: ["f0001"], words: "", ok: true };
+const partsOf = (wrong = "") => [wrong ? { ...same, words: wrong, ok: false } : same];
 async function compare(a: MemoryStore, b: MemoryStore, seen?: string[], target?: string) {
   const out = new MemoryStore("out");
   const res = await compareStores(a, b, { target, llm: () => reader(seen), model: "reader", match: "llm", parts, out: () => out });
@@ -240,7 +243,7 @@ test("「起きた」は、記録にある事実の id が無ければ採らな�
     name: "no-facts",
     async complete() {
       calls++;
-      return { text: JSON.stringify({ results: [{ id: "p1", reached: true, occurred: true, facts: ["f9999"], differs: "" }] }), costUsd: 0.001, wallMs: 1, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+      return { text: JSON.stringify({ results: [{ id: "p1", reached: true, occurred: true, facts: ["f9999"], parts: [same] }] }), costUsd: 0.001, wallMs: 1, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
     },
   };
   const issues: RecheckIssue[] = [{ key: "k", title: "課題 x", description: "" }];
@@ -484,15 +487,16 @@ test("単独の評価は全部の課題を試行ごとに 1 回で見直し、�
   assert.equal(rowOf(res,"Y").counts?.a.not_reached, 1);
   const bad = reader();
   const missing = { ...y, rechecks: undefined };
-  await recheckClusters(trialStores(store), trials, [missing], { ...bad, complete: async req => ({ ...await bad.complete(req), text: req.actorId === "judge-title" ? JSON.stringify({ titles: [{ id: y.id, title: y.title, trials: [{ trial: 1, holds: true }] }] }) : '{"results":[]}' }) }, parts, usage);
+  await recheckClusters(trialStores(store), trials, [missing], { ...bad, complete: async req => ({ ...await bad.complete(req), text: req.actorId === "judge-title" ? JSON.stringify({ titles: [{ id: y.id, title: y.title, parts: ["題"], trials: [{ trial: 1, checks: [{ no: 1, ok: true }], holds: true }] }] }) : '{"results":[]}' }) }, parts, usage);
   assert.deepEqual([missing.unknown, missing.n], [2,1]);
   await recheckClusters(trialStores(store), trials, [y], { ...bad, complete: async req => ({ ...await bad.complete(req), error: "429" }) }, parts, usage);
   assert.match(usage.error!, /判定できなかった.*429/);
 });
 
 /** 回ごとに答えを決めた見直し役。differs は、起きたが題と違う所（null は、起きなかった）。titles は、題を直す係の答え（呼ばれるたびに 1 つ）。untold は、一緒に出す文の違う所。 */
-function titled(differs: Record<number, string | null>, titles: unknown[] = [], untold = "") {
+function titled(differs: Record<number, string | null>, titles: unknown[] = [], untold = "", more?: { facts: string[]; who: string }) {
   const store = run("a", times(3, (i) => ({ occurred: [`X${i + 1}`, "9 月の表と 10 月の表"] })), []);
+  if (more) store.append("trial-03/facts.jsonl", JSON.stringify({ id: "f0002", t: 1, tc: "09:01:00", type: "action_result", actor: "a", step: 1, ok: true }) + "\n");
   const finding = (n: number) => ({ title: "9 月の表を 10 月の表に写した", signature: "表", observed: `回 ${n} に起きたこと`, severity: n === 1 ? "high" : "low", steps: [1], evidence: { facts: ["f0001"] } });
   const trials = trialStores(store).map(({ label }, i) => ({ trial: i + 1, dir: label, findings: i < 2 ? [finding(i + 1)] : [] })) as unknown as TrialJudgement[];
   const c: Cluster = { id: "c1", title: "9 月の表を 10 月の表に写した", cause: "work_process", severity: "high", members: [{ trial: 1, index: 0 }, { trial: 2, index: 0 }], trials: [1, 2], k: 2, n: 3, rate: 2 / 3 };
@@ -503,14 +507,14 @@ function titled(differs: Record<number, string | null>, titles: unknown[] = [], 
     async complete(req) {
       const trial = Number(/\[起きた X(\d)\]/.exec(req.prompt)?.[1]);
       const text = req.actorId === "judge-title"
-        ? JSON.stringify({ titles: [titles[Math.min(asked.push(req.prompt), titles.length) - 1]] })
-        : JSON.stringify({ results: [{ id: "p1", reached: true, occurred: differs[trial] !== null, facts: ["f0001"], reason: "見た", differs: differs[trial] ?? "", told: [{ no: 1, seen: untold, ok: !untold }], shows: [{ fact: "f0001", quote: `写した ${trial}` }] }] });
+        ? JSON.stringify({ titles: [{ parts: ["題"], ...titles[Math.min(asked.push(req.prompt), titles.length) - 1] as object }] })
+        : JSON.stringify({ results: [{ id: "p1", reached: true, occurred: differs[trial] !== null, facts: (trial === 3 && more?.facts) || ["f0001"], reason: "見た", parts: partsOf(differs[trial] ?? "").map((p) => ({ ...p, who: more?.who ?? p.who })), told: [{ no: 1, seen: untold, ok: !untold }], shows: [{ fact: "f0001", quote: `写した ${trial}` }] }] });
       return { text, costUsd: 0.01, wallMs: 1, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
     },
   };
   return { c, asked, usage, trials, go: () => recheckClusters(trialStores(store), trials, [c], llm, parts, usage) };
 }
-const holds = (...ok: boolean[]) => ok.map((h, i) => ({ trial: i + 1, reason: `理由 ${i + 1}`, holds: h }));
+const holds = (...ok: boolean[]) => ok.map((h, i) => ({ trial: i + 1, reason: `理由 ${i + 1}`, holds: h, checks: [{ no: 1, ok: h }] }));
 
 test("題が全部の回で本当なら、題も回も変えず、題を直す係を呼ばない", async () => {
   const { c, asked, usage, trials, go } = titled({});
@@ -554,6 +558,15 @@ test("起きていないとした回も、言い直した題がそのまま本�
   }
 });
 
+test("起きたと決め直した回の根拠は、見比べた手を入れず、題の動きをした手だけにする", async () => {
+  for (const who of ["a", ""]) {
+    const { c, go } = titled({ 3: null }, [{ id: "c1", title: "9 月の表を写した", trials: holds(true, true, true) }], "", { facts: ["f0002", "f0001"], who });
+    await go();
+    // 動きをした手を挙げていなければ、答えの根拠をそのまま使う
+    assert.deepEqual([c.trials, c.rechecks!.map((r) => [r.trial, r.facts, "near" in r])], [[1, 2, 3], [[3, who ? ["f0001"] : ["f0002", "f0001"], false]]]);
+  }
+});
+
 test("題の答えに回が欠けるか、挙げた回が 1 つも残らなければ聞き直し、駄目なら割合を出さない", async () => {
   const good = { id: "c1", title: "写した", trials: holds(true, true, true) };
   const { c, asked, go } = titled({ 3: "違う" }, [{ ...good, trials: holds(true, true) }, { ...good, trials: holds(false, false, true) }, good]);
@@ -585,8 +598,8 @@ async function burden(answers: Record<number, object>, title?: object, more: obj
     async complete(req) {
       asked.push({ id: req.actorId, prompt: req.prompt });
       const trial = Number(/\[起きた X(\d)\]/.exec(req.prompt)?.[1]);
-      const text = JSON.stringify(req.actorId === "judge-title" ? { titles: [{ id: "b1", common: "", ...title }] }
-        : { results: [{ id: "p1", reached: true, did: [], occurred: true, facts: ["f0001"], reason: "見た", differs: "", told: [], ...answers[trial] }] });
+      const text = JSON.stringify(req.actorId === "judge-title" ? { titles: [{ id: "b1", common: "", parts: ["題"], ...title }] }
+        : { results: [{ id: "p1", reached: true, parts: [same], occurred: true, facts: ["f0001"], reason: "見た", told: [], ...answers[trial] }] });
       return { text, costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
     },
   };
@@ -601,7 +614,7 @@ test("手間・疲れも、まとまりと同じ見直しを通す。挙がっ�
 });
 
 test("した手が記録に無い動きは題と違う所にして、題・説明・聞くことを直す。どの回でも起きていなければ、数えない", async () => {
-  const none = { did: [{ act: "開き直す", facts: ["f9999"] }] };
+  const none = { parts: [same, { ...same, say: "開き直す", who: "a", facts: ["f9999"] }] };
   const fixed = await burden({ 1: none, 2: { ...none, told: [{ no: 1, seen: "「2 回」: 開き直していない", ok: false }, { no: 2, seen: "開いた", ok: true }, { no: 9, seen: "無い番号", ok: false }] }, 3: none }, { title: "画面を開いて読む", text: "画面を開いた。", asks: ["何回開きますか"], trials: holds(true, true, true) });
   assert.deepEqual([fixed.b.title, fixed.b.text, fixed.b.ask, fixed.results], ["画面を開いて読む", "画面を開いた。", "何回開きますか", ["occurred", "occurred", "occurred"]]);
   const { prompt } = fixed.asked.at(-1)!;
@@ -637,8 +650,8 @@ test("規則で拾った課題も、同じ見直しと題の言い直しを通�
     async complete(req) {
       asked.push({ id: req.actorId, prompt: req.prompt });
       const first = req.prompt.includes("[起きた X1]");
-      const text = JSON.stringify(req.actorId === "judge-title" ? { titles: [{ id: "r1", common: "", title: "表を、件ごとにはじめから書いている", text: "", asks: ["ひな形を開いていますか"], trials: holds(true, true, false) }] }
-        : { results: [{ id: "p1", reached: true, did: [], occurred: true, facts: ["f0001"], reason: "見た", differs: first ? "「3 回」: 4 回" : "", told: [] }] });
+      const text = JSON.stringify(req.actorId === "judge-title" ? { titles: [{ id: "r1", common: "", parts: ["題"], title: "表を、件ごとにはじめから書いている", text: "", asks: ["ひな形を開いていますか"], trials: holds(true, true, false) }] }
+        : { results: [{ id: "p1", reached: true, parts: partsOf(first ? "4 回" : ""), occurred: true, facts: ["f0001"], reason: "見た", told: [] }] });
       return { text, costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
     },
   };
@@ -649,14 +662,25 @@ test("規則で拾った課題も、同じ見直しと題の言い直しを通�
   assert.ok(asked[0].prompt.includes("1 つ残らず挙げる"));
 });
 
+test("題の条件が 1 つでも示されなければ、AI が題は本当だと答えていても、その回を数えない。条件の答えが欠ければ聞き直す", async () => {
+  const ok = (no: number, x = true) => ({ no, ok: x }), row = (trial: number, ...checks: object[]) => ({ trial, reason: "", holds: true, checks });
+  const title = { id: "c1", title: "9 月の表をそのまま写した", parts: ["9 月の表を", "そのまま写した"] };
+  const { c, asked, go } = titled({ 3: "似た表" }, [{ ...title, trials: [row(1, ok(1), ok(2)), row(2, ok(1), ok(2)), row(3, ok(1))] }, { ...title, trials: [row(1, ok(1), ok(2)), row(2, ok(1), ok(2)), row(3, ok(1), ok(2, false))] }]);
+  await go();
+  assert.deepEqual([asked.length, c.trials, c.rechecks![0].result], [2, [1, 2], "not_occurred"]);
+  // 示す行を挙げない条件も、違う所に入れる
+  const bare = await burden({ 1: { parts: [{ ...same, say: "出なければ", facts: [] }] } }, { title: "画面を開き直す", text: "2 回開き直した。", asks: ["何回開き直しますか"], trials: holds(true, true, true) });
+  assert.ok(bare.asked.at(-1)!.prompt.includes("「出なければ」: それを示す行が、この記録に無い"));
+});
+
 test("起きたのに題との違いを答えなければ、合うとみなさず聞き直す", async () => {
   const store = run("a", [{ occurred: ["x"] }], []);
   let calls = 0;
   const llm: LlmProvider = {
     name: "silent",
     async complete() {
-      const differs = calls++ ? { differs: "" } : {};
-      return { text: JSON.stringify({ results: [{ id: "p1", reached: true, occurred: true, facts: ["f0001"], ...differs }] }), costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+      const compared = calls++ ? { parts: [same] } : {};
+      return { text: JSON.stringify({ results: [{ id: "p1", reached: true, occurred: true, facts: ["f0001"], ...compared }] }), costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
     },
   };
   const r = await recheckTrial(trialStores(store)[0], [{ key: "k", title: "課題 x", description: "" }], llm, parts);

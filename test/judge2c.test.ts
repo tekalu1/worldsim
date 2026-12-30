@@ -387,7 +387,7 @@ test("画面の表示の課題は、引いた文が同じ画面に出た回な�
   fs.writeFileSync(path.join(d, "snapshots/1.txt"), "窓口\nhttp://pleiad/item/3\n\n- text: 登録 10 月 2 日\n- text: 更新 1 月 1 日\n- text: 未承認");
   fs.writeFileSync(path.join(d, "actors.jsonl"), JSON.stringify(st(1, "tanaka", "look", {}, { snapshot: "snapshots/1.txt" })));
   fs.writeFileSync(path.join(d, "facts.jsonl"), JSON.stringify(fact("f0001", 0, "action_result", { actor: "tanaka", step: 1, ok: true })));
-  const llm = new ScriptedProvider({ recheck: [{ results: ["p1", "p2", "p3"].map((id) => ({ id, reached: true, occurred: false, facts: [], reason: "見えない", differs: "" })) }] });
+  const llm = new ScriptedProvider({ recheck: [{ results: ["p1", "p2", "p3"].map((id) => ({ id, reached: true, occurred: false, facts: [], reason: "見えない", parts: [{ say: "題", facts: ["f0001"], ok: true }] })) }] });
   const issue = (key: string, ...screen: string[]) => ({ key, title: `課題 ${key}`, description: "", screen });
   const { results } = await recheckTrial(fsStore(d), [issue("both", "登録 10 月 2 日", "更新 1 月 1 日"), issue("one", "登録 10 月 2 日", "更新 1 月 9 日"), issue("inside", "未承認", "承認")], llm, defaultParts());
   assert.deepEqual(results.map((r) => [r.key, r.result, r.facts]), [["both", "occurred", ["f0001"]], ["one", "not_occurred", []], ["inside", "not_occurred", []]]);

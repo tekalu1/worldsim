@@ -32,8 +32,8 @@ export const schemas: Record<string, Schema> = {
   }, ["i", "verdict", "simulation"])) }),
   "judge-visual": object({ decision: str, reason: str, screen: str, element: str }),
   "judge-cluster": object({ clusters: array(object({ title: str, members: strings })) }),
-  recheck: object({ results: array(object({ id: str, reached: bool, did: array(object({ act: str, facts: strings })), differs: str, occurred: bool, facts: strings, reason: str, told: array(object({ no: int, did: array(object({ act: str, facts: strings })), seen: str, ok: bool })), shows }, ["id", "reached", "did", "differs", "occurred", "facts", "reason"])) }),
-  "judge-title": object({ titles: array(object({ id: str, common: str, title: str, text: str, asks: strings, trials: array(object({ trial: int, reason: str, holds: bool })) }, ["id", "common", "title", "trials"])) }),
+  recheck: object({ results: array(object({ id: str, reached: bool, parts: array(object({ say: str, who: str, facts: strings, words: str, lack: str, ok: bool })), occurred: bool, facts: strings, reason: str, told: array(object({ no: int, did: array(object({ act: str, facts: strings })), seen: str, ok: bool })), shows }, ["id", "reached", "parts", "occurred", "facts", "reason"])) }),
+  "judge-title": object({ titles: array(object({ id: str, common: str, title: str, parts: strings, text: str, asks: strings, trials: array(object({ trial: int, checks: array(object({ no: int, words: str, lack: str, ok: bool })), reason: str, holds: bool })) }, ["id", "common", "title", "parts", "trials"])) }),
   compare: object({ pairs: array(object({ a: str, b: str, reason: str })) }),
 };
 

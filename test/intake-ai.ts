@@ -80,7 +80,7 @@ function match(prompt: string) {
 const jobs = (prompt: string) => ({ jobs: [{ id: "n1", name: "申し込みを受けて返事をする", who: ["管理係"] }], of: [...prompt.matchAll(/^([sp]\d+(?:\.\d+)?) /gm)].map((m) => ({ claim: m[1], job: "n1" })) });
 
 /** 挙がった課題は、どれもその 1 日で起きたとする。 */
-const again = (prompt: string) => ({ results: [...prompt.slice(prompt.indexOf("## 確かめる課題")).matchAll(/^### (p\d+): /gm)].map((m) => ({ id: m[1], reached: true, occurred: true, facts: [/f\d{4}/.exec(prompt)?.[0]], reason: "見た", differs: "" })) });
+const again = (prompt: string) => ({ results: [...prompt.slice(prompt.indexOf("## 確かめる課題")).matchAll(/^### (p\d+): /gm)].map((m) => ({ id: m[1], reached: true, occurred: true, facts: [/f\d{4}/.exec(prompt)?.[0]], reason: "見た", parts: [{ say: "題", facts: [/f\d{4}/.exec(prompt)?.[0]], ok: true }] })) });
 
 type Step = "read" | "said" | "jobs" | "build" | "judge" | "other";
 function answer(prompt: string, system: string): [Step, object] {

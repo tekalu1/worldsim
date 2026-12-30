@@ -1392,20 +1392,21 @@ const TITLE_SYSTEM = `あなたは課題の題を直す係です。同じ仕事�
    - 「困る人」が書いてあれば、題も text も、その人に起きたことにする。ほかの人の話だけになる回は holds: false にする。
    - 起きた回の「今の題と違う所」が全部「無し」なら、もとの題を 1 字も変えずに書く。
    - 「起きていないとした」回に合わせて題を変えない。「または」「など」で違うことを並べない。回や回数に触れない。
-3. trials: 書いた title を、渡された全部の回の抜き書きと 1 回ずつ、言葉ごとに照らす。
-   reason に、その回で実際に起きたことを短く書く。title の全部がその回でそのまま本当なら holds を true、1 か所でも違うか抜き書きで確かめられなければ false。
-   「起きていないとした」回も同じに照らし、書いた title の困りごとがその回でも起きていれば true。起きた回とは、同じ見方で比べる。起きた回で題のことだとした手・文・数と、同じことがこの回にもあれば true。量が違う・早く済んだ・ほかの手間の方が大きい、は false の理由にしない。false にするなら、起きた回とどこが違うかを reason に書く。
+3. parts と trials: 書いた title が言うことを条件に分けて parts に並べ（誰が・何を・いくつ・どうした・何をしなかった・なぜ困るか。title の言葉のまま切り、1 つも落とさない）、渡された全部の回の抜き書きと 1 回ずつ照らす。
+   checks に、parts の番号ごとに 1 つずつ答える。words は、その条件を示す文か手を、その回の抜き書きの言葉のまま短く写す。lack は、条件が言うのに words には出てこないこと・words とは別のこと。読む人が考えて補わないと同じにならないなら書き、言い方が違うだけなら書かない。無ければ空文字 ""。ok は、lack が空で、words が条件のとおりのときだけ true。抜き書きに示す所が無ければ false。
+   reason に、その回で実際に起きたことを短く書く。holds は、checks が全部 true なら true、1 つでも false なら false。
+   「起きていないとした」回も同じ条件で照らし、全部の条件がその回でも本当なら true。起きた回とは、同じ見方で比べる。起きた回で題のことだとした手・文・数と、同じことがこの回にもあれば true。量が違う・早く済んだ・ほかの手間の方が大きい、は false の理由にしない。false にするなら、起きた回とどこが違うかを reason に書く。
    「この記録で数えた量」と「数えた量」がある回は、題が言う量・割合・割り込みの数を、その数で決める。
 4. text と asks: 「一緒に出す文」が付いた課題だけ書く。もとの説明と聞くことから、記録と違う所と、書いた title に合わない所だけを落とす。文の一部だけが違えば、そこだけを落としてつなぐ。落とすと何に困るのかが分からなくなる所だけは、抜き書きの手と事実にそのまま書いてある言い方に直す（順番・数・相手・していないことを、自分で組み立てない）。ほかの文は 1 字も変えずに写し、新しいことを足さない。説明が無ければ text は空文字 ""。
    asks は、もとの聞くことと同じ数を、同じ順に書く。どれも、記録に無い動き・物・結末（「いつ決めましたか」と聞いて、決めたことにする など）を前提にしない、事実で答えられる 1 つの問いにする。聞く相手は変わらないので、その人が自分で知っているかしたことを聞く。
 
 答えは JSON だけ（前後に説明を書かない）。全部の課題に、渡された全部の回を 1 つずつ答える:
-{"titles":[{"id":"c1","common":"…","title":"…","text":"…","asks":["…"],"trials":[{"trial":1,"reason":"…","holds":true}]}]}`;
+{"titles":[{"id":"c1","common":"…","title":"…","parts":["…","…"],"text":"…","asks":["…"],"trials":[{"trial":1,"checks":[{"no":1,"words":"…","lack":"","ok":true},{"no":2,"words":"…","lack":"","ok":true}],"reason":"…","holds":true}]}]}`;
 
-const TitlesSchema = z.object({ titles: z.array(z.object({ id: z.string(), title: z.string(), text: z.string().default(""), asks: z.array(z.string()).default([]), trials: z.array(z.object({ trial: z.number(), reason: z.string().default(""), holds: z.boolean() })) })) });
+const TitlesSchema = z.object({ titles: z.array(z.object({ id: z.string(), title: z.string(), parts: z.array(z.string()).min(1), text: z.string().default(""), asks: z.array(z.string()).default([]), trials: z.array(z.object({ trial: z.number(), checks: z.array(z.object({ no: z.number(), lack: z.string().default(""), ok: z.boolean() })), reason: z.string().default(""), holds: z.boolean() })) })) });
 
 /** 場面まで進んだ 1 回。as は、確かめて挙げた回・1 日を見て挙がった回・見直して起きたとした回・起きていないとした回。differs は、題のうちこの回では本当でない所。untold は、この回のこととして出す文のうち記録と違う所。 */
-interface Scene { trial: number; as: "見つけた" | "挙がった" | "起きた" | "起きていないとした"; observed: string; differs: string; untold?: string; facts: string[]; steps: number[] }
+interface Scene { trial: number; as: "見つけた" | "挙がった" | "起きた" | "起きていないとした"; observed: string; differs: string; untold?: string; facts: string[]; near?: string[]; steps: number[] }
 
 /** 題か、一緒に出す文に、起きた回の記録と違う所があるか。 */
 const misses = (hs: Scene[]) => hs.some(h => (h.as !== "起きていないとした" && h.differs) || h.untold);
@@ -1453,14 +1454,14 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
       usage.error = `試行 ${trial} の割合を判定できなかった（${check.llm.error}）`;
       return;
     }
-    for (const { differs = "", untold, shows, ...answer } of check.results) {
+    for (const { differs = "", untold, shows, near, ...answer } of check.results) {
       const c = issues.find(c => c.id === answer.key)!;
       if (!isCluster(c)) {
         const occurred = answer.result === "occurred";
         const own = isRule(c) ? c.seen.find(s => s.trial === trial) : trial === c.trial ? { text: c.text, steps: [], facts: [] } : undefined;
         (c.rechecks ??= []).push({ ...answer, trial, ...(own && occurred && shows && isBurden(c) ? { shows } : {}) });
         if (own) scenes.get(c)!.push({ trial, as: "挙がった", observed: own.text, differs: occurred ? differs : differs || answer.reason || "確かめられなかった", ...(untold ? { untold } : {}), facts: [...new Set([...own.facts, ...answer.facts])], steps: own.steps });
-        else if (answer.facts.length) scenes.get(c)!.push({ trial, as: occurred ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, steps: [] });
+        else if (answer.facts.length) scenes.get(c)!.push({ trial, as: occurred ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, near, steps: [] });
         continue;
       }
       const f = c.members.filter(m => m.trial === trial).map(findingOf)[0];
@@ -1469,7 +1470,7 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
       if (f) scenes.get(c)!.push({ trial, as: "見つけた", observed: f.observed, differs: answer.result === "occurred" ? differs : differs || answer.reason || "確かめられなかった", ...(untold ? { untold } : {}), facts: [...new Set([...f.evidence.facts, ...answer.facts])], steps: f.steps });
       else {
         (c.rechecks ??= []).push({ ...answer, trial });
-        if (answer.facts.length) scenes.get(c)!.push({ trial, as: answer.result === "occurred" ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, steps: [] });
+        if (answer.facts.length) scenes.get(c)!.push({ trial, as: answer.result === "occurred" ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, near, steps: [] });
       }
     }
   }
@@ -1515,7 +1516,11 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
     const each = hs.map(h => {
       const t = a.trials.find(x => x.trial === h.trial);
       if (!t) throw new Error(`${c.id} の回 ${h.trial} の答えが無い`);
-      return { ...h, holds: t.holds, reason: t.reason };
+      // 題の条件が 1 つでも示されなければ、起きた回に数えない
+      const check = (i: number) => { const x = t.checks.find(x => x.no === i + 1); return x && x.ok && !x.lack.trim(); };
+      const missing = a.parts.findIndex((_, i) => check(i) === undefined);
+      if (t.holds && missing >= 0) throw new Error(`${c.id} の回 ${h.trial} の checks に、parts の ${missing + 1} 番が無い`);
+      return { ...h, holds: t.holds && a.parts.every((_, i) => check(i)), reason: t.reason };
     });
     if (isCluster(c) && !each.some(h => h.as === "見つけた" && h.holds)) throw new Error(`${c.id} の題が、見つけた回のどれでも本当でない`);
     const say = told(c), asks = a.asks.map(x => x.trim()).filter(Boolean);
@@ -1535,7 +1540,9 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
       const check = c.rechecks?.find(r => r.trial === h.trial);
       // 場面まで進んでいない回・確かめられなかった回は、題が合わなくても「起きなかった」にしない
       if (check && !h.holds && ["not_reached", "unknown"].includes(check.result)) continue;
-      if (check) Object.assign(check, { reason: h.reason, result: h.holds ? "occurred" : "not_occurred" });
+      if (check) Object.assign(check, { reason: h.reason, result: h.holds ? "occurred" : "not_occurred",
+        // 起きたと決め直した回の根拠は、見比べた手の全部ではなく、題の動きをした手だけ
+        ...(h.holds && h.as === "起きていないとした" && h.near ? { facts: h.near } : {}) });
       else if (!h.holds) (c.rechecks ??= []).push({ key: c.id!, trial: h.trial, result: "not_occurred", facts: h.facts, reason: h.reason });
     }
     if (!isCluster(c) || each.every(h => h.holds || h.as !== "見つけた")) continue;

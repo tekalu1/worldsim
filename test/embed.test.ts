@@ -99,7 +99,7 @@ const judge: ScriptStep[] = [
 const recheck: ScriptStep[] = [
   (req) => {
     const fact = /(f\d+)[^\n]*APP_REJECTED/.exec(req.prompt)?.[1];
-    return { results: [{ id: "p1", reached: true, occurred: Boolean(fact), facts: fact ? [fact] : [], differs: "" }] };
+    return { results: [{ id: "p1", reached: true, occurred: Boolean(fact), facts: fact ? [fact] : [], parts: [{ say: "題", facts: ["f0001"], ok: true }] }] };
   },
 ];
 const rechecker = scripted({ recheck });

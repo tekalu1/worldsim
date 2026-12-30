@@ -55,6 +55,8 @@ export interface IssueCheck {
   differs?: string;
   /** この記録のこととして出す文（told）のうち、記録と違う所。無ければ付けない。 */
   untold?: string;
+  /** 起きなかった回で、題の動きに一番近い手の事実。見比べただけの手は入れない。無ければ付けない。 */
+  near?: string[];
   /** 起きた回で、課題の題が言うことを示す文。 */
   shows?: Shown[];
 }
@@ -71,12 +73,16 @@ const SYSTEM = `あなたは業務ソフトの使いやすさを調べる記録�
 1 件ごとに、次の順で決めます。
 1. reached: この記録で、その課題が起きうる場面まで進んだか（その画面を開いた・その操作をした・その状況になった）。
    進んでいなければ false。課題を避けて別の道を通り、その場面に一度も出会わなかったときも false。
-2. differs: 場面まで進んだとき、課題の見出し（id の後の 1 文）を言葉ごとに記録と比べ、この記録では本当でない所を全部書く。
-   誰が・何を・どこに・いつ・いくつ・何をしなかった、のどれか 1 つでも記録と違えば書く（「見出しの言葉」: この記録ではどうだったか）。
-   見出しの全部がこの記録でもそのまま本当なら空文字 ""。説明の文との違いは書かない。
-   did には、見出しが「した・している」と言う職場の人の動き（開く・開き直す・見比べる・写す・書き直す・送る・席を離れる など）を 1 つずつ挙げ、本当にそれをした手の行の事実の id を付ける。
-   くり返した・やり直したと言うなら、1 回目と 2 回目の両方の手を挙げる。写した・見比べたと言うなら、その元を開いた手と、書いた手の両方を挙げる。足して出した数や自分で考えた文のように、元に書いていない物は、写したことにしない。した手が無い動きは facts を空にし、differs にも書く。
-3. occurred: differs の所をこの記録のとおりに言い直しても、同じ仕事に、同じ原因の困りごとが残るか。残るなら、人・時刻・日付・数・書き方が違っても true。
+2. parts: 場面まで進んだとき、課題の見出し（id の後の 1 文）が言うことを条件に分け、1 つ残らず書いて、条件ごとに記録と比べる。
+   誰が・何を・どこに・いつ・いくつ・どうした・何をしなかった・なぜ困るか、のどれも落とさない。見出しの言葉のまま切り、足したり言い換えたりしない。説明の文だけにあることは書かない。
+   - say: 見出しから切った、その条件の言葉。
+   - facts: その条件がこの記録で本当だと示す、手の行か事実の行の id。しなかったことなら、しないまま先へ進んだ手。
+   - words: その行にあることを、記録の言葉のまま短く写す。違うなら、この記録ではどうだったか。
+   - lack: say の言葉を 1 つずつ words と比べ、say が言うのに words には出てこないこと・words とは別のことを書く。読む人が考えて補わないと同じにならないなら、それは出てこないこと（似た困りごとでも、言っている中身が別なら書く）。言い方が違うだけで同じことを言っているなら書かない。何も無ければ空文字 ""。
+   - ok: lack が空で、words が say のとおりのときだけ true。示す行が無ければ、facts を空にして false。
+   - who: say が職場の人の「した・している」動き（開く・開き直す・見比べる・写す・書き直す・送る・席を離れる など）なら、その人の id。動きでなければ空文字 ""。動きの facts には、本当にそれをした手の行の事実の id を挙げる。
+     くり返した・やり直したと言うなら、1 回目と 2 回目の両方の手を挙げる。写した・見比べたと言うなら、その元を開いた手と、書いた手の両方を挙げる。足して出した数や自分で考えた文のように、元に書いていない物は、写したことにしない。
+3. occurred: ok が false の条件をこの記録のとおりに言い直しても、同じ仕事に、同じ原因の困りごとが残るか。残るなら、人・時刻・日付・数・書き方が違っても true。
    直しが同じで済むかで見分ける。原因や起きたことが違うもの・その困りごとが起きずに済んだものは false。本人の考え（主観）だけでは起きたことにしない。
    起きたことは、手の行と事実の行だけで決める。職場の人の「知っていること」「気をつけていること」や、決まり・依頼の文にそうすると書いてあるだけの動きは、起きたことにしない。
    「〜しないと、〜する」「〜のたびに、〜する」のような見出しは、そうなって、本当にそうした手がある回だけ true。
@@ -84,17 +90,17 @@ const SYSTEM = `あなたは業務ソフトの使いやすさを調べる記録�
    「この記録で数えた量」が付いた課題は、見出しが言う量・割合（大半・半分・ほとんど など）と、その人が写した・書いた・読んだ・席を離れたかを、この数で決める。大半・ほとんどは、半分を超えること。どの文が写しに見えるかを、自分で見分けて決めない。
    「困る人」が書いてある課題は、その人に起きたときだけ true。ほかの人だけに起きた回は false。
    見つかった回と量が違うだけなら true。すぐ済んだ・気にならなかった、は false の理由にしない。
-- facts: occurred が true ならそれを示す事実の id を 1 つ以上、false でも reached が true なら比べた仕事を示す事実の id を挙げる（手の見出しの「事実 f…」も使える）。起きたことを示す事実を挙げられないなら occurred は false。
-- shows: occurred が true のとき、differs の所をこの記録のとおりに言い直した${showsAsk("見出し")}
+- facts: occurred が true なら、見出しのことに当てはまる手の事実の id を 1 つ残らず（同じことが何度もあれば、その全部の手）、false でも reached が true なら比べた仕事を示す事実の id を挙げる（手の見出しの「事実 f…」も使える）。起きたことを示す事実を挙げられないなら occurred は false。
+- shows: occurred が true のとき、ok が false の条件をこの記録のとおりに言い直した${showsAsk("見出し")}
 
-- told: 「この記録について画面に出す文」が付いた課題だけ、番号の付いた文の全部に 1 つずつ答える。did には、その文が「した・している」と言う職場の人の動きを、見出しの did と同じ決まりで 1 つずつ挙げ、その人が本当にそれをした手の行の事実の id を付ける。した手が無ければ facts を空にする。決まりや依頼の文にそうすると書いてあるだけの動き（「〜の決まりにより、〜を見て〜を作る」など）も、した手が無ければ空にする。動きを言わない文（量・時刻・決まりの中身だけの文）は、did を空にする。
+- told: 「この記録について画面に出す文」が付いた課題だけ、番号の付いた文の全部に 1 つずつ答える。did には、その文が「した・している」と言う職場の人の動きを、見出しの動きの条件と同じ決まりで 1 つずつ挙げ、その人が本当にそれをした手の行の事実の id を付ける。した手が無ければ facts を空にする。決まりや依頼の文にそうすると書いてあるだけの動き（「〜の決まりにより、〜を見て〜を作る」など）も、した手が無ければ空にする。動きを言わない文（量・時刻・決まりの中身だけの文）は、did を空にする。
   seen に、その文が言う動き・数・時刻・人・物・決まりを示す手や文を、記録の言葉のまま短く書く。その全部が合っていれば ok を true、違う所か、示す物が記録に無い所が 1 つでもあれば false にし、seen に「文の言葉」: この記録ではどうだったか、を書く。
   「〜だけ」「どれも」「毎回」「〜は無い」と言い切る所は、当てはまる手と連絡の全部で確かめる。決まりや知っていることを言う所は、どの書類・どの画面・だれの決まりかまで合わせる。
   聞くことは、したこととして前提にしている動きと物（この 1 日より前にしたことも）が記録にあるかを見て、その動きを did に挙げる（「〜する間に、何回行き来しますか」なら、行き来した）。ふだんのやり方や回数を尋ねるだけの所は、違う所にしない。聞く相手（「〜 へ」）がしていないことを、その人がしたとして聞いていれば、違う所に入れる。
   「人ごとの 1 日」の字の数は、ログインの入力なども入れた合計なので、1 つの文や返事の字の数として書いてあれば違う所に入れる。分や字の数の四捨五入の違いと、直し方の見立ては、違う所にしない。
 
 答えは JSON だけ（前後に説明を書かない）。一覧の全部の id に 1 件ずつ答える:
-{"results":[{"id":"p1","reached":true,"did":[{"act":"開き直した","facts":["f0012","f0042"]}],"differs":"","occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く","told":[{"no":1,"did":[{"act":"表を写した","facts":["f0042"]}],"seen":"…","ok":true}],"shows":[{"fact":"f0012","quote":"…","key":"…"},{"fact":"f0042","quote":"","lacks":"…"}]}]}`;
+{"results":[{"id":"p1","reached":true,"parts":[{"say":"表を開き直した","who":"sato","facts":["f0012","f0042"],"words":"表.txt を 2 度開いた","lack":"","ok":true},{"say":"数が決まりと合わないまま","who":"","facts":["f0042"],"words":"…","lack":"","ok":true}],"occurred":true,"facts":["f0042"],"reason":"この記録で起きたことを短く","told":[{"no":1,"did":[{"act":"表を写した","facts":["f0042"]}],"seen":"…","ok":true}],"shows":[{"fact":"f0012","quote":"…","key":"…"},{"fact":"f0042","quote":"","lacks":"…"}]}]}`;
 
 /** 数えて出すことの無い、日付と金額。数字と単位の間の空き・桁の区切りは見ない。 */
 const FIXED = /\d+月(?:\d+日)?|\d+(?:\.\d+)?[万千]?円/g;
@@ -110,8 +116,8 @@ const AnswerSchema = z.object({
   occurred: z.boolean(),
   facts: z.array(z.string()).default([]),
   reason: z.string().default(""),
-  differs: z.string().optional(),
-  did: DidSchema,
+  /** 見出しの条件。1 つも無ければ、記録と比べていない。 */
+  parts: z.array(z.object({ say: z.string(), who: z.string().default(""), facts: z.array(z.string()).default([]), words: z.string().default(""), lack: z.string().default(""), ok: z.boolean() })).default([]).catch([]),
   told: z.array(z.object({ no: z.number(), did: DidSchema, seen: z.string().default(""), ok: z.boolean() })).default([]).catch([]),
   shows: z.array(ShownSchema).optional().catch(undefined),
 });
@@ -194,17 +200,21 @@ ${renderTimeline(rows).text}`;
         const target = open.find((o) => o.id === p.data.id);
         if (!target) continue;
         const sight = shownAt(target.issue);
-        if (sight) Object.assign(p.data, { reached: true, occurred: true, facts: [...new Set([sight.fact, ...p.data.facts])], differs: p.data.differs ?? "" });
+        if (sight) Object.assign(p.data, { reached: true, occurred: true, facts: [...new Set([sight.fact, ...p.data.facts])] });
         const good = p.data.facts.filter((id) => factIds.has(id));
-        if (p.data.occurred && (!p.data.reached || !good.length || p.data.differs === undefined)) continue;
-        // した手が記録に無い動きは、題と違う所に入れる。題を直す係が、その言葉を落とすか、回を数から外す
-        const undone = (did: z.infer<typeof DidSchema>) => did.filter((d) => !d.facts.some((id) => deeds.has(id))).map((d) => `「${d.act}」: それをした手が、この記録に無い`);
-        const differs = [p.data.differs?.trim(), ...(p.data.occurred ? [...undone(p.data.did), ...absent(target.issue.title)] : [])].filter(Boolean).join("\n");
+        if (p.data.occurred && (!p.data.reached || !good.length || (!sight && !p.data.parts.length))) continue;
+        // 示す行の無い条件と、した手が記録に無い動きは、AI が合うと答えていても題と違う所に入れる。題を直す係が、その言葉を落とすか、回を数から外す
+        const did = (ids: string[]) => ids.some((id) => deeds.has(id));
+        const undone = (acts: z.infer<typeof DidSchema>) => acts.filter((d) => !did(d.facts)).map((d) => `「${d.act}」: それをした手が、この記録に無い`);
+        const wrong = p.data.parts.flatMap(({ say, who, facts: ids, words, lack, ok }) =>
+          !ok || lack.trim() ? [`「${say}」: ${[words, lack].filter(Boolean).join("。無いのは、") || "この記録では確かめられない"}`] : who && !did(ids) ? undone([{ act: say, facts: ids }]) : ids.some((id) => factIds.has(id)) ? [] : [`「${say}」: それを示す行が、この記録に無い`]);
+        const differs = [...wrong, ...(p.data.occurred ? absent(target.issue.title) : [])].join("\n");
         // 画面に出す文は、AI の答えが欠けた行も含めて、1 行ずつ全部を照らす
         const untold = (target.issue.told ?? []).flatMap((line, i) => {
           const wrong = [...p.data.told.filter((x) => x.no === i + 1).flatMap(({ did, seen, ok }) => [...(ok ? [] : [seen]), ...undone(did)]), ...absent(line)];
           return wrong.length ? `${line} → ${wrong.join("、")}` : [];
         }).join("\n");
+        const near = p.data.occurred ? [] : good.filter((id) => p.data.parts.some((x) => x.who && deeds.has(id) && x.facts.includes(id)));
         done.set(target.issue.key, {
           key: target.issue.key,
           result: p.data.occurred ? "occurred" : p.data.reached ? "not_occurred" : "not_reached",
@@ -212,11 +222,12 @@ ${renderTimeline(rows).text}`;
           reason: p.data.reason,
           ...(p.data.reached && differs ? { differs } : {}),
           ...(untold ? { untold } : {}),
+          ...(near.length ? { near } : {}),
           ...(p.data.occurred && p.data.shows?.length ? { shows: p.data.shows } : {}),
         });
       }
       open = open.filter((o) => !done.has(o.issue.key));
-      if (open.length) note = `\n（前の答えは、${open.map((o) => o.id).join("・")} が欠けていたか、起きたとしながら記録にある事実の id か differs がありませんでした）`;
+      if (open.length) note = `\n（前の答えは、${open.map((o) => o.id).join("・")} が欠けていたか、起きたとしながら記録にある事実の id か parts がありませんでした）`;
     }
     if (broken) usage.error = broken;
   }
