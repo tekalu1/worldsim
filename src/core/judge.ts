@@ -14,7 +14,8 @@ import { findBurdens, type FoundBurden } from "./burden-find.ts";
 import { extractJson } from "./actions.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
-import { lostIn, readTrial, type TrialRecord } from "./issue-finds.ts";
+import { groupsOf, lostIn, middle, readTrial, thingsIn, topOf, type FoundGroup, type TrialRecord } from "./issue-finds.ts";
+import { checker, titleOf } from "./issue-check.ts";
 import { causeKeysOfFindings, extractCauseKey, type CauseHints, type CauseKey } from "./cause-key.ts";
 import { RECORD_VERSION, type Metrics } from "./analyze.ts";
 import { staffOf, withoutIds, withOutsiders, type Named } from "./names.ts";
@@ -156,6 +157,27 @@ export interface Cluster {
 /** 手間か疲れ 1 件。rechecks は、まとまりと同じ見直しの結果で、1 日を見せた試行も入る。見直しの無い前の判定には無い。 */
 export type Burden = Omit<FoundBurden, "work"> & { trial: number; id?: string; rechecks?: Cluster["rechecks"] };
 
+/** 記録から規則で拾った課題 1 件。seen は、規則が拾った試行と、そこで起きたこと。trial は、聞くことの元の試行。rechecks は、まとまりと同じ見直しの結果で、seen の試行も入る。 */
+export interface RuleIssue {
+  id: string;
+  /** 規則の側の見分け（issue-finds.ts の FoundGroup の key）。 */
+  key: string;
+  title: string;
+  actor: string;
+  trial: number;
+  asks: { to: string; text: string }[];
+  seen: { trial: number; text: string; steps: number[]; facts: string[] }[];
+  rechecks?: Cluster["rechecks"];
+}
+/** 規則で拾った出来事を、見直しに出す形にする。題は、起きた回の全部から作る。聞くことは、大きさが真ん中の回のもの。 */
+export function ruleIssue({ key, found, more }: FoundGroup, records: TrialRecord[]): Omit<RuleIssue, "id"> {
+  const each = topOf([...found, ...more]), of = middle(topOf(found));
+  return {
+    key, title: titleOf(each.map((f) => f.claim), of.actor, records[0].name), actor: of.actor, trial: of.trial, asks: of.asks,
+    seen: each.map((f) => ({ trial: f.trial, text: `${titleOf([f.claim], f.actor, records[0].name)}。${thingsIn(records.find((r) => r.trial === f.trial)!, f)}`, steps: f.steps, facts: f.facts })),
+  };
+}
+
 export function failedTrials(j: RunJudgement) {
   return j.trials.filter(t => t.status === "failed" || t.llm?.error);
 }
@@ -181,6 +203,8 @@ export interface RunJudgement {
   clusters: Cluster[];
   /** 手間と疲れ（trial は、1 日を見せた試行）。人の時間が記録に無ければ無い。 */
   burdens?: Burden[];
+  /** 記録から規則で拾った課題の見直し。前の版の判定には無い。 */
+  recorded?: RuleIssue[];
   llm: { calls: number; cost_usd: number; wall_ms: number; error?: string };
 }
 
@@ -1290,6 +1314,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   const whole = valid.length === trials.length;
   const clusters: Cluster[] = [];
   let burdens: RunJudgement["burdens"];
+  const recorded: RuleIssue[] = [];
   // まとめるのは、同じ Scenario を流した回どうしだけ。違う 1 日に無い仕事の課題を「起きなかった」と数えない
   const ran = trials.map(scenarioOf);
   for (const [i, name] of [...new Set(ran)].entries()) {
@@ -1300,6 +1325,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
       clusters.push(...resume.clusters.filter((c) => own.some((t) => t.trial === c.trials[0])));
       const kept = resume.burdens?.filter((b) => own.some((t) => t.trial === b.trial));
       if (kept) burdens = [...(burdens ?? []), ...kept];
+      recorded.push(...(resume.recorded ?? []).filter((x) => own.some((t) => t.trial === x.trial)));
       continue;
     }
     const judged = own.filter((t) => valid.includes(t));
@@ -1330,9 +1356,12 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
         usage.error = `手間と疲れを調べられなかった（${(e as Error).message}）`;
       }
     }
-    // まとまりも、1 日を見て挙がった手間・疲れも、画面に出す前に同じ見直しを通す。1 回だけなら、まとまりは確かめる段で済んでいる
+    // まとまりも、1 日を見て挙がった手間・疲れも、規則で拾った課題も、画面に出す前に同じ見直しを通す
     if (whole && !usage.error) {
-      await recheckClusters(stores, own, stores.length > 1 ? found : [], llm, opts.parts, usage, costs);
+      const records = stores.map((s, i) => ({ ...readTrial(s, i), trial: own[i].trial! })), last = recorded.length;
+      const mine = groupsOf(records, checker(records)).map((g, i) => ({ id: `r${last + i + 1}`, ...ruleIssue(g, records) }));
+      recorded.push(...mine);
+      await recheckClusters(stores, own, found, llm, opts.parts, usage, costs, mine);
       if (usage.error) clusters.length = 0;
     }
   }
@@ -1340,7 +1369,7 @@ export async function judgeRun(store: RecordStore, opts: JudgeOptions & { llm: L
   opts.signal?.throwIfAborted();
   usage.cost_usd = Math.round(usage.cost_usd * 1e5) / 1e5;
   llm.dispose?.();
-  const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: valid.length, trials: results, clusters, ...(burdens ? { burdens } : {}), llm: usage };
+  const out: RunJudgement = { run_dir: store.label, model, provider: llm.name, n: valid.length, trials: results, clusters, ...(burdens ? { burdens } : {}), recorded, llm: usage };
   writeJson(opts.outStore ?? store, "judge.json", out);
   requireJudged(out);
   return out;
@@ -1387,24 +1416,28 @@ function citedRows(rows: TimelineRow[], facts: FactBase[], h: Scene): string {
   return rows.filter((r) => (r.kind === "step" ? steps.has(r.step!) : h.facts.includes(r.id!))).map((r) => (r.text.length > 3000 ? `${r.text.slice(0, 3000)}…（以下略）` : r.text)).join("\n");
 }
 
-const isBurden = (x: Cluster | Burden): x is Burden => "spans" in x;
+type Checked = Cluster | Burden | RuleIssue;
+const isBurden = (x: Checked): x is Burden => "spans" in x;
+const isRule = (x: Checked): x is RuleIssue => "seen" in x;
+const isCluster = (x: Checked): x is Cluster => !isBurden(x) && !isRule(x);
 const spentBy = (x: Burden) => ({ actor: x.actor, cases: [...new Set(x.spans.map(s => s.case))] });
 
 /**
  * 模擬の都合を除く課題と、手間・疲れを、試行ごとに 1 回でまとめて聞き、起きた回数と題をそろえる。
  * 挙がらなかった試行には起きたかを、起きた試行の全部には題がそのまま本当かを聞く。題と違う回があれば題を言い直し、それでも違う回は数えない。
- * 手間・疲れは 1 回の 1 日の並びから挙がっただけなので、その回でも起きたかから聞く。題と一緒に出す文（説明と聞くこと）も、その文の元の回の記録と照らす。
+ * 手間・疲れと規則で拾った課題は、挙がった回でも起きたかから聞く。題と一緒に出す文（説明と聞くこと）も、その文の元の回の記録と照らす。
  */
-export async function recheckClusters(stores: RecordStore[], results: TrialJudgement[], clusters: Cluster[], llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"], burdens: Burden[] = []) {
+export async function recheckClusters(stores: RecordStore[], results: TrialJudgement[], clusters: Cluster[], llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"], burdens: Burden[] = [], rules: RuleIssue[] = []) {
   const real = clusters.filter(c => c.cause !== "simulation_artifact");
-  const issues: (Cluster | Burden)[] = [...real, ...burdens];
+  const issues: Checked[] = [...real, ...burdens, ...rules];
   const trialOf = (i: number) => results[i].trial ?? i + 1;
   const findingOf = (m: Cluster["members"][number]) => results.find(t => t.trial === m.trial)?.findings[m.index];
-  const told = (x: Cluster | Burden) => isBurden(x)
+  const told = (x: Checked) => isBurden(x)
     ? { trial: x.trial, text: x.text, asks: [x.ask], to: [x.actor], who: x.actor }
+    : isRule(x) ? { trial: x.trial, text: "", asks: x.asks.map(a => a.text), to: x.asks.map(a => a.to), who: x.actor }
     : { trial: x.members[0]?.trial, text: "", asks: (x.members.map(findingOf)[0]?.asks ?? []).map(a => a.text), to: (x.members.map(findingOf)[0]?.asks ?? []).map(a => a.to), who: x.cause === "work_process" ? x.members.map(findingOf)[0]?.actor : undefined };
-  const questions = issues.map(x => ({ ...(told(x).who ? { who: told(x).who } : {}), ...(isBurden(x) ? { spent: spentBy(x) } : { screen: x.members.flatMap(m => findingOf(m)?.evidence.quotes?.length ? [findingOf(m)!.evidence.quotes!] : [])[0] }), key: x.id!, title: x.title, description: isBurden(x) ? `- ${x.text}` : describeIssue([{ cluster: x, findings: x.members.flatMap(m => findingOf(m) ?? []) }]) }));
-  const scenes = new Map<Cluster | Burden, Scene[]>(issues.map(c => [c, []]));
+  const questions = issues.map(x => ({ ...(told(x).who ? { who: told(x).who } : {}), ...(isBurden(x) ? { spent: spentBy(x) } : isRule(x) ? {} : { screen: x.members.flatMap(m => findingOf(m)?.evidence.quotes?.length ? [findingOf(m)!.evidence.quotes!] : [])[0] }), key: x.id!, title: x.title, description: isBurden(x) ? `- ${x.text}` : isRule(x) ? `${x.seen.map(s => `- ${s.text}`).join("\n")}\nfacts には、この記録で見出しのことに当てはまる手だけを、1 つ残らず挙げる。一覧の別の課題に挙げた手も、当てはまれば重ねて挙げる。` : describeIssue([{ cluster: x, findings: x.members.flatMap(m => findingOf(m) ?? []) }]) }));
+  const scenes = new Map<Checked, Scene[]>(issues.map(c => [c, []]));
   for (const [i, store] of stores.entries()) {
     if (!questions.length) break;
     const trial = trialOf(i);
@@ -1422,10 +1455,11 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
     }
     for (const { differs = "", untold, shows, ...answer } of check.results) {
       const c = issues.find(c => c.id === answer.key)!;
-      if (isBurden(c)) {
-        const own = trial === c.trial, occurred = answer.result === "occurred";
-        (c.rechecks ??= []).push({ ...answer, trial, ...(own && occurred && shows ? { shows } : {}) });
-        if (own) scenes.get(c)!.push({ trial, as: "挙がった", observed: c.text, differs: occurred ? differs : differs || answer.reason || "確かめられなかった", ...(untold ? { untold } : {}), facts: answer.facts, steps: [] });
+      if (!isCluster(c)) {
+        const occurred = answer.result === "occurred";
+        const own = isRule(c) ? c.seen.find(s => s.trial === trial) : trial === c.trial ? { text: c.text, steps: [], facts: [] } : undefined;
+        (c.rechecks ??= []).push({ ...answer, trial, ...(own && occurred && shows && isBurden(c) ? { shows } : {}) });
+        if (own) scenes.get(c)!.push({ trial, as: "挙がった", observed: own.text, differs: occurred ? differs : differs || answer.reason || "確かめられなかった", ...(untold ? { untold } : {}), facts: [...new Set([...own.facts, ...answer.facts])], steps: own.steps });
         else if (answer.facts.length) scenes.get(c)!.push({ trial, as: occurred ? "起きた" : "起きていないとした", observed: answer.reason, differs, facts: answer.facts, steps: [] });
         continue;
       }
@@ -1459,7 +1493,7 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
  * 題と違う回のある課題と、起きた回と起きていないとした回に分かれた課題を、全部の回の記録を並べて 1 回で見比べる。違う所があれば題を言い直す。
  * 起きた回は、その題がそのまま本当の回だけにする。見直しは 1 回ずつ別々に聞くので、並べないと、同じことを回によって違う見方で数える。
  */
-async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: Map<Cluster | Burden, Scene[]>, told: (x: Cluster | Burden) => { trial: number; text: string; asks: string[]; to: string[]; who?: string }, llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
+async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: Map<Checked, Scene[]>, told: (x: Checked) => { trial: number; text: string; asks: string[]; to: string[]; who?: string }, llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
   if (!wrong.size) return;
   const records = new Map(stores.map((store, i) => {
     const [facts, steps] = [readJsonl<FactBase>(store, "facts.jsonl"), readJsonl<ActorStepRecord>(store, "actors.jsonl")];
@@ -1483,17 +1517,18 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
       if (!t) throw new Error(`${c.id} の回 ${h.trial} の答えが無い`);
       return { ...h, holds: t.holds, reason: t.reason };
     });
-    if (!isBurden(c) && !each.some(h => h.as === "見つけた" && h.holds)) throw new Error(`${c.id} の題が、見つけた回のどれでも本当でない`);
+    if (isCluster(c) && !each.some(h => h.as === "見つけた" && h.holds)) throw new Error(`${c.id} の題が、見つけた回のどれでも本当でない`);
     const say = told(c), asks = a.asks.map(x => x.trim()).filter(Boolean);
     if (each.some(h => h.holds) && (asks.length !== say.asks.length || (say.text && !a.text.trim()))) throw new Error(`${c.id} の text が無いか、asks の数がもとの聞くこと（${say.asks.length} つ）と違う`);
     return { c, title: a.title.trim(), text: a.text.trim(), asks, each };
   }));
   for (const { c, title, text, asks, each } of answers) {
-    const first = !isBurden(c) && results.find(t => t.trial === c.members[0].trial)?.findings[c.members[0].index];
+    const first = isCluster(c) && results.find(t => t.trial === c.members[0].trial)?.findings[c.members[0].index];
     // 回が分かれただけの課題は、起きた回をそろえるだけで、合っている題は言い直さない
     if (misses(each)) {
       c.title = title;
       if (isBurden(c)) Object.assign(c, text && asks.length ? { text, ask: asks[0] } : {});
+      else if (isRule(c)) c.asks = asks.length === c.asks.length ? c.asks.map((a, i) => ({ ...a, text: asks[i] })) : c.asks;
       else if (first && first.asks?.length === asks.length && asks.length) c.asks = first.asks.map((a, i) => ({ ...a, text: asks[i] }));
     }
     for (const h of each) {
@@ -1503,7 +1538,7 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
       if (check) Object.assign(check, { reason: h.reason, result: h.holds ? "occurred" : "not_occurred" });
       else if (!h.holds) (c.rechecks ??= []).push({ key: c.id!, trial: h.trial, result: "not_occurred", facts: h.facts, reason: h.reason });
     }
-    if (isBurden(c) || each.every(h => h.holds || h.as !== "見つけた")) continue;
+    if (!isCluster(c) || each.every(h => h.holds || h.as !== "見つけた")) continue;
     c.members = c.members.filter(m => each.some(h => h.trial === m.trial && h.holds));
     attachClusterKeys(results, [c]);
     c.severity = SEVERITIES.find(s => c.members.some(m => results.find(t => t.trial === m.trial)?.findings[m.index]?.severity === s)) ?? c.severity;

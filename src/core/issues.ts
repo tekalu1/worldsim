@@ -3,8 +3,8 @@
 import { dayAsRecorded } from "./burden.ts";
 import type { DoubtReport } from "./doubts.ts";
 import { checker, length, titleOf } from "./issue-check.ts";
-import { alsoIn, caseTitle, citedCases, citedSteps, copiedDocs, daysOf, docsOf, findIn, lostIn, measure, messageOf, most, pictureOf, quotedIn, repeats, talkOf, took, typedIn, WORTH_MIN, type Found, type TrialRecord } from "./issue-finds.ts";
-import type { Cluster, Finding, RunJudgement } from "./judge.ts";
+import { caseTitle, citedCases, citedSteps, copiedDocs, daysOf, docsOf, groupsOf, lostIn, measure, messageOf, middle, most, pictureOf, placesIn, quotedIn, recount, repeats, talkOf, took, topOf, typedIn, WORTH_MIN, type FoundGroup, type TrialRecord } from "./issue-finds.ts";
+import { ruleIssue, type Cluster, type Finding, type RuleIssue, type RunJudgement } from "./judge.ts";
 import { minutesLost, type PaperReport, type PaperTrouble } from "./intake.ts";
 import { staffOf, withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
@@ -111,29 +111,36 @@ function overlap(a: Marks, b: Marks): number {
 }
 const SAME_EVENT = 0.5;
 
-/** 記録から拾った出来事を、試行をまたいで 1 件にする。 */
-function gather(found: Found[], records: TrialRecord[], name: (id: string) => string, ok: ReturnType<typeof checker>): Weighed[] {
-  const n = records.length;
-  const groups = new Map<string, Found[]>();
-  for (const f of found) groups.set(f.key, [...(groups.get(f.key) ?? []), f]);
-  return [...groups.values()].flatMap((all) => {
-    const picked = [...new Set(all.map((f) => f.trial))].sort((a, b) => a - b);
-    // 拾う線（分）に届かなかった回でも、同じ見つけ方で同じことが見つかれば、起きた回
-    const more = records.filter((r) => !picked.includes(r.trial)).flatMap((r) => alsoIn(r).filter((f) => f.key === all[0].key && ok(f)));
-    const trials = [...picked, ...more.map((x) => x.trial)].sort((a, b) => a - b);
-    // 1 日の疲れは、その回の並び方の偶然でも出る。半分より多くの回で起きたものだけを言う
-    if (all[0].kind === "strain" && trials.length * 2 <= n) return [];
-    // 根拠は、大きさが真ん中の回のもの。題は、どの回でも本当になる言い方にする。1 回に何度も起きたら、その中の一番大きいもの
-    const top = picked.map((trial) => all.filter((f) => f.trial === trial).reduce((a, b) => (b.loss > a.loss ? b : a)));
-    const mid = median(top.map((f) => f.size.value));
-    const { kind, actor, work, size, counted, evidence, asks } = top.find((f) => f.size.value === mid)!;
-    const title = titleOf([...top, ...more].map((f) => f.claim), actor, name);
-    const refs = trials.map((trial) => {
-      const mine = [...all, ...more].filter((f) => f.trial === trial);
-      return { trial, steps: [...new Set(mine.flatMap((f) => f.steps))], facts: [...new Set(mine.flatMap((f) => f.facts))] };
+/** 記録から拾った出来事を課題の形にする。起きた回と題は、まとまりと同じ見直しの結果。大きさと根拠は、起きた回の記録で数えたもの。見直しの無い前の判定では、規則が拾った回だけを数える。 */
+function fromRules(groups: FoundGroup[], records: TrialRecord[], ok: ReturnType<typeof checker>, rules: RuleIssue[] = []): Weighed[] {
+  const all = groups.flatMap((g): (Weighed & { says: string })[] => {
+    const { found, more } = g, own = ruleIssue(g, records);
+    const said = rules.find((x) => x.key === g.key && records.some((r) => r.trial === x.trial));
+    const check = (trial: number) => said?.rechecks?.find((x) => x.trial === trial);
+    const { kind, actor, claim: { says } } = found[0];
+    const places = found.flatMap((f) => records.filter((r) => r.trial === f.trial).flatMap((r) => placesIn(r, f)));
+    const each = records.flatMap((r) => {
+      const mine = [...found, ...more].filter((f) => f.trial === r.trial), c = check(r.trial);
+      if (c ? !(c.result === "occurred" || (mine.length && c.result !== "not_occurred")) : !mine.length) return [];
+      const again = c && recount(r, found[0], c.facts, places);
+      const fresh = again && ok(again), counted = fresh ? [again] : mine;
+      return counted.length || ok({ trial: r.trial, actor, steps: [], facts: c!.facts }) ? [{ trial: r.trial, counted, facts: !fresh && c?.result === "occurred" ? c.facts : [] }] : [];
     });
-    return [{ issue: { kind, title, actor, work, size: size.of === "blocked" ? { ...size, value: trials.length } : size, ...(counted ? { counted } : {}), evidence, asks, trials, n, refs }, loss: median(top.map((f) => f.loss)) }];
+    const trials = each.map((x) => x.trial), n = records.length - records.filter((r) => !trials.includes(r.trial) && ["not_reached", "unknown"].includes(check(r.trial)?.result ?? "")).length;
+    // 根拠は、大きさが真ん中の回のもの
+    const top = topOf(each.flatMap((x) => x.counted)).filter((f) => said || found.some((x) => x.trial === f.trial));
+    // 1 日の疲れは、その回の並び方の偶然でも出る。半分より多くの回で起きたものだけを言う
+    if (!top.length || (kind === "strain" && trials.length * 2 <= n)) return [];
+    const { work, size, counted, evidence, asks } = middle(top);
+    // 題は、どの回でも本当になる言い方にする。見直しで言い直した題は、そのまま使う
+    const title = said && said.title !== own.title ? said.title : titleOf(topOf(each.flatMap((x) => x.counted)).map((f) => f.claim), actor, records[0].name);
+    const refs = each.map(({ trial, counted, facts }) => ({ trial, steps: [...new Set(counted.flatMap((f) => f.steps))], facts: [...new Set([...counted.flatMap((f) => f.facts), ...facts])] }));
+    return [{ says, issue: { kind, title, actor, work, size: size.of === "blocked" ? { ...size, value: trials.length } : size, ...(counted ? { counted } : {}), evidence, asks: said && said.asks.some((a, i) => a.text !== own.asks[i]?.text) ? said.asks : asks, trials, n, refs }, loss: median(top.map((f) => f.loss)) }];
   });
+  // 回によって書き方が違い、別々に拾った同じことは、見直した後に同じ手を指す。起きた回の多い方だけを残す
+  const byTrial = new Map(records.map((r) => [r.trial, r])), marks = all.map((w) => marksOf(byTrial, w.issue.refs));
+  const before = (a: number, b: number) => all[b].issue.trials.length - all[a].issue.trials.length || all[b].loss - all[a].loss || a - b;
+  return all.filter((w, i) => !rules.length || !all.some((x, k) => k !== i && x.says === w.says && x.issue.actor === w.issue.actor && overlap(marks[k], marks[i]) >= SAME_EVENT && before(k, i) < 0)).map(({ issue, loss }) => ({ issue, loss }));
 }
 
 /** 失った時間を記録で測れない課題を並べる値（分）。先へ進めない・人の手を借りる・間違いや抜けが直されないまま終わるのは、課題と呼ぶ手間の下限と同じ重さとし、途中で直したものと小さな引っかかりは、測れた時間より上に来ないようにする。 */
@@ -420,7 +427,7 @@ function eventsOf(records: TrialRecord[], run: RunJudgement): Weighed[] {
   const artifact = (c: Cluster) => c.cause === "simulation_artifact";
   const ok = checker(records);
   const events = merge(
-    gather(records.flatMap(findIn).filter(ok), records, (id) => records[0].name(id), ok),
+    fromRules(groupsOf(records, ok), records, ok, run.recorded),
     j.clusters.filter((c) => !artifact(c)).flatMap((c) => fromCluster(c, j, byTrial, ok) ?? []),
     j.clusters.filter(artifact).map(refsOf),
     byTrial,

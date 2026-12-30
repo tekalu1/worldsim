@@ -20,6 +20,7 @@ export function segments(trace: WorkTrace, input: TraceInput) {
   const caseOf = new Map<string, string>(); // 連絡 → 用件
   const stepCase = new Map<number, string | null>();
   const outputs = new Map<string, Set<string>>();
+  const made = new Set<string>(); // だれかがもう書いた文書
 
   /** 外から来た連絡は、それ自体が用件。社員が送った連絡は、送った人がそのとき当たっていた用件の続き。 */
   const open = (m: Production): string => {
@@ -97,10 +98,12 @@ export function segments(trace: WorkTrace, input: TraceInput) {
     };
     // 声は、聞こえた時に当たっている
     for (const m of messages) if (m.place.kind === "voice" && m.t <= began && m.to!.includes(s.actor) && !st.met.has(m.id)) st.current = meet(m);
-    const names = (path: string) => {
+    const names = (path: string, making = false) => {
       const base = path.split("/").pop()!;
       const all = st.known.filter((k) => text(k).includes(path));
       // 初めて触る文書は、パスを丸ごと挙げた用件のもの。もう触った文書は、名前だけでも今の用件が挙げていれば今の用件（作り直し）
+      // まだ無い文書をいくつもの用件が挙げていれば、初めに頼んだ用件が作る物で、後の用件はそれを使う
+      if (making && all.length > 1 && !st.touched.has(path) && !made.has(path)) return all[0];
       const direct = st.current && text(st.current).includes(path);
       if (direct || (mentions(st.current, path) && (!all.length || st.touched.has(path)))) return st.current;
       const loose = all.length ? all : st.known.filter((k) => base.length > 3 && text(k).includes(base));
@@ -114,7 +117,7 @@ export function segments(trace: WorkTrace, input: TraceInput) {
       if (m) st.current = meet(m);
     } else if (write) {
       const before = st.known.find((k) => k !== st.current && outputs.get(k)?.has(write));
-      const at = names(write);
+      const at = names(write, true);
       st.current = at === st.current && before && !mentions(st.current, write) ? before : at;
       if (st.current) outputs.set(st.current, (outputs.get(st.current) ?? new Set()).add(write));
     } else if (a?.type === "read_file") st.current = answering(st.current, st.next) ? st.current : names(a.path);
@@ -130,6 +133,7 @@ export function segments(trace: WorkTrace, input: TraceInput) {
     }
     // 声には件名が無いので、話した中の物の名前と番号で見る
     else if (a?.type === "say") st.current = named(a.text, st.known, st.current) ?? st.current;
+    if (write) made.add(write);
     if (write || a?.type === "read_file") st.touched.add(write ?? (a as { path: string }).path);
     stepCase.set(s.step, st.current);
     return arrived;
