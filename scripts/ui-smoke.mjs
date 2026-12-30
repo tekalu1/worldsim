@@ -759,6 +759,21 @@ async function passDays(theme) {
     check("人が止めた後は、続けて課題を探さず、もう一度動かせる", (await bands()).some((t) => t.includes("止めた")) && (await count("#wFoot .acts .prog")) === 0, JSON.stringify(await bands()));
     ai.release();
     await shot("halted");
+
+    // ---------- 探している途中で開き直す ----------
+    ai.allow.judge = 0;
+    await press("Run");
+    await page.waitForFunction(() => { const j = window.__studio.state.job; return j && j.kind === "analyze" && window.__studio.state.runId === j.run_id; }, null, { timeout: 60000 });
+    for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
+    const finding = await page.evaluate(() => window.__studio.state.runId);
+    await page.reload();
+    await page.waitForSelector("#wFoot .dy");
+    await page.waitForTimeout(400);
+    eq("探している途中で開き直しても、前の一覧ではなくその Run に戻り、止められる", [await page.evaluate(() => window.__studio.state.runId), await here(), (await page.locator("#wFoot .acts").innerText()).includes("課題を探している"), await main("止める").count()], [finding, "run", true, 1]);
+    await shot("reopened");
+    ai.release();
+    await done();
+    eq("開き直した後も、見つけ終えるとその Run の一覧が開く", [await page.evaluate(() => window.__studio.state.runId), await here()], [finding, "list"]);
   } catch (e) {
     const now = await page.evaluate(() => [document.getElementById("ctxName").innerText, document.getElementById("wFoot").innerText]).catch(() => []);
     check(`操作の途中で止まった: ${String(e.message).split("\n")[0]}`, false, now.join(" / "));
