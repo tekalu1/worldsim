@@ -142,6 +142,7 @@ test("1 日を足して、その日だけを動かすと、前の一覧と 1 つ
   ai.release();
   const add = await started("/intake/uketsuke/add", { jobs: ["j20"] }), added = await ends(add.id);
   assert.deepEqual([added.status, added.progress], ["ok", { done: 1, total: 1 }], added.log_tail.join("\n"));
+  assert.equal((await get("/intake/uketsuke")).place.days[3].date, "2026-10-22");
   assert.deepEqual(waits(await marks("uketsuke")), [false, false, false, true]);
   assert.equal((await post("/intake/uketsuke/add", { jobs: ["j20"] })).status, 400);
 
