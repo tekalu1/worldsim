@@ -820,8 +820,8 @@ button.rl-l:hover{background:var(--surface-hover)}
 .w-head .sp{flex:1}
 .w-head .chip,.w-head .seg button{white-space:nowrap}
 .w-body{flex:1;min-height:0;overflow:auto;padding:var(--space-1) var(--space-5) var(--space-5);container-type:inline-size}
-.w-head[hidden]+.w-body{padding:var(--space-3)}
-.w-head:not([hidden])+.w-body.wide{padding:0 0 var(--space-4)}
+.w-body.bigput{padding:var(--space-1) var(--space-3) var(--space-3)}
+.w-body.wide{padding:0 0 var(--space-4)}
 .w-foot{flex:none;display:flex;align-items:center;gap:var(--space-4);margin:0 var(--space-3) var(--space-3);padding:var(--space-3) var(--space-3) var(--space-3) var(--space-4);background:var(--surface-1);border-radius:var(--radius-s);font-size:var(--fs-body);color:var(--ink-strong);font-weight:var(--fw-medium);font-feature-settings:"tnum"}
 .w-foot .g{display:flex;align-items:center;gap:var(--space-2);white-space:nowrap}
 .w-foot .g.err{min-width:0;max-width:62%;white-space:normal;line-height:1.45}
@@ -1034,4 +1034,134 @@ button.rl-l:hover{background:var(--surface-hover)}
   .pipe .d:first-of-type{opacity:1;left:32px}
   .tile.now{outline:2px solid var(--ink-strong);outline-offset:-2px}
   .tile.now::after,.prog.build::after{display:none}
+}
+
+/* ===== 道と足（どの面でも同じ位置に出る） ===== */
+.main{display:flex;flex-direction:column}
+.main>.w-foot{order:1}
+.w-head{flex-wrap:wrap}
+.path button:disabled{opacity:.72}
+.views{position:relative;flex:1;min-height:0}
+.path{align-items:center;gap:0;min-width:0}
+.path button{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;height:28px;padding:0 10px}
+.path .mo{display:inline-flex;align-items:center;gap:4px}
+.path .nx{width:12px;height:12px;transform:rotate(-90deg);color:var(--line-structure)}
+.w-head .chips{flex:none}
+.w-foot{flex-wrap:wrap;gap:var(--space-2) var(--space-4);margin-top:var(--space-2)}
+.w-foot [aria-disabled="true"]{opacity:.45;cursor:default}
+.send{position:relative;flex:1;min-width:48px;height:20px;margin-right:calc(-1*var(--space-2));color:var(--line-structure)}
+.send i{position:absolute;left:0;right:2px;top:9px;height:2px;border-radius:var(--radius-xs);background:currentColor}
+.send>svg{position:absolute;right:0;top:4px;width:8px;height:12px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.send .d{position:absolute;top:1px;left:0;color:var(--ink-strong);background:var(--surface-1);display:flex;padding:2px;opacity:0}
+.send.run .d{animation:send 2400ms var(--ease-organic) infinite}
+.send.run .d+.d{animation-delay:800ms}
+.send.run .d+.d+.d{animation-delay:1600ms}
+@keyframes send{0%{left:0;opacity:0}15%{opacity:1}85%{opacity:1}100%{left:calc(100% - 26px);opacity:0}}
+
+/* 1 日の帯 */
+.days{--n:1;flex:1 1 calc(var(--n)*260px);min-width:0;max-height:112px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:var(--space-2)}
+.dy{min-width:0;display:flex;flex-direction:column;gap:3px;padding:5px var(--space-2);border-radius:var(--radius-s);text-align:left;font-size:var(--fs-small);color:var(--ink-body);transition:background-color var(--dur-fast) var(--ease-out)}
+div.dy{padding-left:0;padding-right:0}
+button.dy:hover{background:var(--surface-3)}
+button.dy[aria-pressed="true"]{background:var(--surface-3)}
+.dh,.dl2,.dy .st{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+.dh{line-height:20px}
+.dh .nm{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dh .mo{flex:none}
+.dy .st{flex:none;margin-left:auto;gap:4px;color:var(--ink-strong);font-weight:var(--fw-medium)}
+.dy .st b{font-weight:var(--fw-semibold)}
+.dy .ms{display:inline-flex;align-items:center;gap:4px;margin-left:var(--space-2)}
+.dl2{font-size:var(--fs-caption)}
+.tr{position:relative;flex:1;height:6px;border-radius:var(--radius-xs);background:var(--surface-field)}
+.tr i{display:block;height:100%;border-radius:var(--radius-xs);background:var(--line-structure);transform-origin:0 50%;transition:transform 1500ms linear}
+.is-live .tr i{background:var(--ink-strong)}
+.tr .mt{position:absolute;top:-3px;width:3px;height:12px;margin-left:-1px;border-radius:var(--radius-xs);background:var(--line-structure);box-shadow:0 0 0 1px var(--surface-1)}
+.tr .mt.in{background:var(--ink-strong)}
+.tr .mt.no{background:var(--meter-hot)}
+button.dy[aria-pressed="true"] .mt,button.dy:hover .mt{box-shadow:0 0 0 1px var(--surface-3)}
+.acts{flex:0 1 auto;margin-left:auto;display:flex;align-items:center;gap:var(--space-3)}
+.acts .set{display:flex;gap:2px}
+.acts .prog{flex:none;width:120px}
+
+/* 課題の一覧では、一覧の高さを使わない所に置く。広ければ、道の行の右の空き */
+.w-foot.top{position:absolute;z-index:4;top:var(--space-3);right:var(--space-5);height:32px;margin:0;padding:0;background:transparent;flex-wrap:nowrap;gap:var(--space-2)}
+.app .w-foot.top .days:not(.one){flex:none;width:240px;max-height:none;overflow:visible;grid-template-columns:minmax(0,1fr)}
+.top .dy{flex-direction:row;align-items:center;gap:var(--space-3);padding-top:0;padding-bottom:0}
+.top .dy :is(.nm,.mo,.ms){display:none}
+.top .dh{flex:none}
+.top .dl2{flex:1}
+.top .dl2>.tnum:first-child{display:none}
+/* 次にすることがある時と狭い時は、一番下の行（引き出しのボタンの行）に重ねる */
+.w-foot.bar{position:fixed;z-index:4;left:0;right:104px;bottom:0;height:40px;margin:0;padding:0 var(--space-2);background:transparent;flex-wrap:nowrap}
+.app .w-foot.bar .days{max-height:none;overflow:visible;flex:1 1 0;grid-template-columns:repeat(var(--n),minmax(0,1fr))}
+.bar .dy{flex-direction:row;align-items:center;gap:var(--space-3);height:30px;padding:0 var(--space-2)}
+.bar .dy :is(.nm,.mo){display:none}
+.bar .dh{flex:none}
+.bar .dl2{flex:1}
+.bar .acts{flex:none}
+.app .w-foot .days.one{flex:0 1 auto;display:flex}
+.dy.fold{flex:none;flex-direction:row;align-items:center;height:32px;padding:0 var(--space-2)}
+.dy.fold .st{margin:0;gap:6px}
+
+/* 一覧の絞り込みは、1 行に並べる */
+.cmp-head.an.fl{flex-wrap:wrap;gap:6px var(--space-4);margin-bottom:var(--space-2)}
+.fl .chips{order:1}
+.fl .oline{order:2;margin:0;padding:0;gap:var(--space-1)}
+.fl .sp{order:3}
+.fl :is(.seg,.btn){order:4}
+.main:has(>.w-foot:is(.bar,.top))>.w-head{min-height:0;padding-bottom:0}
+
+/* 根拠を開いている間は、1 行にする */
+@media (min-width: 720px){
+  .app.drawer-open .days{max-height:72px;flex-basis:calc(var(--n)*200px);grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+  .app.drawer-open .w-foot{padding-top:6px;padding-bottom:6px;margin-top:0}
+  .app.drawer-open .dy{flex-direction:row;align-items:center;gap:var(--space-3)}
+  .app.drawer-open .dh{flex:0 1 auto}
+  .app.drawer-open .dy .nm{display:none}
+  .app.drawer-open .dy .mo{display:none}
+  .app.drawer-open .dl2{flex:1}
+}
+.main:has(>.w-head:not([hidden])) .cmp{padding-top:var(--space-1)}
+
+/* 時刻は直せる */
+.clk>svg.i:first-child{left:var(--space-2);right:auto;width:14px;height:14px;z-index:1}
+.fix .clk select,.edit .clk select{padding-left:28px}
+
+/* 1 日が途中で止まった先 */
+.gone{position:absolute;top:28px;bottom:0;right:0;background:var(--surface-paper);z-index:2}
+.unsent{position:absolute;z-index:3;display:flex;align-items:center;gap:6px;height:20px;font-size:var(--fs-small);color:var(--ink-strong);white-space:nowrap;pointer-events:none}
+.unsent svg.si{margin-left:-7px}
+.unsent.l{flex-direction:row-reverse;transform:translateX(-100%)}
+.unsent.l svg.si{margin:0 -7px 0 0}
+
+@media (max-width: 1059px){.app.drawer-open button.dy .dl2 .tnum{display:none}.bar .dy+.dy .dl2 .tnum,.bar .dy:has(+.dy) .dl2 .tnum{display:none}.fl .oline{order:5;flex:1 0 100%}}
+@media (min-width: 1060px) and (max-width: 1239px){.fl{column-gap:var(--space-2)}.fl .sp,.fl .seg svg{display:none}.fl .seg{margin-left:auto}.fl .chip{padding:0 5px}.fl .seg button{padding:0 var(--space-2)}.fl .oline [data-seen="all"][aria-pressed="true"]{display:none}.fl .oline{order:2;flex:none}}
+@media (min-width: 720px) and (max-width: 1239px){button.dy .ms{display:none}}
+@media (max-width: 719px){
+  .w-head{flex-wrap:nowrap;flex-direction:column;align-items:stretch}
+  .w-head .path{align-self:flex-start;max-width:100%}
+  .w-head .path button{padding:0 7px}
+  .path .nx{width:9px}
+  .dh{flex-wrap:wrap}
+  .dh .nm{flex:1 1 96px}
+  button.dy{padding-top:3px;padding-bottom:5px}
+  button.dy .dl2 .tnum{display:none}
+  button.dy .ms{margin-left:2px}
+  .path button:not([aria-selected="true"]) :is(.tx,.mo){display:none}
+  .w-foot .btn-primary,.w-foot .btn{flex:1 1 auto}
+  .send{min-width:24px}
+  .days{flex:1 0 100%;grid-template-columns:minmax(0,1fr);gap:2px}
+  .days{max-height:128px}
+  .acts{flex:1 0 100%;flex-wrap:wrap;gap:var(--space-2)}
+  .fl :is(.seg,.btn){order:0}
+  .w-foot.bar{gap:0;justify-content:space-between;right:104px;padding:0 0 0 2px}
+  .w-foot.bar .dy .st{white-space:nowrap}
+  .w-foot.bar .days,.w-foot.bar .acts{flex:0 1 auto}
+  .w-foot.bar .dy.fold{padding:0 var(--space-1)}
+  .app.drawer-open .w-foot.bar{display:flex}
+}
+@media (prefers-reduced-motion: reduce){
+  .send .d:first-of-type{opacity:1;left:calc(50% - 9px)}
+  .acts .prog::after{display:none}
+  .acts .prog i{width:40%;background:var(--line-structure)}
 }
