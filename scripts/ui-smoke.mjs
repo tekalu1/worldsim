@@ -529,7 +529,7 @@ async function passOld() {
     await open(VIEW.issues[0]);
     eq("何の量か分からない矢印の分は、出さない", [await page.locator("#fig .hop").count(), await page.locator("#fig .hop .sz").count()], [3, 0]);
     const app = VIEW.issues.find((x) => x.size.unit === "trials");
-    eq("1 日が複数ある Run では、その 1 日を動かした回数で言う", [(await texts(`#anBody [data-is="${app.id}"] .vl`))[0], await page.locator(`#anBody [data-is="${app.id}"] .runs i`).evaluateAll((l) => l.map((e) => e.className)), await page.locator("#ctxName .ctx-n").innerText()], ["同じ 1 日を 1 回中 1 回", ["on"], "（3 回）"]);
+    eq("1 日が複数ある Run では、その 1 日を動かした回数で言う", [await page.locator(`#anBody [data-is="${app.id}"] .vl .sz`).textContent(), await page.locator(`#anBody [data-is="${app.id}"] .runs i`).evaluateAll((l) => l.map((e) => e.className)), await page.locator("#ctxName .ctx-n").innerText()], ["同じ 1 日を動かした 1 回中 1 回で発生。", ["on"], "（3 回）"]);
     await open(LACKING);
     eq("「無い」ことの欄が無い分析では、今までどおり書類の文として出す", [(await texts("#fig .card .fld")).filter((t) => t === OLD_LACK).length, await page.locator("#fig .lk").count()], [3, 0]);
     eq("画面のエラーが出ない", errs, []);
@@ -1167,8 +1167,8 @@ async function passOrigins(theme) {
     eq("記録の順のまま並び、畳む物は 1 行にまとまる", [await ids(), await page.locator('[data-act="more"]').innerText()], [open, "+2"]);
     eq("行に、どこで見つけたかの印が付く", await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label"))), ["両方", "動かして", "動かして", "資料に", "よそで"]);
     eq("推測の上に立っている課題だけ、題の後ろに印が付く", await page.locator('#anBody .fr-row.is:has(.nm [aria-label="推測"])').evaluateAll((l) => l.map((e) => e.dataset.is)), issues.filter((x) => x.guess).map((x) => x.id));
-    eq("動かしていない課題には、起きた回数を出さない", await row("p1").locator(".vl").innerText(), "");
-    eq("資料に書いてあった時間には、資料の印が付く", [await row("p2").locator(".vl").innerText(), await row("p2").locator(".vl use").getAttribute("href")], ["かかる 1 時間 30 分", "#i-doc"]);
+    eq("動かしていない課題には、起きた回数を出さない", [await row("p1").locator(".vl").innerText(), await row("p1").getByRole("img", { name: /失う分|で発生/ }).count()], ["", 0]);
+    eq("資料に書いてあった時間には、資料の印が付く", [await row("p2").locator(".vl .sz").innerText(), await row("p2").locator(".vl use").getAttribute("href")], ["かかる 1 時間 30 分", "#i-doc"]);
     await shot("list");
     await page.locator('[data-act="more"]').focus();
     await page.keyboard.press("Enter");
@@ -1304,7 +1304,12 @@ async function passIssues(theme) {
     const bars = () => page.locator("#anBody .fr-row.is").evaluateAll((l) => l.map((r) => { const b = r.querySelector(".vl .wt"), v = r.querySelector(".vl"); return { w: b.offsetWidth / v.clientWidth, px: b.offsetWidth, same: getComputedStyle(b).backgroundColor === getComputedStyle(r.querySelector("svg.si")).color, name: b.getAttribute("aria-label") }; }));
     const drawn = await bars(), given = VIEW.issues.map((x) => x.weight);
     check("棒の長さは、並べるのに使った値の割合", drawn.every((b, i) => Math.abs(b.w - given[i]) < 0.02 || (b.px === 2 && given[i] < 0.02)), JSON.stringify(drawn));
-    check("棒は種類の色で、読み上げの名前がある", drawn.every((b) => b.same && b.name) && drawn[0].name === "失う分が一番大きい" && drawn[1].name === "失う分は 1 番の約 8 割", JSON.stringify(drawn.slice(0, 2)));
+    check("棒は種類の色で、長さを割合で読み上げない", drawn.every((b) => b.same && b.name && !b.name.includes("割")) && drawn[0].name === "失う分が一番大きい。" && drawn[1].name === "失う分は 1 番より小さい。", JSON.stringify(drawn.slice(0, 2)));
+    const namedRows = (name) => page.locator("#anBody").getByRole("button", { name }).count();
+    eq("行の読み上げでは、大きさや発生回数と棒の説明を別の文にする", [
+      await namedRows(/写す 57 分\/日\s*。\s*失う分が一番大きい。/),
+      await namedRows(/同じ 1 日を\s*動かした 3 回中 1 回\s*で発生。\s*失う分は 1 番より小さい。/),
+    ], [1, 1]);
     const grow = () => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running" && a.effect.target.classList.contains("wt")).length);
     await page.evaluate(() => { window.__studio.state.fresh = true; window.__studio.renderAll(); });
     eq("棒は、一覧が出るときに伸びる", await grow(), VIEW.issues.length);
@@ -1412,7 +1417,7 @@ async function passIssues(theme) {
       ["10:35", "見た", false, "加藤が 10:35 に送り、高橋が 10:35 に見た"], ["", "開いていない", true, "伊藤が 11:15 に送り、高橋は開いていない"], [null, null, false, "佐藤が 11:40 に高橋へ送った"]]);
     check("見たかどうかが記録に無い連絡の線は、相手まで届く", await page.evaluate(() => { const b = [...document.querySelectorAll("#fig .mr")][2].querySelector(".bar").getBoundingClientRect(), to = [...document.querySelectorAll("#fig .life")].at(-1).getBoundingClientRect(); return Math.abs(b.right - to.left) <= 2; }));
     await shot("seen");
-    eq("大きさの文字は、課題の題の言い方に合う", await page.locator(`#anBody [data-is="${UNSEEN.id}"] .vl, #anBody [data-is="${VOICE.id}"] .vl`).allTextContents(), ["開いていない", "届いていない"]);
+    eq("大きさの文字は、課題の題の言い方に合う", await page.locator(`#anBody [data-is="${UNSEEN.id}"] .vl .sz, #anBody [data-is="${VOICE.id}"] .vl .sz`).allTextContents(), ["開いていない", "届いていない"]);
     await page.click(`#anBody [data-is="${VOICE.id}"]`);
     eq("声の連絡は「届いていない」と読み上げる", [await page.locator("#fig .mr.miss").getAttribute("aria-label"), await page.locator("#fig .mr.miss .end:not(.sent) svg").getAttribute("aria-label")], ["高橋が 14:20 に送り、佐藤に届いていない", "届いていない"]);
     await page.click(`#anBody [data-is="${UNSEEN.id}"]`);

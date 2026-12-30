@@ -564,7 +564,10 @@ const unseenTxt = (m) => (m && m.place === 'voice' ? '届いていない' : '開
 const sizeTxt = ({ size: { of, value, unit }, n, evidence: e }, u = ' 回') => (of === 'unseen' ? unseenTxt(e && e.type === 'messages' && e.list.find((m) => m.seen === null)) : unit === 'trials' ? n + u + '中 ' + value + u : unit === 'min' ? minTxt(value) : unit === 'min_per_day' ? minTxt(value) + '/日' : unit === 'ways' ? value + ' 通り' : value + (of === 'due' ? ' つ' : ' 回'));
 /** 何の大きさか。数字は、いつも「印・この言葉・数」の順に並べる。言葉だけで分かるもの（開いていない）には付けない */
 const SIZE_WORD = { copy: '写す', type: '書く', find: '探す', read: '読む', wait: '待つ', away: '席を立つ', interrupt: '割り込み', due: '締め切り', late: '18 時過ぎ', stretch: '休みなし', ways: '読み方', told: 'かかる', asked: '聞かれる' };
-const withWord = (word, text) => '<span class="sz">' + (word ? '<span class="wd">' + word + '</span> ' : '') + '<span class="nu">' + esc(text) + '</span></span>';
+const withWord = (word, text, trials = false) => {
+  const verb = trials && word === '同じ 1 日を' ? '<span class="sr">動かした</span>' : '';
+  return '<span class="sz">' + (word ? '<span class="wd">' + word + '</span>' + verb + ' ' : '') + '<span class="nu">' + esc(text) + '</span>' + (trials ? '<span class="sr">で発生。</span>' : '') + '</span>';
+};
 /** 違う 1 日が、いくつあるか。1 日の番号の無い Run では 0 */
 const daysIn = (rv) => new Set(((rv && rv.trials) || []).map((t) => t.day).filter(Boolean)).size;
 /** n が、違う 1 日をまたいだ数か */
@@ -577,7 +580,7 @@ const ranOf = (rv, n) => (issueView(rv).days.length && !acrossDays(rv, n) ? '同
 const ofAllRuns = (rv, is) => is.n === rv.analysis.aggregate.n;
 /** 動かした回を、1 回 1 つの面で左から順に並べ、起きた回の面を濃くする。何回目かが言えないときは、左から数だけ濃くする */
 const runsHtml = (rv, is) => '<span class="runs' + (is.n > 5 ? ' many' : '') + '" aria-hidden="true">' + Array.from({ length: is.n }, (_, i) => '<i' + ((ofAllRuns(rv, is) ? is.trials.includes(i + 1) : i < is.trials.length) ? ' class="on"' : '') + '></i>').join('') + '</span>';
-const sizeHtml = (rv, is, text) => (is.size.unit === 'trials' ? runsHtml(rv, is) + withWord(ranOf(rv, is.n), text || sizeTxt(is, unitOf(rv, is.n))) : si(SIZE_ICON[is.size.of], '') + withWord(SIZE_WORD[is.size.of], text || sizeTxt(is)));
+const sizeHtml = (rv, is, text) => (is.size.unit === 'trials' ? runsHtml(rv, is) + withWord(ranOf(rv, is.n), text || sizeTxt(is, unitOf(rv, is.n)), true) : si(SIZE_ICON[is.size.of], '') + withWord(SIZE_WORD[is.size.of], text || sizeTxt(is)));
 /** 記録の id から人を引く。職場の外の人や部署は、書いてある名前のまま */
 const personOf = (rv, id) => ((rv && rv.people) || []).find((p) => p.id === id) || { id, name: id, role: '' };
 /** 記録の値の中の人の id を名前にする。並びの中の id も替え、ほかの値はそのまま */
@@ -1093,9 +1096,9 @@ function openFirstIssue() {
 }
 const noHtml = (no) => '<span class="no tnum">' + no + '</span>';
 /** 並べるのに使った値の棒。1 番がいっぱいの長さ。値の無い、前の版の分析では出さない */
-/** 棒の読み上げ。何と比べた量かを言う */
-const weightText = (w) => (w === 1 ? '失う分が一番大きい' : w >= 0.95 ? '失う分は 1 番とほぼ同じ' : '失う分は 1 番の' + (w < 0.05 ? ' 1 割より小さい' : '約 ' + Math.max(1, Math.round(w * 10)) + ' 割'));
-const weightBar = ({ kind, weight: w }) => (w == null ? '' : '<span class="wt k-' + kind + '" role="img" aria-label="' + weightText(w) + '" style="width:' + (w * 100).toFixed(1) + '%"></span>');
+const weightText = (w) => (w === 1 ? '失う分が一番大きい。' : w >= 0.95 ? '失う分は 1 番とほぼ同じ。' : '失う分は 1 番より小さい。');
+/** 回数は「で発生。」で終わる。ほかの大きさにも、棒の前に読み上げ用の区切りを入れる */
+const weightBar = ({ kind, weight: w, size }) => (w == null ? '' : (size.unit === 'trials' ? '' : '<span class="sr">。</span>') + '<span class="wt k-' + kind + '" role="img" aria-label="' + weightText(w) + '" style="width:' + (w * 100).toFixed(1) + '%"></span>');
 function issueRow(rv, is, no) {
   const cur = state.open.analyze && state.sel.analyze && state.sel.analyze.id === is.id, sized = !(onPaper(is) && is.size.unit === 'trials');
   return '<div class="fr-row is' + (is.seen ? ' o' : '') + '" role="button" tabindex="0" data-is="' + esc(is.id) + '" aria-current="' + !!cur + '">' + noHtml(no) + kindTag(is.kind) + '<span class="nm">' + esc(is.title) + guessMark(is) + '</span>' + (is.seen ? seenMark(is.seen) : '') +
