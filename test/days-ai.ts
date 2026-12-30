@@ -21,11 +21,11 @@ export function fake(o: { skip?: string; cannot?: string[]; rules?: string[]; ot
     if (req.actorId === "intake-same") return { same: [[...p.matchAll(/^(j\d+) (取り出した仕事|取り出したお仕事)$/gm)].map((m) => m[1]), ["j98", "j99"]] };
     if (req.actorId === "intake-build") {
       if (!p.includes("前の返事は使えませんでした")) day++;
-      const today = [...(/今日の仕事\n([\s\S]*?)\n終わり/.exec(p)![1]).matchAll(/^(j\d+) (.*?)(?:（受付）)?: ([^\n]*)$/gm)].filter((m) => !o.cannot?.includes(m[1]));
+      const today = [...(/今日の仕事\n([\s\S]*?)\n終わり/.exec(p)![1]).matchAll(/^(j\d+) (.*?)(?:（[^）]*）)*: ([^\n]*)$/gm)].filter((m) => !o.cannot?.includes(m[1]));
       const from = { from: today[0][3].trim().split(" "), guess: "" };
       const person = (id: string, name: string, goal: string) => ({ id, name, role: "受付", org: "", ...guess, goal: { text: goal, ...from }, waits: true, knows: [] });
       const d = {
-        name: "受付の職場", place: { name: "事務室", ...guess }, start: { at: "09:00", ...guess }, stop: { at: "11:00", ...guess },
+        name: "受付の職場", place: { name: "事務室", ...guess }, date: { at: "2026-10-19", weekday: "月", ...guess }, start: { at: "09:00", ...guess }, stop: { at: "11:00", ...guess },
         people: [person("ishida", "石田", `${day} 日目の用件が届いたら、返事をする`), day === 1 ? person("aoki", "青木", "石田を手伝う") : person("ueno", "上野", "新しい用件を受ける")],
         files: day === 1 ? [] : [{ path: `控え${day}.md`, content: "空", ...guess }],
         events: [{ kind: "mail", time: { at: "09:10", ...guess }, sender: "kyaku", sender_name: "お客さん", sender_org: "guest", to: ["ishida"], subject: `${day} 日目の用件`, body: "お願いします。", ...from }],
@@ -39,6 +39,7 @@ export function fake(o: { skip?: string; cannot?: string[]; rules?: string[]; ot
     if (req.actorId.startsWith("judge-verify")) return { reviews: [] };
     if (req.actorId.startsWith("judge")) return req.actorId === "judge-cluster" ? { clusters: [] } : { findings: [] };
     if (req.actorId.startsWith("burden")) return { burdens: [] };
+    if (req.actorId === "intake-placement") return { violations: [] };
     if (req.actorId === "intake-match") return { matches: [] };
     return { thought: "", action: { type: "finish" } };
   };

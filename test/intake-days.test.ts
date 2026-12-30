@@ -144,11 +144,14 @@ test("1 日に渡す量は、資料の長さに比例しない", () => {
   const texts = Array.from({ length: 200 }, (_, i) => `${i} 番の決まり。${"長い説明。".repeat(200)}`);
   const pages = texts.flatMap((text, i) => pagesOf(source({ id: `s${i}`, title: `${i}.md` }), text));
   const claims = texts.map((_, i): Claim => ({ id: `s${i}.1`, kind: i % 2 ? "rule" : "task", text: `${i} 番の決まりを守る${"と".repeat(300)}`, status: "fact", from: [{ source: `s${i}`, at: "", quote: `${i} 番の決まり。` }], by: "ai" }));
-  const sorted = claims.map((c, i) => ({ id: c.id, text: c.text, jobs: [`j${(i >> 1) % 2}`] }));
+  const free: Claim = { id: "free.1", kind: "time", text: "責任者は火曜日から金曜日に居る", status: "fact", from: [{ source: "s0", at: "", quote: "責任者は火曜日から金曜日に居る" }], by: "ai" };
+  claims.push(free);
+  const sorted = [...claims.slice(0, -1).map((c, i) => ({ id: c.id, text: c.text, jobs: [`j${(i >> 1) % 2}`] })), { id: free.id, text: free.text, jobs: [] }];
   const jobs = rankJobs([{ id: "j0", name: "a", who: [] }, { id: "j1", name: "b", who: ["受付"] }], sorted, claims);
   assert.equal(jobs[0].id, "j1", "条件の数が同じなら、関わる人の多い仕事が先");
   const got = pick(jobs, claims, pages, sorted), size = (xs: { text: string }[]) => xs.reduce((n, x) => n + x.text.length, 0);
   assert.ok(size(got.claims) + size(got.pages) <= DAY_CHARS && got.pages.length && got.claims.length);
+  assert.ok(got.claims.some((c) => c.id === free.id), "どの仕事にも限らない時刻の決まりも渡す");
   assert.ok(got.named.length, "入りきらない書類は、名前だけを渡す");
   const small = pick(jobs, claims.slice(0, 2), pages.slice(0, 2), sorted);
   assert.deepEqual([small.claims.length, small.pages.length, small.named.length], [2, 2, 0], "短ければ全部を渡す");
@@ -159,4 +162,18 @@ test("次の 1 日: 先頭の仕事と、同じ人・同じ決まりを使う仕
   const jobs = [job("j1", ["受付"], ["a"], { day: 1 }), job("j2", ["受付"], ["a"]), job("j3", ["倉庫"], ["b"]), job("j4", ["受付"], ["a"]), job("j5", ["受付"], ["a"], { cannot: "体を使う" })];
   assert.deepEqual(nextDay(jobs, 2).map((j) => j.id), ["j2", "j4"]);
   assert.deepEqual(nextDay(jobs, 9).map((j) => j.id), ["j2", "j4", "j3"]);
+});
+
+test("その日に合わない仕事は、動かせない仕事にせず、次の 1 日で選び直す", async (t) => {
+  const llm = fake({ build: (d, day) => {
+    if (day !== 1) return;
+    d.jobs.push({ id: "j1", cannot: "必要な担当は火曜日から金曜日にしか居ない", later: true });
+    d.tasks = d.tasks.filter((x: { job: string }) => x.job !== "j1");
+  } });
+  const r = await make(t, llm, 2);
+  assert.equal(r.jobs.find((j) => j.id === "j1")!.day, 2);
+  assert.equal(r.jobs.find((j) => j.id === "j1")!.cannot, undefined);
+  assert.equal(r.jobs.find((j) => j.id === "j1")!.later, undefined, "入った日に回した理由は残さない");
+  assert.ok(r.days[0].goals.every((g) => !g.name.includes("用件1")));
+  assert.ok(r.days[1].goals.some((g) => g.name.includes("用件1")));
 });

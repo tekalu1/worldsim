@@ -55,7 +55,7 @@ function draft(prompt: string) {
       { id: "ueno", name: "上野", role: "企画", org: "", ...by("空きの問い合わせ"), goal: { text: "説明会の部屋を決める", ...g }, waits: true, knows: [] },
       { id: "eguchi", name: "江口", role: "受付", org: "", ...by("受付にいる"), goal: { text: "来客のある会議を確かめる", ...g }, waits: true, knows: [] },
     ],
-    place: { name: "事務室", ...g }, start: { at: "09:00", ...by("受付は 9:00") }, stop: { at: "12:00", ...g }, files: [],
+    place: { name: "事務室", ...g }, date: { at: "2026-10-19", weekday: "月", ...g }, start: { at: "09:00", ...by("受付は 9:00") }, stop: { at: "12:00", ...g }, files: [],
     events: [
       { kind: "mail", time: { at: "09:20", ...by("9:20 に届く") }, sender: "aoki", sender_name: "青木", sender_org: "", to: ["ishida"], subject: "会議室の予約", body: "明日の 14:00 から 15:30 まで、大会議室をお願いします。", ...by("予約の依頼") },
       ...[["absence", "10:00"], ["return", "11:00"]].map(([kind, at]) => ({ kind, time: { at, ...away }, sender: "", sender_name: "", sender_org: "", to: ["eguchi"], subject: "", body: "", ...away })),
@@ -84,6 +84,7 @@ function answer(prompt: string, system: string): [Step, object] {
   if (system.includes("引用と、それをもとに書いた文")) return ["said", { answers: [...prompt.matchAll(/^資料 [0-9a-f]+: 組 (\d+)$/gm)].map((m) => ({ i: Number(m[1]), ok: true })) }];
   if (system.includes("仕事ごとに分けます")) return ["jobs", jobs(prompt)];
   if (system.includes("職場のある日を模擬する")) return ["build", draft(prompt)];
+  if (system.includes("置いた日付・時刻")) return ["other", { violations: [] }];
   if (system.includes("困りごとと、その職場を模擬して見つけた課題")) return ["judge", match(prompt)];
   if (/評価者です|点検する|負担を見つけます/.test(system)) return ["judge", { findings: [], burdens: [] }];
   return ["other", { thought: "", action: { type: "wait", minutes: 20 } }];

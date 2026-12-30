@@ -159,13 +159,16 @@ export function readDays(dir: string, world: World): Scenario[] {
 
 /** 根拠の項目が何番目の 1 日のことか（0 から）。職場の全体のことなら null。 */
 export const dayOfKey = (key: string): number | null => {
-  const m = /^(?:day(\d+)\.|(?:start|stop)$|(?:goals|events)\[)/.exec(key);
+  const m = /^(?:day(\d+)\.|(?:date|start|stop)$|(?:goals|events)\[)/.exec(key);
   return m && Number(m[1] ?? 1) - 1;
 };
 
 /** いまの項目に根拠を合わせる。ファイルを手で直した項目には、そのファイルの時刻を付ける。 */
 export function groundsOf(dir: string, world: World, days: Scenario[], old: Record<string, Basis>): ReturnType<typeof checkBasis> {
-  const out = checkBasis(itemsOf(world, days), old, true);
+  // 日付を根拠に持たない前の版の置き場は、決まっていた日付を推測として移す。人の直しではないので edited にしない
+  const items = itemsOf(world, days);
+  for (const [key, text] of Object.entries(items)) if (/(^|\.)date$/.test(key) && !old[key]) old[key] = { text, status: "guess", from: [], why: "前の版で決まっていた日付", by: "ai" };
+  const out = checkBasis(items, old, true);
   for (const [key, b] of Object.entries(out.basis)) {
     if (b === old[key]) continue;
     const day = dayOfKey(key);

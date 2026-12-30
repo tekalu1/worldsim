@@ -553,11 +553,11 @@ DoubtReport {
 | `reads.jsonl` | 読み終えた資料の控え（`sha256` とモデルが同じなら、読み直さない） |
 | `claims.jsonl` | 言えること 1 件ずつ: `id(s2.5 は資料 s2 の 5 件目・u1 は不明・p1 は人が足した物), kind(person/role/task/message/document/rule/time/place/trouble), text, status(fact/guess/unknown), from[{source, at, quote}], why?, by(ai/person), was?(人が直す前の文)`。`fact` は引用を 1 つ以上持つ |
 | `names.json` | 実在の名前 → 架空の名前。Studio は、職場の人の横に元の名前を並べるときだけ読む（`readOriginals`）。World・Scenario・Run の記録・AI へ送る文・書き出しには入れない |
-| `jobs.jsonl` | 資料にある仕事の全部を、動かす順に 1 件ずつ: `id, name, who[], claims[](言えることの id), counts{people, rules, times, messages}(並べた理由), day(入っている 1 日。null はまだ動かしていない), cannot?(動かせなかった理由), checked?` |
+| `jobs.jsonl` | 資料にある仕事の全部を、動かす順に 1 件ずつ: `id, name, who[], claims[](言えることの id), counts{people, rules, times, messages}(並べた理由), day(入っている 1 日。null はまだ動かしていない), cannot?(動かせなかった理由), later?(入れようとした日の曜日・日付に合わず、ほかの 1 日に回した理由), checked?` |
 | `sorted.jsonl` | 言えること → 仕事: `id, text, jobs[]`（空は、どの仕事にも限らないこと）。続きから始めるときに使う |
-| `world.yaml`・`scenario.yaml`・`scenario-2.yaml`… | 作った職場と、1 つ目・2 つ目からの 1 日。`worldsim run` にそのまま渡せる |
-| `basis.json` | World・Scenario の項目（例 `events[0].at`。2 つ目の 1 日は `day2.events[0].at`）→ `{text, status, from[], why?, by, edited?(人が中身を直した時刻。「合っている」としただけなら無い)}` |
-| `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・取り込みの名前 `name`・推測で置いた連絡と書類と人の仕事 `guesses`（`path` は `basis.json` の項目）・動かせない範囲 `cannot`・仕事の一覧 `jobs[] {id, name, day, who?[](関わる人・役割), cannot?}`（名前は架空）・1 日ごとの作った時刻 `made?[]`。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
+| `world.yaml`・`scenario.yaml`・`scenario-2.yaml`… | 作った職場と、1 つ目・2 つ目からの 1 日。`worldsim run` にそのまま渡せる。資料に合わせた 1 日は、Scenario の `date` に入る |
+| `basis.json` | World・Scenario の項目（例 `events[0].at`、`date`。2 つ目の 1 日は `day2.events[0].at`）→ `{text, status, from[], why?, by, edited?(人が中身を直した時刻。「合っている」としただけなら無い)}` |
+| `paper.json` | 課題の一覧に渡す物: 資料の困りごと `troubles`・取り込みの名前 `name`・推測で置いた連絡と書類と人の仕事 `guesses`（`path` は `basis.json` の項目）・動かせない範囲 `cannot`・仕事の一覧 `jobs[] {id, name, day, who?[](関わる人・役割), cannot?, later?}`（名前は架空）・1 日ごとの作った時刻 `made?[]`。Run のフォルダーには `intake.json` として写し、評価が終わった後に、見つけた課題との対応 `matches` を足す |
 | `sent.jsonl` | AI に送った記録: `at, to, what, sources[], chars, pictures?` |
 
 **`sources/`・`sources.jsonl`・`reads.jsonl`・`claims.jsonl`・`names.json`・`sorted.jsonl`・`sent.jsonl` には実在の名前が入りうる。共有・commit しない。** Run のフォルダーの記録は架空の名前だが、仕事の中身から職場が分かりうるので、同じに扱う。

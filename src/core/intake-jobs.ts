@@ -18,6 +18,8 @@ export interface Job {
   day: number | null;
   /** 1 日に入れようとしたが、動かせなかった理由。 */
   cannot?: string;
+  /** 入れようとした日の曜日・日付に合わず、ほかの 1 日に回した理由。 */
+  later?: string;
   /** 別の仕事が混ざっていないかを、見終えた。 */
   checked?: true;
 }
@@ -90,17 +92,17 @@ const ORDER: Claim["kind"][] = ["task", "message", "role", "person", "time", "ru
 
 /** 今日の仕事に要る言えることと書類。書類は、元になった文の多い順。入りきらない書類は題だけ（named）にする。 */
 export function pick(jobs: Job[], claims: Claim[], pages: Page[], sorted: Sorted[]): { claims: Claim[]; pages: Page[]; named: Page[] } {
-  const size = (xs: { text: string }[]) => xs.reduce((n, x) => n + x.text.length, 0);
+  const size = (xs: { text: string; from?: { quote: string }[] }[]) => xs.reduce((n, x) => n + x.text.length + (x.from ?? []).reduce((q, f) => q + f.quote.length, 0), 0);
   if (size(claims) + size(pages) <= DAY_CHARS) return { claims, pages, named: [] };
-  const fill = <T extends { text: string }>(xs: T[], room: number) => {
+  const fill = <T extends { text: string; from?: { quote: string }[] }>(xs: T[], room: number) => {
     const out: T[] = [];
-    for (const x of xs) if (size(out) + x.text.length <= room) out.push(x);
+    for (const x of xs) if (size(out) + size([x]) <= room) out.push(x);
     return out;
   };
   const mine = new Set(jobs.flatMap((j) => j.claims)), loose = new Set(sorted.filter((s) => !s.jobs.length).map((s) => s.id));
   const rank = (c: Claim) => ORDER.indexOf(c.kind) + (mine.has(c.id) ? 0 : ORDER.length);
-  // どの仕事にも限らないことは、人と場所だけ。ほかは仕事に付いた物で足りる
-  const own = claims.filter((c) => mine.has(c.id) || (loose.has(c.id) && ["person", "role", "place"].includes(c.kind))).sort((a, b) => rank(a) - rank(b));
+  // どの仕事にも限らないことは、人と場所に、日付・時刻・期限を決める物。ほかは仕事に付いた物で足りる
+  const own = claims.filter((c) => mine.has(c.id) || (loose.has(c.id) && ["person", "role", "place", "time", "rule"].includes(c.kind))).sort((a, b) => rank(a) - rank(b));
   const used = fill(own, DAY_CHARS / 2);
   const hits = new Map<Page, number>();
   for (const q of claims.filter((c) => mine.has(c.id)).flatMap((c) => c.from)) for (const p of pages) if (p.source.id === q.source && p.text.includes(q.quote)) hits.set(p, (hits.get(p) ?? 0) + 1);

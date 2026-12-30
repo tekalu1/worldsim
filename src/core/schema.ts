@@ -240,10 +240,15 @@ export function calendar(date = DEFAULT_DATE, ms = 0): string {
   }).join("\n");
 }
 
+/** 日付の曜日（「月」など）。 */
+export function weekdayOf(date: string, ms = 0): string {
+  return "日月火水木金土"[dayOf(date, ms).getUTCDay()];
+}
+
 /** 「10 月 19 日（月）」 */
 export function formatDate(date: string, ms = 0): string {
   const d = dayOf(date, ms);
-  return `${d.getUTCMonth() + 1} 月 ${d.getUTCDate()} 日（${"日月火水木金土"[d.getUTCDay()]}）`;
+  return `${d.getUTCMonth() + 1} 月 ${d.getUTCDate()} 日（${weekdayOf(date, ms)}）`;
 }
 
 /** 「2026 年 10 月 19 日（月）」 */

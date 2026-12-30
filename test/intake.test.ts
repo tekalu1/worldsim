@@ -50,7 +50,7 @@ const draft = (claims: Map<string, string>, over: object = {}) => {
       { id: "kanri", name: "石田", role: "管理係", org: "", ...c("role"), goal: { text: "会議室の申し込みを受け、予約表に書き込んで返事をする", ...c("task") }, waits: true, knows: [] },
       { id: "eigyo", name: "青木", role: "営業", org: "", ...c("message"), goal: { text: "会議室の返事を受け取る", ...guess() }, waits: true, knows: [] },
     ],
-    place: { name: "事務室", ...guess() }, start: { at: "09:00", ...guess() }, stop: { at: "10:00", ...guess() }, files: [],
+    place: { name: "事務室", ...guess() }, date: { at: "2026-10-19", weekday: "月", ...guess() }, start: { at: "09:00", ...guess() }, stop: { at: "10:00", ...guess() }, files: [],
     events: [{ kind: "mail", time: { at: "09:05", ...guess() }, sender: "eigyo", sender_name: "青木", sender_org: "", to: ["kanri"], subject: "会議室の予約", body: "大会議室をお願いします。", ...c("message") }],
     jobs: [], tasks: [{ job: "j1", name: "申し込みに返事をする", done: { sender: "kanri", to: "eigyo", words: [] }, ...guess() }],
     cannot: [{ what: "部屋の机を戻す", why: "体を使う作業" }], conflicts: [], ...over,
@@ -63,7 +63,7 @@ const todayOf = (prompt: string) => [.../今日の仕事\n([\s\S]*?)\n終わり/
 const askedIn = (prompt: string) => [...prompt.matchAll(/^([sp]\d+(?:\.\d+)?) /gm)].map((m) => m[1]);
 
 /** 送った文を全部残す代役。said は「引用から言えるか」の答え、build は組み立ての返事の差し替え、jobs は仕事の分け方（省くと、全部で 1 つの仕事）。 */
-function fake(o: { said?: (text: string) => boolean; build?: object | ((prompt: string) => object); read?: (title: string) => object | undefined; jobs?: (prompt: string) => object; copy?: (req: LlmRequest) => object } = {}): LlmProvider & { seen: LlmRequest[] } {
+function fake(o: { said?: (text: string) => boolean; build?: object | ((prompt: string) => object); read?: (title: string) => object | undefined; jobs?: (prompt: string) => object; copy?: (req: LlmRequest) => object; placement?: (prompt: string) => object } = {}): LlmProvider & { seen: LlmRequest[] } {
   const seen: LlmRequest[] = [];
   const answer = (req: LlmRequest): object => {
     const p = req.prompt;
@@ -74,6 +74,7 @@ function fake(o: { said?: (text: string) => boolean; build?: object | ((prompt: 
     if (req.actorId === "intake-copy") return o.copy!(req);
     if (req.actorId === "intake-said") return { answers: [...p.matchAll(/^資料 [0-9a-f]+: 組 (\d+)$/gm)].map((m) => ({ i: Number(m[1]), ok: o.said?.(p.slice(m.index)) ?? true })) };
     if (req.actorId === "intake-build") return draft(new Map([...p.matchAll(/^([sp]\d+(?:\.\d+)?) \[(\w+)\]/gm)].map((m) => [m[2], m[1]])), typeof o.build === "function" ? o.build(p) : o.build);
+    if (req.actorId === "intake-placement") return o.placement?.(p) ?? { violations: [] };
     if (req.actorId === "intake-jobs") return o.jobs?.(p) ?? { jobs: /^j1 /m.test(p) ? [] : [{ id: "n1", name: "申し込みを受けて返事をする", who: ["管理係"] }], of: askedIn(p).map((claim) => ({ claim, job: /^j1 /m.test(p) ? "j1" : "n1" })) };
     if (req.actorId === "intake-sort") return { of: askedIn(p).map((claim) => ({ claim, jobs: ["j1"] })) };
     if (req.actorId === "intake-match") return { matches: [...p.matchAll(/^([sx]\d+(?:\.\d+)?): /gm)].map((m) => ({ trouble: m[1], issue: null })) };
@@ -223,6 +224,15 @@ test("人の直し: 直した項目の根拠は人になり、根拠の無い項
   delete b.start.why;
   fs.writeFileSync(basis, JSON.stringify(b));
   assert.throws(load, /根拠の無い項目がある.*start/);
+
+  // 日付の根拠が無かった前の版の置き場は、推測として読み直し、人の直しにはしない
+  const oldBasis = JSON.parse(fs.readFileSync(basis, "utf8"));
+  oldBasis.start.why = "例として置いた";
+  delete oldBasis.date;
+  fs.writeFileSync(basis, JSON.stringify(oldBasis));
+  const migrated = load()!;
+  assert.equal(JSON.parse(fs.readFileSync(basis, "utf8")).date.by, "ai", "移した日付は人の直しではない");
+  assert.equal(migrated.paper.guesses.some((g) => g.path === "date"), false);
 });
 
 test("名前: 同じ人は同じ架空の名前に、1 文字の名前は言葉の一部を壊さずに替える", () => {
@@ -471,4 +481,70 @@ test("誤りの種類: 名前・フォルダー・動いている途中・読め
   as(2 ** 30);
   assert.equal(readIntake(path.dirname(file))!.progress.state, "stopped");
   assert.deepEqual(listIntakes(base).map((x) => x.name).sort(), ["bad", "room"]);
+});
+
+test("時間帯の引用と合わない時刻は、食い違いを直して組み立て直す", async (t) => {
+  const folder = temp(t);
+  fs.cpSync(SAMPLE, folder, { recursive: true });
+  const mailFile = path.join(folder, "メールの控え.txt");
+  fs.writeFileSync(mailFile, fs.readFileSync(mailFile, "utf8").replace("2026-10-14 9:20", "2026-10-14 の昼すぎ"));
+  const mailAt = (at: string) => [{ kind: "mail", time: { at, ...guess() }, sender: "eigyo", sender_name: "青木", sender_org: "", to: ["kanri"], subject: "会議室の予約", body: "大会議室をお願いします。", ...guess() }];
+  let builds = 0;
+  const mailRead = READ["メールの控え.txt"] as { claims: { kind: string; quotes: string[] }[] };
+  const llm = fake({
+    read: (title) => title === "メールの控え.txt" ? { ...mailRead, claims: mailRead.claims.map((c) => (c.kind === "message" ? { ...c, quotes: ["日時: 2026-10-14 の昼すぎ", ...c.quotes] } : c)) } : undefined,
+    build: () => {
+      const first = builds++ === 0;
+      return { events: mailAt(first ? "09:05" : "13:35"), ...(first ? {} : { stop: { at: "15:00", ...guess() } }) };
+    },
+    placement: (p) => /\bevent-0\b[^\n]*\b09:05\b/.test(p) && p.includes("昼すぎ") ? { violations: [{ key: "event-0", reason: "引用の「昼すぎ」と 09:05 が合わない", quotes: ["昼すぎ"] }] } : { violations: [] },
+  });
+  const r = await make(t, llm, folder);
+  assert.equal(builds, 2);
+  assert.equal(r.days[0].events[0].at, "13:35");
+});
+
+test("日付と曜日の食い違い・根拠の無い日付は、組み立て直す", async (t) => {
+  const folder = temp(t);
+  fs.cpSync(SAMPLE, folder, { recursive: true });
+  const ruleFile = path.join(folder, "会議室の使い方.md"), rule = "管理係の三浦は火曜日から金曜日に居ます。";
+  fs.writeFileSync(ruleFile, `${fs.readFileSync(ruleFile, "utf8")}
+${rule}
+`);
+  const baseRead = READ["会議室の使い方.md"] as { claims: object[] };
+  let builds = 0;
+  const llm = fake({
+    read: (title) => title === "会議室の使い方.md" ? { ...baseRead, claims: [...baseRead.claims, { kind: "time", text: "管理係の三浦は火曜日から金曜日に居る", quotes: [rule] }] } : undefined,
+    build: (p) => {
+      const timeId = /^([sp]\d+(?:\.\d+)?) \[time\]/m.exec(p)?.[1] ?? "s1", n = builds++;
+      if (n === 0) return { date: { at: "2026-10-20", weekday: "月", from: [timeId], guess: "" } };
+      if (n === 1) return { date: { at: "2026-10-20", weekday: "火", from: [], guess: "合いそうな日を選んだ" } };
+      return { date: { at: "2026-10-20", weekday: "火", from: [timeId], guess: "" } };
+    },
+    placement: () => ({ violations: [] }),
+  });
+  const r = await make(t, llm, folder);
+  assert.equal(builds, 3);
+});
+
+test("曜日の決まりに合う日を選び、日付の根拠を残す", async (t) => {
+  const folder = temp(t);
+  fs.cpSync(SAMPLE, folder, { recursive: true });
+  const ruleFile = path.join(folder, "会議室の使い方.md"), rule = "管理係の三浦は火曜日から金曜日に居ます。";
+  fs.writeFileSync(ruleFile, `${fs.readFileSync(ruleFile, "utf8")}\n${rule}\n`);
+  const baseRead = READ["会議室の使い方.md"] as { claims: object[] };
+  let builds = 0;
+  const llm = fake({
+    read: (title) => title === "会議室の使い方.md" ? { ...baseRead, claims: [...baseRead.claims, { kind: "time", text: "管理係の三浦は火曜日から金曜日に居る", quotes: [rule] }] } : undefined,
+    build: (p) => {
+      const timeId = /^([sp]\d+(?:\.\d+)?) \[time\]/m.exec(p)?.[1], monday = builds++ === 0;
+      return { date: { at: monday ? "2026-10-19" : "2026-10-20", weekday: monday ? "月" : "火", from: monday || !timeId ? [] : [timeId], guess: monday ? "候補の日をそのまま使った" : "" } };
+    },
+    placement: (p) => /(^|\n)date:[^\n]*2026-10-19/.test(p) && p.includes("火曜日から金曜日") ? { violations: [{ key: "date", reason: "必要な人が居るのは火曜日から金曜日なのに月曜日", quotes: [rule] }] } : { violations: [] },
+  });
+  const r = await make(t, llm, folder);
+  assert.equal(builds, 2);
+  assert.equal(r.days[0].date, "2026-10-20");
+  assert.match(r.basis.date?.text ?? "", /2026-10-20（火）/);
+  assert.equal(r.basis.date?.status, "fact");
 });

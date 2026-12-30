@@ -310,7 +310,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   const waiting = paper?.jobs?.filter((x) => x.day === null) ?? [];
   if (waiting.length) {
     L.push("", `## まだ動かしていない仕事（資料にある ${paper!.jobs!.length} 種類のうち ${waiting.length}）`, "");
-    for (const x of waiting) L.push(`- ${x.id}. ${x.name}${x.cannot ? `（動かせなかった: ${oneLine(x.cannot)}）` : ""}`);
+    for (const x of waiting) L.push(`- ${x.id}. ${x.name}${x.cannot ? `（動かせなかった: ${oneLine(x.cannot)}）` : x.later ? `（ほかの日にする: ${oneLine(x.later)}）` : ""}`);
   }
   if (paper?.cannot.length) {
     L.push("", "## この模擬では動かせない範囲", "");
