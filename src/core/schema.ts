@@ -245,6 +245,14 @@ export function weekdayOf(date: string, ms = 0): string {
   return "日月火水木金土"[dayOf(date, ms).getUTCDay()];
 }
 
+/** 次の平日の日付（金曜・土曜の次は月曜）。 */
+export function nextWeekday(date: string, ms = 0): string {
+  let d = dayOf(date, ms);
+  do d = new Date(d.getTime() + 86_400_000);
+  while ([0, 6].includes(d.getUTCDay()));
+  return d.toISOString().slice(0, 10);
+}
+
 /** 「10 月 19 日（月）」 */
 export function formatDate(date: string, ms = 0): string {
   const d = dayOf(date, ms);

@@ -12,6 +12,7 @@ import { readIntake, setValue } from "../src/intake-store.ts";
 import { loadScenario, loadWorld } from "../src/load.ts";
 import { analyzeRun } from "../src/run-analysis.ts";
 import { runTrials } from "../src/trials.ts";
+import { weekdayOf } from "../src/core/schema.ts";
 import { fake, WORKS } from "./days-ai.ts";
 
 const temp = (t: { after: (f: () => void) => void }) => {
@@ -81,6 +82,18 @@ test("短い資料は 1 日だけ作り、残りの仕事は、選んで足せ�
   assert.deepEqual([more.days[0].events[0].at, more.world.actors[0].goal, more.basis["events[0].at"].by], ["09:40", "人が書いた仕事", "person"]);
   assert.equal(readIntake(r.dir)!.progress.state, "done");
   assert.ok(!more.paper.guesses.some((g) => g.path === "events[0].at"), "人が決めた時刻は、もう推測ではない");
+});
+
+test("曜日の根拠の無い仕事を足すたびに、前の 1 日の次の平日にする", async (t) => {
+  const llm = fake(), r = await make(t, llm);
+  const left = r.jobs.filter((j) => j.day === null);
+  const o = { provider: llm, log: () => {} };
+  await addDay(r.dir, [left[0].id], o);
+  const three = await addDay(r.dir, [left[1].id], o);
+  assert.deepEqual(three.days.map((s) => s.date), ["2026-10-19", "2026-10-20", "2026-10-21"]);
+  assert.deepEqual(three.days.map((s) => weekdayOf(s.date ?? "2026-10-19")), ["月", "火", "水"]);
+  assert.deepEqual(["date", "day2.date", "day3.date"].map((k) => three.basis[k].status), ["guess", "guess", "guess"]);
+  assert.deepEqual(three.paper.guesses.filter((g) => /(^|\.)date$/.test(g.path)).map((g) => g.path), ["date", "day2.date", "day3.date"]);
 });
 
 test("仕事を黙って落とさない: 分ける返事から漏れた文は聞き直し、それでも漏れれば 1 つの仕事に、動かせない仕事は理由と一緒に残る", async (t) => {

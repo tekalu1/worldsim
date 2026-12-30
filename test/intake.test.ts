@@ -490,9 +490,8 @@ test("時間帯の引用と合わない時刻は、食い違いを直して組�
   fs.writeFileSync(mailFile, fs.readFileSync(mailFile, "utf8").replace("2026-10-14 9:20", "2026-10-14 の昼すぎ"));
   const mailAt = (at: string) => [{ kind: "mail", time: { at, ...guess() }, sender: "eigyo", sender_name: "青木", sender_org: "", to: ["kanri"], subject: "会議室の予約", body: "大会議室をお願いします。", ...guess() }];
   let builds = 0;
-  const mailRead = READ["メールの控え.txt"] as { claims: { kind: string; quotes: string[] }[] };
   const llm = fake({
-    read: (title) => title === "メールの控え.txt" ? { ...mailRead, claims: mailRead.claims.map((c) => (c.kind === "message" ? { ...c, quotes: ["日時: 2026-10-14 の昼すぎ", ...c.quotes] } : c)) } : undefined,
+    // 読み取りの引用は差出人と本文だけ。控えの日時も照合に使う。
     build: () => {
       const first = builds++ === 0;
       return { events: mailAt(first ? "09:05" : "13:35"), ...(first ? {} : { stop: { at: "15:00", ...guess() } }) };
