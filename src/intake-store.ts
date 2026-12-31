@@ -84,7 +84,7 @@ export function intakeDir(folder: string, o: { name?: string; base?: string }): 
 const running = (dir: string, p: Progress | undefined): boolean => p?.state === "running" && beating(path.join(dir, "progress.json"), p.pid);
 export function idle(dir: string): Progress | undefined {
   const p = readObject<Progress>(path.join(dir, "progress.json"));
-  if (running(dir, p)) throw new IntakeError("busy", `取り込みの途中: ${dir}`);
+  if (running(dir, p)) throw new IntakeError("busy", "職場を作っている途中");
   return p;
 }
 export const saveProgress = (dir: string, p: Progress) => put(path.join(dir, "progress.json"), JSON.stringify({ ...p, updated: new Date().toISOString() }, null, 2));
