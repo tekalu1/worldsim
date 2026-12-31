@@ -16,6 +16,7 @@ import type { ActorStepRecord, FactBase } from "./records.ts";
 import { flat, shownTogether } from "./screen-review.ts";
 import { ShownSchema, showsAsk, type Shown } from "./shows.ts";
 import { readJson, readJsonl, type RecordStore } from "./store.ts";
+import { SpotsSchema, wroteAsk, type Spot } from "./written-lines.ts";
 
 export function describeIssue(sides: { cluster?: Cluster; findings: Finding[] }[]): string {
   const lines = sides.flatMap(({ cluster, findings }) =>
@@ -40,6 +41,8 @@ export interface RecheckIssue {
   spent?: { actor: string; cases: string[] };
   /** 挙げた時に引いた画面の文。記録の行には画面の全部が無いので、この記録の画面に同じ文があるかを規則で探す。 */
   screen?: string[];
+  /** 書いた時間で測る課題だけ。困る人がこの記録で書いた物を、番号を付けて並べた文（numberedText）。題が言う所を、番号で答えさせる。 */
+  written?: string[];
 }
 
 /** occurred=起きた / not_occurred=場面まで進んだが起きなかった / not_reached=場面まで進んでいない / unknown=確かめられなかった。 */
@@ -59,6 +62,8 @@ export interface IssueCheck {
   near?: string[];
   /** 起きた回で、課題の題が言うことを示す文。 */
   shows?: Shown[];
+  /** 書いた物を渡した課題が起きた回で、題が言う所。決められなければ空。 */
+  wrote?: Spot[];
 }
 
 export interface TrialRecheck {
@@ -120,6 +125,7 @@ const AnswerSchema = z.object({
   parts: z.array(z.object({ say: z.string(), who: z.string().default(""), facts: z.array(z.string()).default([]), words: z.string().default(""), lack: z.string().default(""), ok: z.boolean() })).default([]).catch([]),
   told: z.array(z.object({ no: z.number(), did: DidSchema, seen: z.string().default(""), ok: z.boolean() })).default([]).catch([]),
   shows: z.array(ShownSchema).optional().catch(undefined),
+  wrote: SpotsSchema,
 });
 
 /** 1 回の呼び出しで確かめる課題の数。 */
@@ -140,6 +146,12 @@ export function spentLine(work: Work, { actor, cases }: NonNullable<RecheckIssue
   return `
 この記録で数えた量（${actor} が、この課題の用件に当たっていた間）: 書く ${p.typed_chars} 字（${min(p.type)}${share}）、読む ${p.read_chars} 字（${min(p.read)}）、席を離れる ${away.length} 回（${min(away.reduce((n, m) => n + m, 0) * 60_000)}）`;
 }
+
+/** 書いた時間で測る課題に添える、書いた物の全文と、答え方。 */
+const writtenText = (open: { id: string; issue: RecheckIssue }[]) => {
+  const ask = open.filter((o) => o.issue.written);
+  return ask.length ? `\n\n## 書いた物（${ask.map((o) => o.id).join("・")} だけが使う）\n${ask.map((o) => o.id).join("・")} が起きたなら、その答えに "wrote" を足す。${wroteAsk("見出し")}\n\n${[...new Set(ask.flatMap((o) => o.issue.written!))].join("\n\n")}` : "";
+};
 
 /** 1 試行の記録で、課題の一覧を確かめる。 */
 export async function recheckTrial(store: RecordStore, issues: RecheckIssue[], llm: LlmProvider, parts: WorldParts, batchSize = PER_CALL): Promise<TrialRecheck> {
@@ -180,7 +192,7 @@ ${renderTimeline(rows).text}`;
     let note = "", broken = "";
     for (let attempt = 0; attempt < 2 && open.length; attempt++) {
       const list = open.map((o) => `### ${o.id}: ${o.issue.title}\n${o.issue.who ? `困る人: ${o.issue.who}\n` : ""}${o.issue.description}${spentText(o.issue)}${screenText(o.issue)}${o.issue.told ? `\nこの記録について画面に出す文:${o.issue.told.map((x, i) => `\n  ${i + 1}. ${x}`).join("")}` : ""}`).join("\n\n");
-      const r = await llm.complete({ actorId: "recheck", responseSchema: schemas.recheck, system: SYSTEM, prompt: `${head}\n\n## 確かめる課題\n${list}\n\nきまりどおりの JSON で答えてください。${note}` });
+      const r = await llm.complete({ actorId: "recheck", responseSchema: schemas.recheck, system: SYSTEM, prompt: `${head}\n\n## 確かめる課題\n${list}${writtenText(open)}\n\nきまりどおりの JSON で答えてください。${note}` });
       usage.calls++;
       usage.cost_usd += r.costUsd;
       usage.wall_ms += r.wallMs;
@@ -224,6 +236,7 @@ ${renderTimeline(rows).text}`;
           ...(untold ? { untold } : {}),
           ...(near.length ? { near } : {}),
           ...(p.data.occurred && p.data.shows?.length ? { shows: p.data.shows } : {}),
+          ...(p.data.occurred && target.issue.written ? { wrote: p.data.wrote } : {}),
         });
       }
       open = open.filter((o) => !done.has(o.issue.key));

@@ -11,7 +11,7 @@ import type { DoubtReport } from "../src/core/doubts.ts";
 import { awayAt, checker, type Event } from "../src/core/issue-check.ts";
 import { copiedDocs, findIn, groupsOf, lostIn, measure, messageOf, pictureOf, quotedIn, readTrial, sheetsOf, talkOf, typedIn, type TrialRecord } from "../src/core/issue-finds.ts";
 import { buildIssues, order, rulesOf, sizeText, type Issue, type Size, type Weighed } from "../src/core/issues.ts";
-import { ruleIssue, type Finding, type RunJudgement } from "../src/core/judge.ts";
+import { recheckClusters, ruleIssue, type Finding, type RunJudgement } from "../src/core/judge.ts";
 import type { LlmProvider } from "../src/core/llm.ts";
 import { MemoryEnvironment } from "../src/core/memory-env.ts";
 import { personOf, staffOf, withNames, withoutIds, withoutMail, type Named } from "../src/core/names.ts";
@@ -22,6 +22,7 @@ import { runWorld } from "../src/core/run.ts";
 import { formatClock, parseClock } from "../src/core/schema.ts";
 import { MemoryStore, writeJson } from "../src/core/store.ts";
 import { parseScenario, parseWorld } from "../src/core/validate.ts";
+import { minutesOf, numberedOf, numberedText, type Spot, type Wrote } from "../src/core/written-lines.ts";
 import { office } from "../src/embed/office.ts";
 import { ScriptedProvider } from "../src/llm/scripted.ts";
 import { analyzeRun } from "../src/run-analysis.ts";
@@ -60,8 +61,11 @@ async function trial(mails: Mail[], moves: Record<string, Move[]>, no = 1, place
   const store = new MemoryStore(`trial-0${no}`);
   await runWorld({ world: place, scenario, env, store, llm, runId: "r" });
   writeJson(store, "run_meta.json", { ...JSON.parse(store.readText("run_meta.json")!), trial: no });
-  return readTrial(store, no - 1);
+  const record = readTrial(store, no - 1);
+  stores.set(record, store);
+  return record;
 }
+const stores = new WeakMap<TrialRecord, MemoryStore>();
 
 const NONE = { trials: [], clusters: [] } as unknown as RunJudgement;
 const find = (records: TrialRecord[], j = NONE) => buildIssues(records, j).issues;
@@ -970,6 +974,106 @@ test("大きさは、挙がった回だけでなく、起きたと数えた回�
   const both = find(waits, { ...NONE, recorded } as unknown as RunJudgement).find((x) => x.size.of === "wait")!;
   assert.deepEqual(both.trials, [1, 2]);
   assert.ok(both.size.value < 30, `拾った回だけなら ${groups[0].found[0].size.value} 分: ${both.size.value}`);
+});
+
+const goods = (rows: number) => ["備品の一覧", ...Array.from({ length: rows }, (_, n) => `品名 ${n + 1}: ${ITEMS[n % ITEMS.length]}、置き場は北の棚の ${n + 1} 段目`)].join("\n");
+
+test("書いた物の行と切れ目に番号を振り、選んだ所の字の割合だけを、書いた時間から取る。記録に無い番号は採らない", async () => {
+  const r = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", goods(4)), write("申請書", `${goods(4)}\n合計は 4 行`)] });
+  const [first, second] = numberedOf(r, "sato");
+  assert.deepEqual([first.id, first.lines.length, first.lines[1].length, second.lines.flat()], ["w1", 5, 2, ["合計は 4 行"]], "書き直した物は、新しく打った行だけ");
+  assert.match(numberedText(r, first), /^### w1: sato が手 #\d+ で書いた「.*」\n1: 備品の一覧\n2: \[1\]品名 1: .*、 \[2\]置き場は北の棚の 1 段目\n/);
+  assert.deepEqual(numberedOf(r, "takahashi"), []);
+  const min = (...lines: string[]) => minutesOf(r, [{ at: "w1", lines }])?.reduce((n, x) => n + x.type, 0);
+  const all = min("1-5")!, near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} と ${b}`);
+  near(all, first.w.min);
+  near(min("2-5.1")! + min("2-5.2")! + min("1")!, all);
+  near(min("2", "2.1", "2-2")!, min("2")!);
+  assert.ok(min("2-5.2")! < min("2-5.1")!);
+  assert.deepEqual(minutesOf(r, [{ at: "w1", lines: ["1-5"] }, { at: "w2", lines: ["1.1"] }])!.map((x) => x.whole), [true, true]);
+  assert.deepEqual(minutesOf(r, []), []);
+  const [split] = minutesOf(r, [{ at: "w1", lines: ["1"], unsure: ["2-5"] }])!;
+  near(split.type, min("1")!);
+  near(split.more.type, all);
+  for (const spots of [[{ at: "w9", lines: ["1"] }], [{ at: "w1", lines: ["6"] }], [{ at: "w1", lines: ["1.2"] }], [{ at: "w1", lines: ["3-2"] }], [{ at: "w1", lines: ["全部"] }], [{ at: "w1", lines: ["1"] }, { at: "w1", lines: ["0"] }], [{ at: "w1", lines: ["1"], unsure: ["9"] }]]) assert.equal(minutesOf(r, spots), undefined, JSON.stringify(spots));
+});
+
+test("題が物の一部を言う課題の分は、その所だけ。所を決められなければ、時間を言わずに起きた回で言う。用件も、その物のもの", async () => {
+  const r = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", goods(12)), write("台帳", goods(12))] });
+  const steps = r.steps.filter((s) => (s.action as { type: string }).type === "write_file").map((s) => s.step);
+  const end = Math.max(...r.steps.map((s) => s.t));
+  const b = { id: "b1", trial: 1, actor: "sato", title: "置き場を打つ", text: "佐藤が置き場を打つ。", ask: "置き場は、何回打ちますか", kind: "effort", quotes: [], spans: [{ from: r.steps[0].t, to: end, case: "" }], count: "type", rechecks: [{ trial: 1, key: "b1", result: "occurred", facts: r.facts.filter((f) => f.step && steps.includes(f.step)).map((f) => f.id!), reason: "" }] };
+  const shown = (wrote?: Wrote[]) => find([r], { ...NONE, burdens: [{ ...b, wrote }] } as unknown as RunJudgement).find((i) => i.title === b.title)!;
+  const size = (spots: Spot[]) => shown([{ trial: 1, spots }]).size;
+  const whole = shown().size, part = size([{ at: "w1", lines: ["2-13.2"] }, { at: "w2", lines: ["2-13.2"] }]);
+  assert.deepEqual([whole.of, part.of], ["type", "type"]);
+  assert.ok(part.value > 0 && part.value < whole.value * 0.6, `${part.value} と ${whole.value}`);
+  for (const spots of [[], [{ at: "w9", lines: ["1"] }]]) assert.deepEqual(size(spots), { of: "blocked", value: 1, unit: "trials" });
+  // 読み方で分かれる所は、入れても分がほぼ同じなら言い、変わるなら言わない。並べる値は、確かな所の分のまま
+  const sure = { at: "w1", lines: ["2-13.2"] }, [plain, few, many] = [sure, { ...sure, unsure: ["1"] }, { ...sure, unsure: ["2-13.1"] }].map((spot) => shown([{ trial: 1, spots: [spot] }]));
+  assert.ok(plain.size.of === "type" && plain.size.value > 1);
+  assert.deepEqual([few.size, many.size], [plain.size, { of: "blocked", value: 1, unit: "trials" }]);
+  assert.equal(many.weight, plain.weight);
+  const one = shown([{ trial: 1, spots: [{ at: "w2", lines: ["2-13.2"] }] }]);
+  assert.deepEqual([one.refs[0].steps, one.work], [[steps[1]], "備品の申請"]);
+  // 評価役のまとまりも同じ
+  const redo = await trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", goods(12)), write("申請書", goods(12).replaceAll("北の棚", "南の棚"))] });
+  const wrote = redo.steps.filter((s) => (s.action as { type: string }).type === "write_file").map((s) => s.step), j = judged({ steps: wrote, facts: [], kind: "miscommunication" });
+  const cluster = (spots?: Spot[]) => find([redo], { ...j, clusters: [{ ...j.clusters[0], ...(spots ? { wrote: [{ trial: 1, spots }] } : {}) }] }).find((i) => i.cluster)!.size;
+  assert.equal(cluster().of, "type");
+  assert.ok(cluster([{ at: "w2", lines: ["2-13.2"] }]).value < cluster().value);
+  assert.deepEqual([[], [{ at: "w2", lines: ["2-4"], unsure: ["5-13"] }]].map((spots) => cluster(spots).unit), ["trials", "trials"]);
+  // 書いた時間を言わない手間は、同じ手を指す時間を言わない課題があっても、同じ量とはみなさずに残す
+  const again = judged({ steps: wrote, facts: [], kind: "duplicate_or_rework", more: { effect: "detour" } });
+  const both = find([redo], { ...again, clusters: [{ ...j.clusters[0], wrote: [{ trial: 1, spots: [] }] }], burdens: [{ ...b, wrote: [{ trial: 1, spots: [{ at: "w2", lines: ["2-4"], unsure: ["5-13"] }] }], spans: [{ from: redo.steps[0].t, to: Math.max(...redo.steps.map((s) => s.t)), case: "" }], rechecks: [{ trial: 1, key: "b1", result: "occurred", facts: redo.facts.filter((f) => f.step && wrote.includes(f.step)).map((f) => f.id!), reason: "" }] }] } as unknown as RunJudgement);
+  assert.deepEqual(both.filter((i) => i.size.of === "blocked").map((i) => i.title).sort(), [b.title, j.clusters[0].title].sort());
+});
+
+test("見直しと題の係に、書いた物を番号付きで渡す。題を言い直したら、言い直した題で挙げた所を使い、無い番号は決められなかったことにする", async () => {
+  const records = await Promise.all([1, 2].map((no) => trial([ORDER], { sato: [{ mail: "備品の申請" }, write("申請書", goods(3))] }, no)));
+  const run = async (count: string, title: string, retitled: Spot[], first: Spot[] = [{ at: "w1", lines: ["1-4"] }]) => {
+    const b = { id: "b1", trial: 1, actor: "sato", title: "置き場を打つ", text: "置き場を打つ。", ask: "何回打ちますか", kind: "effort", quotes: [], spans: [], count } as unknown as NonNullable<RunJudgement["burdens"]>[number];
+    const prompts: Record<string, string> = {}, usage: RunJudgement["llm"] = { calls: 0, cost_usd: 0, wall_ms: 0 };
+    const fact = records[0].facts.find((f) => f.type === "file_created")!.id!;
+    const llm: LlmProvider = {
+      name: "spots",
+      async complete({ actorId, prompt }) {
+        prompts[actorId] = prompt;
+        const text = JSON.stringify(actorId === "judge-title"
+          ? { titles: [{ id: "b1", common: "", title: "品名を打つ", parts: ["品名を打つ"], text: "品名を打つ。", asks: ["何回打ちますか"], trials: [1, 2].map((trial) => ({ trial, checks: [{ no: 1, words: "品名", lack: "", ok: true }], reason: "", holds: true, wrote: retitled })) }] }
+          : { results: [{ id: "p1", reached: true, parts: [{ say: "打つ", who: "sato", facts: [fact], words: "品名", lack: title, ok: !title }], occurred: true, facts: [fact], reason: "", told: [], wrote: first }] });
+        return { text, costUsd: 0, wallMs: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 } };
+      },
+    };
+    await recheckClusters(records.map((r) => stores.get(r)!), records.map((r) => ({ trial: r.trial, dir: "", findings: [] })) as unknown as RunJudgement["trials"], [], llm, parts, usage, [b]);
+    assert.equal(usage.error, undefined);
+    return { b, prompts };
+  };
+  const same = await run("type", "", []);
+  assert.ok(same.prompts.recheck.includes("### w1: sato が手 #"), "見直しに書いた物を渡す");
+  assert.deepEqual([Object.keys(same.prompts), same.b.wrote], [["recheck"], [1, 2].map((trial) => ({ trial, spots: [{ at: "w1", lines: ["1-4"] }] }))]);
+  assert.deepEqual((await run("type", "", [], [{ at: "w1", lines: ["1-40"] }])).b.wrote, [1, 2].map((trial) => ({ trial, spots: [] })));
+  const again = await run("type", "置き場は無い", [{ at: "w1", lines: ["2-4.1"] }]);
+  assert.match(again.prompts["judge-title"], /## 書いた物（b1 だけが使う）[\s\S]*（回 1）### w1: [\s\S]*（回 2）### w1: /);
+  assert.deepEqual([again.b.title, again.b.wrote], ["品名を打つ", [1, 2].map((trial) => ({ trial, spots: [{ at: "w1", lines: ["2-4.1"] }] }))]);
+  const other = await run("wait", "置き場は無い", []);
+  assert.ok(!other.prompts.recheck.includes("### w1:") && !other.prompts["judge-title"].includes("## 書いた物"), "行で数えない量には渡さない");
+  assert.equal(other.b.wrote, undefined);
+});
+
+test("起きた回には、必ず根拠の手がある。規則が拾わなかった回は見直しの挙げた手を根拠にし、手が 1 つも挙がらなければ数えない", async () => {
+  const labels = ["日付", "名前", "場所", "数量", "理由", "返す日"], names = ["鍵の貸出票", "部屋の予約票", "清掃の点検票"];
+  const mails = [1, 2, 3].map((n) => ({ ...ORDER, at: `09:0${n}`, subject: `頼みごと ${n}` }));
+  const day = (no: number, count: number) => trial(mails, { sato: names.slice(0, count).flatMap((x, n) => [{ mail: `頼みごと ${n + 1}` }, write(`票/${x}`, form(labels, n + 1))]) }, no);
+  const records = [await day(1, 3), await day(2, 2)], [group] = groupsOf(records, checker(records)).filter((g) => g.key.startsWith("scratch"));
+  assert.deepEqual(group.found.map((f) => f.trial), [1]);
+  const made = records[1].facts.filter((f) => f.type === "file_created"), read = records[1].facts.find((f) => f.type === "mail_sent" && !f.step)!;
+  const shown = (facts: string[], wrote?: Wrote[]) => find(records, { ...NONE, recorded: [{ id: "r1", ...ruleIssue(group, records), wrote, rechecks: records.map((r, i) => ({ key: "r1", trial: r.trial, result: "occurred", facts: i ? facts : r.facts.filter((f) => f.type === "file_created").map((f) => f.id!), reason: "" })) }] } as unknown as RunJudgement).find((i) => /はじめから書/.test(i.title))!;
+  const steps = made.map((f) => f.step!);
+  assert.deepEqual(shown(made.map((f) => f.id!)).refs.map((x) => x.steps).slice(1), [steps]);
+  const some = shown([made[0].id!], [{ trial: 2, spots: [{ at: "w1", lines: ["1-6"] }, { at: "w2", lines: ["1-6"] }] }]);
+  assert.deepEqual([some.trials, some.refs[1].steps, some.work], [[1, 2], steps, "頼みごと 1 など 3 件"]);
+  assert.deepEqual(shown([read.id!]).trials, [1], "届いた連絡だけでは、その人が何をしたか分からない");
 });
 
 test("時間が測れない課題の大きさは、起きた回で言う", () => {

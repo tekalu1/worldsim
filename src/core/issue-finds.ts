@@ -122,7 +122,7 @@ function fieldsOf(r: TrialRecord, text: string, { only }: { only?: Set<string> }
 const withoutPath = (s: string) => s.replace(/(?:\w+:)?\/{1,2}(?:[^\s/、。「」()（）]+\/)*(?:[^\s/、。「」()（）]*?\.[a-z0-9]{2,5}|[\w.-]*)/gi, "");
 
 /** 1 人が 1 つの物に 1 度に書いたもの。画面の欄は、同じ画面で続けて書いた分を 1 つにまとめる。 */
-interface Written {
+export interface Written {
   actor: string;
   place: Place;
   t: number;
@@ -136,7 +136,7 @@ interface Written {
   case: string | null;
 }
 
-function writtenOf(r: TrialRecord): Written[] {
+export function writtenOf(r: TrialRecord): Written[] {
   const out: Written[] = [];
   const caseOf = new Map(r.trace.segments.flatMap((s) => s.steps.map((n) => [n, s.case] as const)));
   const steps = new Map(r.steps.map((s) => [s.step, s]));
@@ -996,9 +996,8 @@ function waitedFor(r: TrialRecord, id: string, { effect, steps, evidence: { fact
  * 評価役が挙げた課題で 1 人（id）が失った時間（分）を、何に使ったかごとに測る。数えるのは、その課題が無ければ要らなかった分だけ。何人もの分を足すと、だれも失っていない長さになる。
  * 間違いのある物をはじめに書いた・読んだ時間は、間違えなくても要るので数えない。小さな引っかかり（minor）と、直されないまま終わった間違い（left_wrong）の課題では、挙げた手そのものが、待った手か、挙げた物の書き直しのときだけ数える。
  */
-export function lostIn(r: TrialRecord, f: Cited, id: string): Record<"wait" | "type" | "copy" | "find", number> {
+export function lostIn(r: TrialRecord, f: Cited, id: string, all = writtenOf(r)): Record<"wait" | "type" | "copy" | "find", number> {
   const { steps } = f, [detour, cited] = [f.effect === "detour", (w: Written) => w.steps.some((s) => steps.includes(s))];
-  const all = writtenOf(r);
   const again = all.filter((w) => w.actor === id && cited(w)).flatMap((w) => {
     const old = before(all, w);
     return old && (detour || cited(old)) ? redoMin(old, w) : [];
@@ -1015,10 +1014,10 @@ export function lostIn(r: TrialRecord, f: Cited, id: string): Record<"wait" | "t
   };
 }
 
-/** 規則が拾わず、見直しで起きたと分かった回の大きさ。見直しが挙げた手（facts）の間に、拾った回と同じ量を測る。測れない量なら無い。 */
+/** 規則が拾わず、見直しで起きたと分かった回の大きさ。見直しが挙げた手（facts）の間に、拾った回と同じ量を測る。書いた分は、題が言う所（written-lines.ts）で測るので、ここでは測らない。測れない量なら無い。 */
 export function gauge(r: TrialRecord, id: string, of: Size["of"], facts: string[]): { size: Size; loss: number; counted?: Issue["counted"] } | undefined {
   const steps = citedSteps(r, [], facts);
-  if (of === "wait" || of === "type" || of === "copy" || of === "find") return took(of, lostIn(r, { effect: "detour", work_process_kind: "duplicate_or_rework", steps, evidence: { facts } as Finding["evidence"] }, id)[of]);
+  if (of === "wait" || of === "find") return took(of, lostIn(r, { effect: "detour", work_process_kind: "duplicate_or_rework", steps, evidence: { facts } as Finding["evidence"] }, id)[of]);
   if (!r.work || !Object.hasOwn(BURDENS, of)) return undefined;
   const { size, ...rest } = measure(r, id, r.steps.filter((s) => s.actor === id && steps.includes(s.step)).map((s) => ({ from: s.began ?? s.t, to: s.t })), of as BurdenOf);
   return size && { size, ...rest };

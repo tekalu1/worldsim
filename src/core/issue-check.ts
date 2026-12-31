@@ -243,7 +243,8 @@ export function checker(records: TrialRecord[]): (e: Event) => boolean {
   const byTrial = new Map(records.map((r) => [r.trial, r]));
   return (e) => {
     const r = byTrial.get(e.trial);
-    if (!r || !cited(r, e)) return false;
+    // 起きたと言うのに、した手が 1 つも挙がらない回は、根拠も大きさも出せないので数えない。規則が拾った出来事（claim）は、下で記録と照らす
+    if (!r || !cited(r, e) || !(e.claim || e.steps.length || r.facts.some((f) => f.step && f.id && e.facts.includes(f.id)))) return false;
     // AI の社員でない人が何をしたかは、記録に無い
     return !e.claim || (r.trace.people.some((p) => p.id === e.actor) && holds(r, { ...e, actor: e.actor! }, e.claim));
   };
