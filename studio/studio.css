@@ -1293,7 +1293,9 @@ button.j-row[aria-disabled="true"]{opacity:.45;cursor:default}
 .fr-row.is:has(.sk)>.nm{min-height:21px}
 .item .nm:has(.sk){flex:1}
 .fr-row .no .sk{margin-left:auto}
-.seg>.sk{border-radius:var(--radius-xs)}
+.seg[inert]{position:relative}
+.seg[inert] button{visibility:hidden}
+.seg>.sk{position:absolute;inset:2px;height:auto;border-radius:var(--radius-xs)}
 .card .sk{height:10px}
 .who-h:has(.sk){min-height:26px}
 .wq{flex:1;display:flex;flex-direction:column;gap:12px;padding-top:6px}

@@ -1122,13 +1122,21 @@ const shownAsks = (rv) => allAsks(rv).filter((a) => state.askTo === 'all' || a.t
 /* 読み込みの間の、仮の形。出来上がりと同じ部品に、文の代わりの面だけを置く */
 const sk = (w, h) => '<span class="sk" style="width:' + w + (h ? ';height:' + h + 'px' : '') + '"></span>';
 const WAIT_ROWS = 6, WAIT_W = [62, 88, 54, 71, 46, 80, 58];
+function analyzeTabs(issues, questions, ask) {
+  // 読み込み中も同じボタンで幅を取る。まだ分からない件数には 2 桁分を確保する。
+  const waiting = questions == null;
+  return '<div class="seg"' + (waiting ? ' inert' : ' role="tablist"') + '>' +
+    '<button type="button" role="tab" data-pane="list" aria-selected="' + !ask + '">つまずき ' + (issues ?? '00') + '</button>' +
+    '<button type="button" role="tab" data-pane="ask" aria-selected="' + ask + '">' + si('i-say', '') + '聞くこと ' + (questions ?? '00') + '</button>' +
+    (waiting ? '<span class="sk"></span>' : '') + '</div>';
+}
 function waitAnalyze(entry) {
   const o = !!(entry && entry.intake), path = !!intake && !!intake.placeOfRun(), n = entry && entry.issues != null ? Math.min(entry.issues, Math.ceil(($('anBody').parentElement.clientHeight || 720) / 36)) : WAIT_ROWS;
   const chips = (l) => l.map((w) => sk(w + 'px', 24)).join('');
   const row = (i) => '<div class="fr-row is' + (o ? ' o' : '') + '">' + '<span class="no">' + sk('10px') + '</span><span class="kd">' + sk('60px') + '</span><span class="nm">' + sk(WAIT_W[i % WAIT_W.length] + '%') + '</span>' + (o ? '<span class="or">' + sk('16px') + '</span>' : '') + '<span class="ps">' + sk('72px') + '</span><span class="cause">' + sk('70%') + '</span><span class="vl"><span>' + sk('112px') + '</span></span><span></span></div>';
   // 道の行がある Run では、見出しの代わりに、見つけた所の絞り込みが同じ行に入る。「読み込み中…」は道の行の右
   const from = o ? '<div class="oline">' + chips([70, 84, 62, 78]) + '</div>' : '', busy = '<span class="meta" role="status">読み込み中…</span>';
-  return (path ? '<div class="cmp-head an fl"><span class="sp"></span>' + busy + from : '<div class="cmp-head an"><span class="fr-title">Analyze</span>' + busy + '<span class="sp"></span>') + '<div class="chips">' + chips([62, 72, 72, 96]) + '</div><span class="seg">' + sk('172px', 24) + '</span></div>' +
+  return (path ? '<div class="cmp-head an fl"><span class="sp"></span>' + busy + from : '<div class="cmp-head an"><span class="fr-title">Analyze</span>' + busy + '<span class="sp"></span>') + '<div class="chips">' + chips([62, 72, 72, 96]) + '</div>' + analyzeTabs(entry?.issues, null, false) + '</div>' +
     (path ? '' : from) + '<div class="fr-list">' + Array.from({ length: n }, (_, i) => row(i)).join('') + '</div>';
 }
 /** 広い画面では、一番上の課題の根拠まで開いて始まる。その枠も同じ所に出しておく */
@@ -1178,7 +1186,7 @@ function renderAnalyze() {
   const chip = (k, icon, name, n) => '<button type="button" class="chip" data-kind="' + k + '" aria-pressed="' + (state.kind === k) + '">' + icon + name + ' ' + n + '</button>';
   const tools = (ask ? (tos.length > 1 ? '<div class="chips by">' + toChip('all', 'すべて', asks.length) + tos.map(([to, l]) => toChip(to, personOf(rv, to).name, l.length)).join('') + '</div>' : '') + '<button type="button" class="btn" data-act="copy-asks"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>'
     : all.length ? '<div class="chips">' + chip('all', '', 'すべて', all.length) + Object.keys(ISSUE_KIND).filter(count).map((k) => chip(k, kindIcon(k), ISSUE_KIND[k][0], count(k))).join('') + '</div>' : '') +
-    (asks.length ? '<div class="seg" role="tablist"><button type="button" role="tab" data-pane="list" aria-selected="' + !ask + '">つまずき ' + all.length + '</button><button type="button" role="tab" data-pane="ask" aria-selected="' + ask + '">' + si('i-say', '') + '聞くこと ' + asks.length + '</button></div>' : '');
+    (asks.length ? analyzeTabs(all.length, asks.length, ask) : '');
   // 絞っている間は、畳んでおく物も並べる
   const wide = state.kind === 'all' && state.seen === 'all', fold = wide ? all.filter((is) => is.folded).length : 0, foldAt = all.findIndex((is) => is.folded);
   const more = fold ? '<button type="button" class="mrow" data-act="more" aria-expanded="' + state.more + '" aria-label="ほか ' + fold + ' 件"><svg class="i" aria-hidden="true"><use href="#i-chev"/></svg>' + (state.more ? '' : '+' + fold) + '</button>' : '';
