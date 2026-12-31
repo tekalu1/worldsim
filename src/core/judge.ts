@@ -24,6 +24,7 @@ import type { WorldParts } from "./parts.ts";
 import { ShownSchema, showsAsk } from "./shows.ts";
 import { readJson, readJsonl, subStore, writeJson, type RecordStore } from "./store.ts";
 import { buildWorkTrace } from "./trace.ts";
+import { clean } from "./trace-input.ts";
 import { buildWorkFlow, handoffsCited, hasExchange, renderWorkFlow, type Handoff, type WorkFlow } from "./work-flow.ts";
 
 /** 課題の分類。simulation_artifact は模擬の都合で起きたもので、利用者に見せる課題の数には入れない。 */
@@ -31,7 +32,7 @@ export const CAUSES = ["app_ux", "system_error", "work_process", "simulation_art
 /** work_process の下の種類: 行き違い・確認待ち・属人化・決まりを避けた自己流・二重作業とやり直し。 */
 export const WORK_PROCESS_KINDS = ["miscommunication", "waiting_for_confirmation", "person_dependency", "workaround", "duplicate_or_rework"] as const;
 export const SEVERITIES = ["high", "medium", "low"] as const;
-/** 摩擦が仕事に与えたこと（Judge が選ぶ。重さはこれと手数・時間から、こちらで決める）。 */
+/** 摩擦が仕事に与えたこと（Judge が選ぶ。重さはこれと手数・時間から、こちらで決める）。minor は前の判定を読むためだけに残す。 */
 export const EFFECTS = ["goal_not_reached", "needed_help", "left_wrong", "detour", "minor", "screen_only"] as const;
 /** 重さの基準（数字）。high = goal_not_reached・needed_help・left_wrong・失った時間が high_minutes 分以上 / medium = 挙げた手が medium_steps 手以上 / low = それ未満。 */
 export const SEVERITY_RULES = { high_minutes: 10, medium_steps: 3 } as const;
@@ -349,14 +350,13 @@ const FINDING_RULES = `- 画面差は同じ人の前の画面との比較（+増
   - goal_not_reached: 記録の終わりまでに、その人はこの摩擦を越えられず、手順を最後まで進められなかった。
   - needed_help: 越えるために、別の人（同僚・部長・情報システム）に聞いた・頼んだ。
   - left_wrong: 間違い・抜けが、記録の終わりまで直されないまま残った。${LEFT_WRONG}
-  - detour: 越えられたが、遠回りした（無駄な手があった）。間違いに途中で気づいて直し終えたものも、ここか minor。
-  - minor: 小さな引っかかりで、遠回りはほぼ無い。
+  - detour: 越えられたが、遠回りした（無駄な手があった）。間違いに途中で気づいて直し終えたものも、ここ。
 - asks は、どの件にも必ず 1〜2 個書く。これが実際の職場でも起きているかを確かめるために、記録に出てくる誰に、何を聞くか。to は、その事実を知っていて答えられる人の id（困った本人とは限らない。返事が遅い理由は返事をする人に、決め方は決めた人に聞く）。回数・時刻・場所・誰が、のように事実で答えられる問いにし、「〜は大変ですか」のように答えを誘わない。
 - signature は、別の記録の同じ摩擦と見比べるための短い名前（どこで・何をして・どうなったか。人の名前や時刻は入れない）。
 - 文の中で言葉を引くときは「」を使う（JSON の文字列に半角の引用符を入れない）。
 
 答えは JSON だけ（前後に説明を書かない）:
-{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|left_wrong|detour|minor","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"...","root_cause":"...","fix":"...","asks":[{"to":"...","text":"..."}]}]}`;
+{"findings":[{"title":"...","signature":"...","cause":"app_ux|system_error|work_process|simulation_artifact","work_process_kind":"cause が work_process のときだけ","effect":"goal_not_reached|needed_help|left_wrong|detour","actor":"...","steps":[12,13],"evidence":{"facts":["f0042"],"screenshots":["screenshots/012-tanaka.jpg"],"time":"09:14:03"},"observed":"...","actor_view":"...","impact":"...","root_cause":"...","fix":"...","asks":[{"to":"...","text":"..."}]}]}`;
 
 const JUDGE_SYSTEM = `あなたは業務ソフトの使いやすさを調べる評価者です。ある職場で、人がソフトを使って仕事をした記録を読み、
 「仕事の進みを妨げたこと（摩擦）」を見つけて分類します。
@@ -448,7 +448,7 @@ screen_only は例外で、人物への損がなくても2つの引用が同じ�
   - 確認待ち: 期限より後でないと答えられない人や時刻が決まりにあれば、依頼の届け方を直しても残るので、届け方の候補と分けて keep。
 候補ごとに verdict を 1 つ決めます。
 - keep: 出来事があった。原因や影響を確定できない場合も残す。
-- keep で言い過ぎや誤りがある場合は、changes に訂正後の項目だけを書く（title, signature, observed, actor_view, root_cause, impact, fix, effect）。reason に反証の番号や時刻と理由を短く書く。effect は必要なら goal_not_reached, needed_help, left_wrong, detour, minor から選ぶ。left_wrong は間違い・抜けが直されないまま終わったもの。${LEFT_WRONG}候補が left_wrong なら、その後の書き直しと連絡を時系列の終わりまで追い、当てはまらなければ detour か minor に訂正する。screen_only は変えない。まとめ先や分割後も訂正を反映する。
+- keep で言い過ぎや誤りがある場合は、changes に訂正後の項目だけを書く（title, signature, observed, actor_view, root_cause, impact, fix, effect）。reason に反証の番号や時刻と理由を短く書く。effect は必要なら goal_not_reached, needed_help, left_wrong, detour から選ぶ。left_wrong は間違い・抜けが直されないまま終わったもの。${LEFT_WRONG}候補が left_wrong なら、その後の書き直しと連絡を時系列の終わりまで追い、当てはまらなければ detour に訂正する。screen_only は変えない。まとめ先や分割後も訂正を反映する。
 - drop: 指摘された出来事が記録で起きていない・設計どおりの確認の画面で人なら意味と進め方が分かる・下の「課題にしないもの」に当たる、のどれか。reason に、どれに当たるかと根拠を短く書く。原因が不明、影響や範囲が誇張という理由では落とさず、keep で訂正する。
 課題にしないもの:
 ${NOT_WORK_PROBLEMS}
@@ -464,10 +464,16 @@ ${CAUSE_DEFS}
 - possible: どの作りがどう効いた疑いがあるかを、記録を挙げて reason に具体的に書ける。cause は実物の課題としての値を書く。
 - no: それ以外。実物で試していないというだけの一般的な疑いは no。
 work_process の種類（work_process_kind）が違うときは、work_process_kind に正しい値を書きます。
-残す候補（split の parts も）のうち work_process のものには、shows も書きます。
+残す候補（split の parts も。screen_only は除く）には、gone も書きます。
+- gone: この原因だけを直していたら無くなった物を、記録から挙げる。直しても残る物・後で困りそうという見込みは挙げない。確かな物から 3 つまで。1 つも無ければ空の配列にする（課題から外れる。verdict を変えたり、無理に挙げたりしない）。kind は次のどれか:
+  - step: しなくて済んだ手。step に手の番号（助けた人の手でもよい）。直した後も同じ用件のためにする手（知らせる・記録する・中身を読む）は、短くなるだけなので挙げない。別の件の用も一緒にしていた手は、この件の分が丸ごと要らなくなるときだけ挙げ、also に別の件、part に要らなくなる分の原文を一字一句そのまま書く。
+  - again: 前の人が出した答えを、別の人がもう一度出した・書いた手。step に 2 度目の手、first に前の人の手の番号。ほかの用を兼ねた手でもよい。
+  - wait: 用件が進まずに待った間。start と end に、始めと終わりの事実の id。
+  - left: 残った間違い・抜け、過ぎた期限、守られないまま進んだ決まり。fact に、それを示す事実の id。
+残す候補のうち work_process のものには、shows も書きます。
 - shows: 直した後の ${showsAsk(" title ")}
 
-答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"...","shows":[{"fact":"f0012","quote":"…","key":"…"},{"fact":"f0042","quote":"","lacks":"…"}]},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]},"shows":[{"fact":"f0007","quote":"…"}]},{"title":"...","root_cause":"...","fix":"..."}]}]}`;
+答えは JSON だけ: {"reviews":[{"i":0,"simulation":"no","verdict":"keep","changes":{"impact":"..."},"reason":"...","gone":[{"kind":"step","step":12,"also":""},{"kind":"step","step":15,"also":"別の件","part":"…"},{"kind":"wait","start":"f0012","end":"f0042"}],"shows":[{"fact":"f0012","quote":"…","key":"…"},{"fact":"f0042","quote":"","lacks":"…"}]},{"i":1,"simulation":"no","verdict":"drop","reason":"..."},{"i":2,"simulation":"no","verdict":"merge","into":0,"reason":"..."},{"i":3,"simulation":"no","verdict":"split","reason":"...","parts":[{"title":"...","root_cause":"...","fix":"...","steps":[4],"evidence":{"facts":["f0007"]},"gone":[{"kind":"again","step":9,"first":4}],"shows":[{"fact":"f0007","quote":"…"}]},{"title":"...","root_cause":"...","fix":"...","gone":[{"kind":"left","fact":"f0007"}]}]}]}`;
 
 function clockNotice(meta: any): string {
   const names = meta?.unsynced_clocks;
@@ -625,7 +631,27 @@ export function mergeByHandoff(findings: Finding[], handoffs: Handoff[]): { find
 }
 
 /**
- * 候補を根拠の行と照らして、落とす・まとめる・分ける・cause を直す。
+ * 原因を直せば無くなる物（手かその一部・もう一度出した答え・待ち・残った間違い）を、記録で確かめられる形で 1 つでも挙げたか。
+ * 害の大きさは言い回しで決めず、挙げた手と事実が記録にあるかで決める。挙げていない答え（undefined）は判断しない。
+ */
+function harmless(gone: unknown, { rows, factIds }: { rows: TimelineRow[]; factIds: Set<string | undefined> }): boolean {
+  if (!Array.isArray(gone)) return false;
+  const step = (n: unknown) => rows.find(r => r.kind === "step" && r.step === n);
+  const at = (id: unknown) => rows.find(r => r.kind === "fact" && r.id === id)?.t;
+  const flat = (s: unknown) => clean(String(s ?? "").replaceAll("\\n", ""));
+  const known = (id: unknown) => typeof id === "string" && factIds.has(id);
+  return !gone.some(g => {
+    const s = step(g?.step), first = step(g?.first);
+    if (g?.kind === "step") return !!s && (!flat(g.also) || (!!flat(g.part) && flat(s.text).includes(flat(g.part))));
+    if (g?.kind === "again") return !!s && !!first && first.actor !== s.actor && first.step! < s.step!;
+    if (g?.kind === "wait") return known(g.start) && known(g.end) && !(at(g.end)! <= at(g.start)!);
+    return g?.kind === "left" && known(g.fact);
+  });
+}
+const HARMLESS = "原因を直せば無くなる手・待ち・間違いを、記録から挙げられない";
+
+/**
+ * 候補を根拠の行と照らして、落とす・まとめる・分ける・cause を直す。直しても何も無くならないものも落とす。
  * 答えが読めない・番号が合わない・分けた後の形が壊れているときは、その候補をそのまま残す。
  */
 export async function verifyFindings(
@@ -703,10 +729,13 @@ export async function verifyFindings(
         const p = FindingSchema.safeParse({ ...f, ...part, cause, severity: undefined, evidence: { ...f.evidence, facts: facts.length ? facts : f.evidence.facts, shows: part.shows } });
         if (!p.success || typeof part?.title !== "string") return [];
         const revision = { before: RevisionFields.parse(f), reason: String(v.reason || "別々の原因に分割") };
-        return [{ ...p.data, signature: String(part.signature ?? part.title), revision }];
+        return [{ part: { ...p.data, signature: String(part.signature ?? part.title), revision }, none: cause !== "simulation_artifact" && harmless(part.gone, context) }];
       });
       if (parts.length >= 2) {
-        out.findings.push(...parts);
+        for (const { part, none } of parts) {
+          if (none) out.dropped.push({ finding: part, reason: HARMLESS });
+          else out.findings.push(part);
+        }
         out.split += parts.length - 1;
         return;
       }
@@ -733,7 +762,9 @@ export async function verifyFindings(
     if (shows.success) f.evidence.shows = shows.data;
     if (f.cause !== "work_process") delete f.work_process_kind;
     else if ((WORK_PROCESS_KINDS as readonly string[]).includes(v?.work_process_kind)) f.work_process_kind = v.work_process_kind;
-    out.findings.push(f);
+    // 模擬の都合は課題に数えず、記録がそこで終わった理由として残す。画面だけの食い違いは、人への損が無くても残す。
+    if (f.cause !== "simulation_artifact" && f.effect !== "screen_only" && harmless(v?.gone, context)) out.dropped.push({ finding: f, reason: [HARMLESS, v.reason].filter(Boolean).join("。") });
+    else out.findings.push(f);
   });
   return out;
 }

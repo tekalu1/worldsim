@@ -14,6 +14,7 @@ const findingList = array(object(finding, ["title", "signature", "observed", "im
 const findings = object({ findings: findingList });
 const shows = array(object({ fact: str, quote: str, key: str, lacks: str,
   undone: object({ who: str, did: { type: "string", enum: ["open", "send"] }, to: str, before: str, about: str }, ["who", "did", "to"]) }, ["fact", "quote"]));
+const gone = array(object({ kind: { type: "string", enum: ["step", "again", "wait", "left"] }, step: int, also: str, part: str, first: int, start: str, end: str, fact: str }, ["kind"]));
 /** 課題の前に埋める控え（judge.ts の WORK_CHECKS）。 */
 const checks = object({
   rules: array(object({ rule: str, requires: str, actual: str, ok: bool })),
@@ -28,7 +29,7 @@ export const schemas: Record<string, Schema> = {
   "judge-screen": object({ findings: array(object({ step: int, quotes: strings, title: str, observed: str, root_cause: str, fix: str })) }),
   "judge-verify": object({ reviews: array(object({
     i: int, verdict: str, simulation_quote: str, simulation: { type: "string", enum: ["explained", "possible", "no"] }, reason: str, into: int, cause: str, work_process_kind: str,
-    changes: object(body, []), shows, parts: array(object({ ...finding, shows }, ["title", "root_cause", "fix", "signature", "observed", "impact"])),
+    changes: object(body, []), gone, shows, parts: array(object({ ...finding, gone, shows }, ["title", "root_cause", "fix", "signature", "observed", "impact"])),
   }, ["i", "verdict", "simulation"])) }),
   "judge-visual": object({ decision: str, reason: str, screen: str, element: str }),
   "judge-cluster": object({ clusters: array(object({ title: str, members: strings })) }),

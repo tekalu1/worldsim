@@ -417,7 +417,7 @@ test("文書を丸ごと入れ直す保存は、加えた文と消した文だ�
   w.actors[1].app_check_minutes = 40;
   const scenario = parseScenario({ name: "supplies", start: "09:00", events: [], goals: [], stop: { at: "11:00" } }, w, parts);
   const store = new MemoryStore();
-  const view = "http://office/page?id=supplies", save = "http://office/supplies";
+  const view = "http://office/page?id=supplies", save = "http://office/supplies", rules = "http://office/page?id=rules";
   const rule = "備品の注文は、月末の締めより前に台帳へ書く。";
   let page = rule;
   const typed = new Map<string, string>();
@@ -425,7 +425,7 @@ test("文書を丸ごと入れ直す保存は、加えた文と消した文だ�
   const shown = (text: string) => '- link "一覧" [ref=e1]:\n  - text: 一覧\n- link "編集" [ref=e2]\n' + text.split("\n").map(l => "- paragraph [ref=e9]: " + l).join("\n");
   const env = new MemoryEnvironment(w, { screen: async (id, op, a: any) => {
     const at = (url: string, snapshot: string, extra = {}) => ({ ok: true, result: { title: "備品", url, snapshot, ...extra } });
-    if (op === "browser.goto") return at(view, shown(page));
+    if (op === "browser.goto") return a.url === rules ? at(rules, shown("保存する前に、係の確認を受ける。")) : at(view, shown(page));
     if (op === "browser.fill") {
       const before = page;
       typed.set(id, a.text);
@@ -443,7 +443,7 @@ test("文書を丸ごと入れ直す保存は、加えた文と消した文だ�
   const llm = new ScriptedProvider({
     aoki: write(rule + "\n\n" + first),
     // 前の人の改行を詰めて入れ直しても、前の人の文を自分の文にしない。
-    baba: write(rule + " " + first.replace("\n", " ") + "\n" + second),
+    baba: [...write(rule + " " + first.replace("\n", " ") + "\n" + second).slice(0, -1), step({ type: "goto", url: rules }), step({ type: "finish" })],
   });
   await runWorld({ world: w, scenario, env, store, llm, runId: "supplies" });
   // 実際のアプリは、確かめの表示にも保存にも 200 番台の本文付きで答える。
@@ -457,6 +457,7 @@ test("文書を丸ごと入れ直す保存は、加えた文と消した文だ�
   assert.deepEqual(flow.signals.map(s => s.kind), ["slow_reply"]);
   const text = renderWorkFlow(flow);
   assert.match(text, /中身: [^\n]*月末の締めより前に台帳へ書く/, "画面にもとからある決まりを渡す");
+  assert.match(text, /中身: [^\n]*係の確認を受ける/, "1 人しか開いていない画面の決まりも渡す");
   assert.doesNotMatch(text, /中身: [^\n]*(?:一覧|封筒)/, "移動の部品と、人が書いた文は本文に重ねない");
 });
 

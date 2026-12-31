@@ -230,6 +230,37 @@ test("引用外の連絡を一度だけ照合し、言い過ぎた項目だけ�
   assert.equal(c.revision, undefined);
 });
 
+test("直せば無くなる物を記録で挙げられない指摘は、分けた後の件も含めて落とす", async () => {
+  const cases: [string, unknown, boolean][] = [
+    ["空", [], false],
+    ["要らなくなる手", [{ kind: "step", step: 2, also: "" }], true],
+    ["別の件のためにも要る手", [{ kind: "step", step: 2, also: "別の件を読む" }], false],
+    ["手の一部が要らなくなる", [{ kind: "step", step: 3, also: "別の件の記入", part: "封筒: 12\n箱" }], true],
+    ["記録に無い部分", [{ kind: "step", step: 3, also: "別の件の記入", part: "封筒: 15 箱" }], false],
+    ["記録に無い手", [{ kind: "step", step: 99 }], false],
+    ["別の人が出し直した", [{ kind: "again", step: 2, first: 1 }], true],
+    ["同じ人が書き写した", [{ kind: "again", step: 3, first: 1 }], false],
+    ["待ち", [{ kind: "wait", start: "f0002", end: "f0003" }], true],
+    ["終わりが始めより前", [{ kind: "wait", start: "f0003", end: "f0002" }], false],
+    ["残った間違い", [{ kind: "left", fact: "f0003" }], true],
+    ["記録に無い事実", [{ kind: "left", fact: "f9999" }], false],
+    ["1 つでも確かめられる", [{ kind: "step", step: 99 }, { kind: "left", fact: "f0003" }], true],
+    ["答えが無い", undefined, true],
+  ];
+  const ctx = verifyContext();
+  ctx.rows.push(...buildRows([], [st(3, "tanaka", "fill", { text: "封筒: 12\n箱\nのり: 3 本" })]));
+  const reviews = cases.map(([, gone], i) => ({ i, verdict: "keep", gone }));
+  const v = await verifyFindings(cases.map(([title]) => baseFinding({ title })), ctx, new ScriptedProvider({ "judge-verify": [{ reviews }] }), usage());
+  assert.deepEqual(v.findings.map((f) => f.title), cases.filter((c) => c[2]).map((c) => c[0]));
+  assert.deepEqual(v.dropped.map((d) => d.finding.title), cases.filter((c) => !c[2]).map((c) => c[0]));
+
+  const parts = [{ title: "残る", gone: [{ kind: "left", fact: "f0003" }] }, { title: "落ちる", gone: [] }];
+  const kept = await verifyFindings([baseFinding(), baseFinding({ title: "画面", effect: "screen_only" }), baseFinding({ title: "模擬" })], ctx,
+    new ScriptedProvider({ "judge-verify": [{ reviews: [{ i: 0, verdict: "split", parts }, { i: 1, verdict: "keep", gone: [] }, { i: 2, verdict: "keep", cause: "simulation_artifact", gone: [] }] }] }), usage());
+  assert.deepEqual(kept.findings.map((f) => f.title), ["残る", "画面", "模擬"]);
+  assert.deepEqual(kept.dropped.map((d) => d.finding.title), ["落ちる"]);
+});
+
 test("verifyFindings: 答えが読めない・まとめる先が残らない・分けた形が壊れているときは、候補を残す", async () => {
   const two = () => [baseFinding({ title: "a" }), baseFinding({ title: "b" })];
   const broken = await verifyFindings(two(), verifyContext(), new ScriptedProvider({ "judge-verify": ["JSON ではない"] }), usage());
