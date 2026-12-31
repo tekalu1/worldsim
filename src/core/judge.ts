@@ -15,6 +15,7 @@ import { extractJson } from "./actions.ts";
 import type { ActorStepRecord, FactBase } from "./records.ts";
 import type { LlmImage, LlmProvider, LlmResult } from "./llm.ts";
 import { groupsOf, lostIn, middle, readTrial, thingsIn, topOf, type FoundGroup, type TrialRecord } from "./issue-finds.ts";
+import { numberedOf, numberedText, spotsHold, SpotsSchema, wroteAsk, type Spot, type Wrote } from "./written-lines.ts";
 import { checker, titleOf } from "./issue-check.ts";
 import { causeKeysOfFindings, extractCauseKey, type CauseHints, type CauseKey } from "./cause-key.ts";
 import { RECORD_VERSION, type Metrics } from "./analyze.ts";
@@ -143,6 +144,8 @@ export interface Cluster {
   trials: number[];
   /** members は初回だけ。見直し分と、題が合わず数から外した回は、試行番号と根拠を別に残す。 */
   rechecks?: (IssueCheck & { trial: number })[];
+  /** 書いた時間で測る課題だけ。起きた回ごとに、その回の書いた物のうち題が言う所。決められなければ空。前の版の判定には無い。 */
+  wrote?: Wrote[];
   /** 見直しで直した、現場で聞くこと。無ければ、初めの指摘の asks をそのまま使う。 */
   asks?: Finding["asks"];
   not_reached?: number;
@@ -156,7 +159,7 @@ export interface Cluster {
 }
 
 /** 手間か疲れ 1 件。rechecks は、まとまりと同じ見直しの結果で、1 日を見せた試行も入る。見直しの無い前の判定には無い。 */
-export type Burden = Omit<FoundBurden, "work"> & { trial: number; id?: string; rechecks?: Cluster["rechecks"] };
+export type Burden = Omit<FoundBurden, "work"> & { trial: number; id?: string; rechecks?: Cluster["rechecks"]; wrote?: Wrote[] };
 
 /** 記録から規則で拾った課題 1 件。seen は、規則が拾った試行と、そこで起きたこと。trial は、聞くことの元の試行。rechecks は、まとまりと同じ見直しの結果で、seen の試行も入る。 */
 export interface RuleIssue {
@@ -169,6 +172,7 @@ export interface RuleIssue {
   asks: { to: string; text: string }[];
   seen: { trial: number; text: string; steps: number[]; facts: string[] }[];
   rechecks?: Cluster["rechecks"];
+  wrote?: Wrote[];
 }
 /** 規則で拾った出来事を、見直しに出す形にする。題は、起きた回の全部から作る。聞くことは、大きさが真ん中の回のもの。 */
 export function ruleIssue({ key, found, more }: FoundGroup, records: TrialRecord[]): Omit<RuleIssue, "id"> {
@@ -1434,7 +1438,7 @@ const TITLE_SYSTEM = `あなたは課題の題を直す係です。同じ仕事�
 答えは JSON だけ（前後に説明を書かない）。全部の課題に、渡された全部の回を 1 つずつ答える:
 {"titles":[{"id":"c1","common":"…","title":"…","parts":["…","…"],"text":"…","asks":["…"],"trials":[{"trial":1,"checks":[{"no":1,"words":"…","lack":"","ok":true},{"no":2,"words":"…","lack":"","ok":true}],"reason":"…","holds":true}]}]}`;
 
-const TitlesSchema = z.object({ titles: z.array(z.object({ id: z.string(), title: z.string(), parts: z.array(z.string()).min(1), text: z.string().default(""), asks: z.array(z.string()).default([]), trials: z.array(z.object({ trial: z.number(), checks: z.array(z.object({ no: z.number(), lack: z.string().default(""), ok: z.boolean() })), reason: z.string().default(""), holds: z.boolean() })) })) });
+const TitlesSchema = z.object({ titles: z.array(z.object({ id: z.string(), title: z.string(), parts: z.array(z.string()).min(1), text: z.string().default(""), asks: z.array(z.string()).default([]), trials: z.array(z.object({ trial: z.number(), checks: z.array(z.object({ no: z.number(), lack: z.string().default(""), ok: z.boolean() })), reason: z.string().default(""), holds: z.boolean(), wrote: SpotsSchema })) })) });
 
 /** 場面まで進んだ 1 回。as は、確かめて挙げた回・1 日を見て挙がった回・見直して起きたとした回・起きていないとした回。differs は、題のうちこの回では本当でない所。untold は、この回のこととして出す文のうち記録と違う所。 */
 interface Scene { trial: number; as: "見つけた" | "挙がった" | "起きた" | "起きていないとした"; observed: string; differs: string; untold?: string; facts: string[]; near?: string[]; steps: number[] }
@@ -1454,6 +1458,32 @@ const isRule = (x: Checked): x is RuleIssue => "seen" in x;
 const isCluster = (x: Checked): x is Cluster => !isBurden(x) && !isRule(x);
 const spentBy = (x: Burden) => ({ actor: x.actor, cases: [...new Set(x.spans.map(s => s.case))] });
 
+/** 書いた時間で測る課題に、困る人の書いた物を番号付きで渡し、題が言う所の答えを控える。記録に無い番号の答えは、決められなかったのと同じに扱う。 */
+function writings(stores: RecordStore[], trialOf: (i: number) => number, issues: Checked[], whoOf: (c: Checked) => string | undefined, findingOf: (m: Cluster["members"][number]) => Finding | undefined) {
+  const records = new Map<number, TrialRecord>();
+  const record = (trial: number) => {
+    const i = stores.findIndex((_, k) => trialOf(k) === trial);
+    if (!records.has(trial)) records.set(trial, readTrial(stores[i], i));
+    return records.get(trial)!;
+  };
+  const timed = new Set(issues.filter(c => isBurden(c) ? c.count === "copy" || c.count === "type"
+    : isRule(c) ? /^(copy|redo|scratch)\n/.test(c.key)
+    : whoOf(c) && c.members.some(m => { const f = findingOf(m), lost = f && lostIn(record(m.trial), f, whoOf(c)!); return lost && lost.type + lost.copy >= 1; })));
+  return {
+    // 規則が拾った回は、書いた物の全部を規則で数えてある
+    pages: (c: Checked, trial: number) => timed.has(c) && !(isRule(c) && c.seen.some(s => s.trial === trial)) ? numberedOf(record(trial), whoOf(c)).map(x => numberedText(record(trial), x)) : undefined,
+    keep: (c: Checked, trial: number, spots: Spot[]) => {
+      c.wrote = [...(c.wrote ?? []).filter(x => x.trial !== trial), { trial, spots: spotsHold(record(trial), spots) ? spots : [] }].sort((a, b) => a.trial - b.trial);
+    },
+  };
+}
+/** 題を直す係に渡す、書いた物の全文と、答え方。 */
+function writtenPages(wrong: Map<Checked, Scene[]>, written: ReturnType<typeof writings>): string {
+  const asked = [...wrong].filter(([c, hs]) => hs.some(h => written.pages(c, h.trial))).map(([c]) => c.id!);
+  const pages = [...new Set([...wrong].flatMap(([c, hs]) => hs.flatMap(h => (written.pages(c, h.trial) ?? []).map(x => `（回 ${h.trial}）${x}`))))];
+  return asked.length ? `\n\n## 書いた物（${asked.join("・")} だけが使う）\n${asked.join("・")} は、holds が true の回の答えに "wrote" を足す。番号は、その回の物のもの。${wroteAsk("書いた title")}\n\n${pages.join("\n\n")}` : "";
+}
+
 /**
  * 模擬の都合を除く課題と、手間・疲れを、試行ごとに 1 回でまとめて聞き、起きた回数と題をそろえる。
  * 挙がらなかった試行には起きたかを、起きた試行の全部には題がそのまま本当かを聞く。題と違う回があれば題を言い直し、それでも違う回は数えない。
@@ -1470,11 +1500,13 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
     : { trial: x.members[0]?.trial, text: "", asks: (x.members.map(findingOf)[0]?.asks ?? []).map(a => a.text), to: (x.members.map(findingOf)[0]?.asks ?? []).map(a => a.to), who: x.cause === "work_process" ? x.members.map(findingOf)[0]?.actor : undefined };
   const questions = issues.map(x => ({ ...(told(x).who ? { who: told(x).who } : {}), ...(isBurden(x) ? { spent: spentBy(x) } : isRule(x) ? {} : { screen: x.members.flatMap(m => findingOf(m)?.evidence.quotes?.length ? [findingOf(m)!.evidence.quotes!] : [])[0] }), key: x.id!, title: x.title, description: isBurden(x) ? `- ${x.text}` : isRule(x) ? `${x.seen.map(s => `- ${s.text}`).join("\n")}\nfacts には、この記録で見出しのことに当てはまる手だけを、1 つ残らず挙げる。一覧の別の課題に挙げた手も、当てはまれば重ねて挙げる。` : describeIssue([{ cluster: x, findings: x.members.flatMap(m => findingOf(m) ?? []) }]) }));
   const scenes = new Map<Checked, Scene[]>(issues.map(c => [c, []]));
+  const written = writings(stores, trialOf, issues, c => told(c).who, findingOf);
   for (const [i, store] of stores.entries()) {
     if (!questions.length) break;
     const trial = trialOf(i);
-    const asked = questions.map((q, k) => {
-      const { trial: of, text, asks, to } = told(issues[k]);
+    const asked = questions.map((x, k) => {
+      const { trial: of, text, asks, to } = told(issues[k]), pages = written.pages(issues[k], trial);
+      const q = pages ? { ...x, written: pages } : x;
       return of === trial && (text || asks.length) ? { ...q, told: [...text.split(/(?<=。)/), ...asks.map((a, i) => `聞くこと（${to[i]} へ）: ${a}`)].map(x => x.trim()).filter(Boolean) } : q;
     });
     const check = await recheckTrial(store, asked, llm, parts, asked.length);
@@ -1485,8 +1517,9 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
       usage.error = `試行 ${trial} の割合を判定できなかった（${check.llm.error}）`;
       return;
     }
-    for (const { differs = "", untold, shows, near, ...answer } of check.results) {
+    for (const { differs = "", untold, shows, near, wrote, ...answer } of check.results) {
       const c = issues.find(c => c.id === answer.key)!;
+      if (wrote) written.keep(c, trial, wrote);
       if (!isCluster(c)) {
         const occurred = answer.result === "occurred";
         const own = isRule(c) ? c.seen.find(s => s.trial === trial) : trial === c.trial ? { text: c.text, steps: [], facts: [] } : undefined;
@@ -1506,7 +1539,7 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
     }
   }
   try {
-    await retitle(stores, results, new Map([...scenes].filter(([, hs]) => misses(hs) || new Set(hs.map(h => h.as === "起きていないとした")).size > 1)), told, llm, parts, usage);
+    await retitle(stores, results, new Map([...scenes].filter(([, hs]) => misses(hs) || new Set(hs.map(h => h.as === "起きていないとした")).size > 1)), told, written, llm, parts, usage);
   } catch (e) {
     usage.error = `題を全部の回に合わせられなかった（${(e as Error).message}）`;
     return;
@@ -1525,7 +1558,7 @@ export async function recheckClusters(stores: RecordStore[], results: TrialJudge
  * 題と違う回のある課題と、起きた回と起きていないとした回に分かれた課題を、全部の回の記録を並べて 1 回で見比べる。違う所があれば題を言い直す。
  * 起きた回は、その題がそのまま本当の回だけにする。見直しは 1 回ずつ別々に聞くので、並べないと、同じことを回によって違う見方で数える。
  */
-async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: Map<Checked, Scene[]>, told: (x: Checked) => { trial: number; text: string; asks: string[]; to: string[]; who?: string }, llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
+async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: Map<Checked, Scene[]>, told: (x: Checked) => { trial: number; text: string; asks: string[]; to: string[]; who?: string }, written: ReturnType<typeof writings>, llm: LlmProvider, parts: WorldParts, usage: RunJudgement["llm"]) {
   if (!wrong.size) return;
   const records = new Map(stores.map((store, i) => {
     const [facts, steps] = [readJsonl<FactBase>(store, "facts.jsonl"), readJsonl<ActorStepRecord>(store, "actors.jsonl")];
@@ -1535,7 +1568,7 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
     const { rows, facts, work } = records.get(h.trial)!;
     const counted = isBurden(c) && work ? [spentLine(work, spentBy(c)).trim(), countLines(work)] : [];
     return [`### 回 ${h.trial}（${h.as}）`, `起きたこと: ${h.observed}`, `今の題と違う所: ${h.differs || "無し"}`, ...counted, "記録の抜き書き:", citedRows(rows, facts, h)].join("\n");
-  }), ...(say.text || say.asks.length ? [[`### 一緒に出す文（回 ${say.trial} のこと）`, `説明: ${say.text || "無し"}`, ...say.asks.map((a, i) => `聞くこと ${i + 1}（${say.to[i]} へ）: ${a}`), `記録と違う所: ${hs.find(h => h.untold)?.untold ?? "無し"}`].join("\n")] : [])].join("\n\n")).join("\n\n");
+  }), ...(say.text || say.asks.length ? [[`### 一緒に出す文（回 ${say.trial} のこと）`, `説明: ${say.text || "無し"}`, ...say.asks.map((a, i) => `聞くこと ${i + 1}（${say.to[i]} へ）: ${a}`), `記録と違う所: ${hs.find(h => h.untold)?.untold ?? "無し"}`].join("\n")] : [])].join("\n\n")).join("\n\n") + writtenPages(wrong, written);
   const answers = await askChecked(llm, { actorId: "judge-title", responseSchema: schemas["judge-title"], system: TITLE_SYSTEM, prompt }, r => {
     usage.calls++;
     usage.cost_usd += r.costUsd;
@@ -1551,7 +1584,7 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
       const check = (i: number) => { const x = t.checks.find(x => x.no === i + 1); return x && x.ok && !x.lack.trim(); };
       const missing = a.parts.findIndex((_, i) => check(i) === undefined);
       if (t.holds && missing >= 0) throw new Error(`${c.id} の回 ${h.trial} の checks に、parts の ${missing + 1} 番が無い`);
-      return { ...h, holds: t.holds && a.parts.every((_, i) => check(i)), reason: t.reason };
+      return { ...h, holds: t.holds && a.parts.every((_, i) => check(i)), reason: t.reason, wrote: t.wrote };
     });
     if (isCluster(c) && !each.some(h => h.as === "見つけた" && h.holds)) throw new Error(`${c.id} の題が、見つけた回のどれでも本当でない`);
     const say = told(c), asks = a.asks.map(x => x.trim()).filter(Boolean);
@@ -1568,6 +1601,7 @@ async function retitle(stores: RecordStore[], results: TrialJudgement[], wrong: 
       else if (first && first.asks?.length === asks.length && asks.length) c.asks = first.asks.map((a, i) => ({ ...a, text: asks[i] }));
     }
     for (const h of each) {
+      if (h.holds && written.pages(c, h.trial)) written.keep(c, h.trial, h.wrote);
       const check = c.rechecks?.find(r => r.trial === h.trial);
       // 場面まで進んでいない回・確かめられなかった回は、題が合わなくても「起きなかった」にしない
       if (check && !h.holds && ["not_reached", "unknown"].includes(check.result)) continue;

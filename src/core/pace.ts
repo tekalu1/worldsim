@@ -132,7 +132,7 @@ function changedPart(before: string, after: string): string {
 }
 
 /** 前からあった行・引用した行を除いた、新しく打つ行。 */
-function newLines(before: string, after: string): string {
+export function newLines(before: string, after: string): string {
   const had = new Set(before.split("\n").map((l) => l.trim()));
   return after.split("\n").filter((l) => l.trim() && !had.has(l.trim())).join("\n");
 }

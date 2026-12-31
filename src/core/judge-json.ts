@@ -15,6 +15,8 @@ const findings = object({ findings: findingList });
 const shows = array(object({ fact: str, quote: str, key: str, lacks: str,
   undone: object({ who: str, did: { type: "string", enum: ["open", "send"] }, to: str, before: str, about: str }, ["who", "did", "to"]) }, ["fact", "quote"]));
 const gone = array(object({ kind: { type: "string", enum: ["step", "again", "wait", "left"] }, step: int, also: str, part: str, first: int, start: str, end: str, fact: str }, ["kind"]));
+/** 書いた物のうち、題が言う所（written-lines.ts）。 */
+const wrote = array(object({ at: str, lines: strings, unsure: strings }, ["at", "lines"]));
 /** 課題の前に埋める控え（judge.ts の WORK_CHECKS）。 */
 const checks = object({
   rules: array(object({ rule: str, requires: str, actual: str, ok: bool })),
@@ -33,8 +35,8 @@ export const schemas: Record<string, Schema> = {
   }, ["i", "verdict", "simulation"])) }),
   "judge-visual": object({ decision: str, reason: str, screen: str, element: str }),
   "judge-cluster": object({ clusters: array(object({ title: str, members: strings })) }),
-  recheck: object({ results: array(object({ id: str, reached: bool, parts: array(object({ say: str, who: str, facts: strings, words: str, lack: str, ok: bool })), occurred: bool, facts: strings, reason: str, told: array(object({ no: int, did: array(object({ act: str, facts: strings })), seen: str, ok: bool })), shows }, ["id", "reached", "parts", "occurred", "facts", "reason"])) }),
-  "judge-title": object({ titles: array(object({ id: str, common: str, title: str, parts: strings, text: str, asks: strings, trials: array(object({ trial: int, checks: array(object({ no: int, words: str, lack: str, ok: bool })), reason: str, holds: bool })) }, ["id", "common", "title", "parts", "trials"])) }),
+  recheck: object({ results: array(object({ id: str, reached: bool, parts: array(object({ say: str, who: str, facts: strings, words: str, lack: str, ok: bool })), occurred: bool, facts: strings, reason: str, told: array(object({ no: int, did: array(object({ act: str, facts: strings })), seen: str, ok: bool })), shows, wrote }, ["id", "reached", "parts", "occurred", "facts", "reason"])) }),
+  "judge-title": object({ titles: array(object({ id: str, common: str, title: str, parts: strings, text: str, asks: strings, trials: array(object({ trial: int, checks: array(object({ no: int, words: str, lack: str, ok: bool })), reason: str, holds: bool, wrote }, ["trial", "checks", "reason", "holds"])) }, ["id", "common", "title", "parts", "trials"])) }),
   compare: object({ pairs: array(object({ a: str, b: str, reason: str })) }),
 };
 

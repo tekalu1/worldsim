@@ -10,6 +10,7 @@ import { staffOf, withNames } from "./names.ts";
 import type { RuleText } from "./rules-text.ts";
 import { wordsAt } from "./shows.ts";
 import { SLOW_REPLY_MIN } from "./work-flow.ts";
+import { minutesOf, onlySpots, settled, type Part, type Wrote } from "./written-lines.ts";
 
 /** 手間・疲れ・迷い・行き違い・アプリ（画面や動きのつまずき）。 */
 export type IssueKind = "effort" | "strain" | "doubt" | "gap" | "app";
@@ -83,6 +84,8 @@ export interface Weighed {
   loss: number;
   /** 起きる割合。省くと、起きた回の割合。 */
   rate?: number;
+  /** 書いた物の手間なのに、書いた時間を言わなかった。 */
+  untold?: boolean;
 }
 
 /** 並び: 1 回あたりに失う分（起きた割合 × 失った分）の多い順。よその職場の話と、畳むものは後ろ。画面の棒の長さ（weight）も、同じ値からここで付ける。並べ方を替えるときは、ここだけを替える。 */
@@ -124,19 +127,26 @@ function fromRules(groups: FoundGroup[], records: TrialRecord[], ok: ReturnType<
       if (c ? !(c.result === "occurred" || (mine.length && c.result !== "not_occurred")) : !mine.length) return [];
       const again = c && recount(r, found[0], c.facts, places);
       const fresh = again && ok(again), counted = fresh ? [again] : mine;
-      return counted.length || ok({ trial: r.trial, actor, steps: [], facts: c!.facts }) ? [{ r, trial: r.trial, counted, facts: !fresh && c?.result === "occurred" ? c.facts : [] }] : [];
+      if (counted.length) return [{ r, trial: r.trial, counted, steps: [...new Set(counted.flatMap((f) => f.steps))], facts: !fresh && c?.result === "occurred" ? c.facts : [], size: undefined }];
+      // 規則が拾わなかった回の手は、題が言う物を書いた手。それが無ければ、見直しが挙げた手のうち、その人のもの
+      const { size, steps: wrote } = writtenSize(r, says, said?.wrote), cited = citedSteps(r, [], c!.facts);
+      const steps = wrote.length ? wrote : r.steps.filter((s) => s.actor === actor && cited.includes(s.step)).map((s) => s.step);
+      return ok({ trial: r.trial, actor, steps, facts: c!.facts }) && steps.length ? [{ r, trial: r.trial, counted, steps, facts: c!.facts, size: size ?? gauge(r, actor, found[0].size.of, c!.facts) }] : [];
     });
     const trials = each.map((x) => x.trial), n = records.length - records.filter((r) => !trials.includes(r.trial) && ["not_reached", "unknown"].includes(check(r.trial)?.result ?? "")).length;
     const top = topOf(each.flatMap((x) => x.counted)).filter((f) => said || found.some((x) => x.trial === f.trial));
     // 1 日の疲れは、その回の並び方の偶然でも出る。半分より多くの回で起きたものだけを言う
     if (!top.length || (kind === "strain" && trials.length * 2 <= n)) return [];
     // 大きさは、起きた回の全部の真ん中。根拠は、その大きさに一番近い、規則が拾った回のもの
-    const sizes = [...top, ...each.flatMap((x) => (x.counted.length ? [] : gauge(x.r, actor, top[0].size.of, x.facts) ?? []))].filter((x) => x.size.of === top[0].size.of);
+    const sizes = [...top, ...each.flatMap((x) => x.size ?? [])].filter((x) => x.size.of === top[0].size.of);
     const { size, counted } = middle(sizes.length < each.length ? top : sizes);
-    const { work, evidence, asks } = top.reduce((a, b) => (Math.abs(b.size.value - size.value) < Math.abs(a.size.value - size.value) ? b : a));
+    const { trial: from, evidence, asks, ...shown } = top.reduce((a, b) => (Math.abs(b.size.value - size.value) < Math.abs(a.size.value - size.value) ? b : a));
     // 題は、どの回でも本当になる言い方にする。見直しで言い直した題は、そのまま使う
     const title = said && said.title !== own.title ? said.title : titleOf(topOf(each.flatMap((x) => x.counted)).map((f) => f.claim), actor, records[0].name);
-    const refs = each.map(({ trial, counted, facts }) => ({ trial, steps: [...new Set(counted.flatMap((f) => f.steps))], facts: [...new Set([...counted.flatMap((f) => f.facts), ...facts])] }));
+    const refs = each.map(({ trial, counted, steps, facts }) => ({ trial, steps, facts: [...new Set([...counted.flatMap((f) => f.facts), ...facts])] }));
+    // 書いた物の課題の用件は、起きた回の全部で書いた物のもの。見せる回のものを先に
+    const works = says === "copied" || says === "scratch" || says === "redone" ? [...each].sort((a, b) => +(b.trial === from) - +(a.trial === from)).flatMap((x) => citedCases(x.r, x.steps, []).map((key) => ({ r: x.r, key }))) : [];
+    const work = works.length ? workNames(works) : shown.work;
     return [{ says, issue: { kind, title, actor, work, size: size.of === "blocked" ? { ...size, value: trials.length } : size, ...(counted ? { counted } : {}), evidence, asks: said?.asks ?? asks, trials, n, refs }, loss: median((sizes.length < each.length ? top : sizes).map((f) => f.loss)) }];
   });
   // 回によって書き方が違い、別々に拾った同じことは、見直した後に同じ手を指す。起きた回の多い方だけを残す
@@ -144,6 +154,19 @@ function fromRules(groups: FoundGroup[], records: TrialRecord[], ok: ReturnType<
   const before = (a: number, b: number) => all[b].issue.trials.length - all[a].issue.trials.length || all[b].loss - all[a].loss || a - b;
   return all.filter((w, i) => !rules.length || !all.some((x, k) => k !== i && x.says === w.says && x.issue.actor === w.issue.actor && overlap(marks[k], marks[i]) >= SAME_EVENT && before(k, i) < 0)).map(({ issue, loss }) => ({ issue, loss }));
 }
+
+/** 規則が拾わなかった回で、題が言う物を書いた分と、その手。規則と同じく、どうしても要る 1 つ（はじめから書いたなら初めの物、写したなら一番長い物）を除く。 */
+function writtenSize(r: TrialRecord, says: string, wrote?: Wrote[]): { size?: Pick<Weighed["issue"], "size" | "counted"> & { loss: number }; steps: number[] } {
+  const of = says === "copied" ? "copy" : "type", spots = wrote?.find((x) => x.trial === r.trial)?.spots, parts = spots ? minutesOf(r, spots) ?? [] : [];
+  if (!parts.length) return { steps: [] };
+  const min = parts.map((x) => x[of]), spare = says === "copied" ? Math.max(...min) : says === "scratch" ? min[0] : 0;
+  const sum = (xs: number[]) => xs.reduce((n, x) => n + x, 0);
+  return { ...(settled(sum(min), sum(parts.map((x) => x.more[of]))) ? { size: took(of, sum(min) - spare) } : {}), steps: stepsOf(parts) };
+}
+
+/** 題が言う所のある物。読み方で分かれる所しか無ければ、それがある物。 */
+const meant = (parts: Part[]) => (parts.some((x) => x.type) ? parts.filter((x) => x.type) : parts);
+const stepsOf = (parts: Part[]) => meant(parts).flatMap((x) => x.w.steps);
 
 /** 失った時間を記録で測れない課題を並べる値（分）。先へ進めない・人の手を借りる・間違いや抜けが直されないまま終わるのは、課題と呼ぶ手間の下限と同じ重さとし、途中で直したものと小さな引っかかりは、測れた時間より上に来ないようにする。 */
 const UNMEASURED: Record<Finding["effect"], number> = { goal_not_reached: WORTH_MIN, needed_help: WORTH_MIN, left_wrong: WORTH_MIN, detour: 1, minor: 1, screen_only: 1 };
@@ -156,14 +179,15 @@ function workNames(works: { r: TrialRecord; key: string }[]): string | null {
 }
 
 /** まとまりの大きさと、並べる値。失った時間を社員 1 人ずつ、起きた回（happened）の全部で測り、一番長く失った 1 人（loser）の分を言う。測れなければ時間を言わずに、起きた回の数か、見ていないことを言う。members は、評価役が挙げた回。 */
-function weigh(kind: IssueKind, members: { f: Finding }[], happened: { trial: number; f: Finding }[], records: Map<number, TrialRecord>): { size: Size; loss: number; loser?: string } {
+function weigh(kind: IssueKind, members: { f: Finding }[], happened: { trial: number; f: Finding }[], records: Map<number, TrialRecord>, wrote?: Wrote[]): { size: Size; loss: number; loser?: string } {
   const staff = [...new Set(happened.flatMap(({ trial }) => [...staffOf(records.get(trial)!.trace.people)]))];
   const most = staff.flatMap((loser) => {
-    const lost = happened.map(({ trial, f }) => lostIn(records.get(trial)!, f, loser));
-    return (["wait", "type", "copy", "find"] as const).map((of) => ({ ...took(of, median(lost.map((x) => x[of]))), loser }));
+    const [lost, more] = [false, true].map((more) => happened.map(({ trial, f }) => lostIn(records.get(trial)!, f, loser, wrote && onlySpots(records.get(trial)!, wrote.find((x) => x.trial === trial)?.spots ?? [], more))));
+    return (["wait", "type", "copy", "find"] as const).map((of) => ({ ...took(of, median(lost.map((x) => x[of]))), loser, sure: settled(...([lost, more].map((xs) => median(xs.map((x) => x[of]))) as [number, number])) }));
   }).reduce((a, b) => (b.loss > a.loss ? b : a));
   const loss = members.reduce((n, { f }) => n + UNMEASURED[f.effect], 0) / members.length; // 先へ進めなかった回・間違いが残った回の割合だけ重くする
-  if (most.loss >= loss) return most;
+  // 題が言う所が読み方で分かれるなら、分は言わない。並べるのは、確かな所の分で
+  if (most.loss >= loss) return most.sure ? most : { ...most, size: { of: "blocked", value: happened.length, unit: "trials" } };
   // 起きた回の全部で、開かれないまま終わった連絡があるときだけ
   const unseen = kind === "gap" && happened.every(({ trial, f }) => citedMessages(records.get(trial)!, f).some((m) => m.seen === null));
   return { size: unseen ? { of: "unseen", value: 1, unit: null } : { of: "blocked", value: happened.length, unit: "trials" }, loss };
@@ -191,7 +215,7 @@ function fromCluster(c: Cluster, j: RunJudgement, records: Map<number, TrialReco
   const again = members.some((m) => m.f.effect === "detour" || repeats(records.get(m.trial)!, m.f.steps, m.f.evidence.facts));
   const work = members.map((m) => m.f.work_process_kind).find(Boolean);
   const kind: IssueKind = c.cause !== "work_process" ? "app" : work === "duplicate_or_rework" && again ? "effort" : "gap";
-  const { size, loss, loser } = weigh(kind, members, happened, records);
+  const { size, loss, loser } = weigh(kind, members, happened, records, c.wrote);
   const own = most(citedCases(record, f.steps, f.evidence.facts));
   const works = own ? [{ r: record, key: own }, ...happened.flatMap(({ trial, f }) => citedCases(records.get(trial)!, f.steps, f.evidence.facts).map((key) => ({ r: records.get(trial)!, key })))] : [];
   const evidence = evidenceOf(kind, happened.map((m) => ({ f: m.f, r: records.get(m.trial)! })));
@@ -223,15 +247,19 @@ function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: Tr
   });
   const seen = (r: TrialRecord) => {
     const spans = r === found ? b.spans : worked(r) ? alike(r) : [];
-    const { size, counted, loss } = spans.length ? measure(r, b.actor, spans, b.count) : { loss: 0 };
-    const steps = r.steps.filter((s) => s.actor === b.actor && s.pace && spans.some((x) => s.t > x.from && (s.began ?? s.t) < x.to)).map((s) => s.step);
-    return { r, size, counted, loss, steps, amount: size?.value ?? loss };
+    const parts = b.wrote && (minutesOf(r, b.wrote.find((x) => x.trial === r.trial)?.spots ?? []) ?? []);
+    const { size, counted = undefined, loss } = parts ? writtenIn(parts, b.count === "copy" ? "copy" : "type") : spans.length ? measure(r, b.actor, spans, b.count) : { loss: 0 };
+    const steps = parts?.length ? stepsOf(parts) : r.steps.filter((s) => s.actor === b.actor && s.pace && spans.some((x) => s.t > x.from && (s.began ?? s.t) < x.to)).map((s) => s.step);
+    return { r, size, counted, loss, steps, parts, amount: size?.value ?? loss };
   };
   // 記録から拾った課題と同じく、大きさと根拠は、起きた回のうち大きさが真ん中の回のもの。同じ大きさなら、挙がった回
   const days = (happened ?? [found]).filter(worked).map(seen), size = (x?: { size?: Size }) => x?.size?.value ?? 0, mid = median(days.map(size));
   const own = days.find((x) => x.r === found && size(x) === mid) ?? days.find((x) => size(x) === mid);
   const shown = own?.r;
   if (!own || !shown?.work) return undefined;
+  // 題が言う所が読み方で分かれ、入れるかどうかで分が変わるなら、分は言わない。並べるのは、確かな所の分で
+  const [sure, more] = [days.map((x) => x.parts ?? []), days.map((x) => (x.parts ?? []).map((p) => p.more))].map((each) => median(each.map((x) => writtenIn(x, b.count === "copy" ? "copy" : "type").loss)));
+  const told = settled(sure, more) ? own.size : undefined;
   const refs = (happened ?? records).map((r) => ({ ...(days.find((x) => x.r === r) ?? seen(r)), facts: check(r)?.facts ?? [] }))
     .filter((x) => (happened || x.r === shown || (own.amount > 0 && x.amount * 2 >= own.amount)) && ok({ trial: x.r.trial, actor: b.actor, steps: x.steps, facts: x.facts, ...(x.r === found ? { said: b.text } : {}) }))
     .map((x) => ({ trial: x.r.trial, steps: x.steps, facts: x.facts }));
@@ -242,13 +270,15 @@ function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: Tr
   const { slots } = dayAsRecorded(shown.work, b.actor);
   const spans = shown === found ? b.spans : alike(shown);
   // 仕事は、挙がった回で挙がった仕事のうち、この回でもしたもの
-  const picked = casesByTime(found, b.actor, b.spans), cases = casesByTime(shown, b.actor, spans).filter((key) => picked.includes(key));
+  const picked = casesByTime(found, b.actor, b.spans), spent = casesByTime(shown, b.actor, spans).filter((key) => picked.includes(key)).map((key) => ({ r: shown, key }));
+  // 題が言う物を書いた時間なら、その物の用件。見せる回のものを先に、起きた回の全部を合わせる
+  const wrote = [own, ...days.filter((x) => x !== own)].flatMap((x) => [...meant(x.parts ?? [])].sort((p, q) => q.type - p.type).flatMap(({ w }) => (w.case === null ? [] : [{ r: x.r, key: w.case }])));
   const span = { from: Math.min(...(spans.length ? spans : slots).map((s) => s.from)), to: Math.max(...(spans.length ? spans : slots).map((s) => s.to)) };
   // 見直しで記録から写した文があれば、それを使う。無ければ、負担の元として挙がった引用を、その人が開いた物の中から探す
   const quoted = [check(shown)?.shows ?? [], b.quotes.map((quote) => ({ fact: "", quote }))].map((shows) => quotedIn(shown, shows).found);
   const lines = b.kind !== "effort" ? [] : quoted.find((q) => q.length) ?? [];
   // 席を離れてした仕事は書類ではないので、時刻の順に見せる
-  const share = own.size?.of === "type" ? typedIn(shown, b.actor, own.steps) : undefined;
+  const share = told?.of === "type" && !own.parts?.some((x) => !x.whole) ? typedIn(shown, b.actor, own.steps) : undefined;
   const met = lines.filter((q) => q.made?.actor === b.actor || q.deed || shown.trace.exposures.some((e) => e.actor === b.actor && e.place.object === q.place.object));
   // 写す手間の元は、引用ではなく、書く前に開いて中身を写した物を記録から出す
   const docs = b.kind === "effort" && own.size?.of === "copy" ? copiedDocs(shown, b.actor, own.steps, share)
@@ -256,14 +286,19 @@ function fromBurden(b: NonNullable<RunJudgement["burdens"]>[number], records: Tr
   return {
     issue: {
       kind: b.kind, title: text(b.title), ...(refs.some((x) => x.trial === found.trial) ? { note: { trial: found.trial, text: withNames(found.people, b.text) } } : {}), actor: b.actor,
-      work: workNames(cases.map((key) => ({ r: shown, key }))),
-      size: own.size ?? { of: "blocked", value: refs.length, unit: "trials" }, ...(own.counted ? { counted: own.counted } : {}),
+      work: workNames(wrote.length ? wrote : spent),
+      size: told ?? { of: "blocked", value: refs.length, unit: "trials" }, ...(own.counted ? { counted: own.counted } : {}),
       evidence: docs ?? { type: "day", trial: shown.trial, actor: b.actor, from: slots[0].from, to: slots.at(-1)!.to, span },
       asks: [{ to: b.actor, text: text(b.ask) }], trials: refs.map((x) => x.trial), n, refs,
     },
-    loss: own.loss,
+    // 題が言う所を決められず、時間を言わない課題は、ほかの測れない課題と同じ重さにする
+    loss: own.parts && !own.size ? UNMEASURED.minor : own.loss, untold: Boolean(own.parts && !told),
   };
 }
+const writtenIn = (parts: { type: number; copy: number }[], of: "type" | "copy"): { size?: Size; counted?: undefined; loss: number } => {
+  const min = parts.reduce((n, x) => n + x[of], 0);
+  return Math.round(min) ? took(of, min) : { loss: 0 };
+};
 
 /** 挙げられた手と事実にある連絡。 */
 const citedMessages = (r: TrialRecord, f: Finding) => r.trace.productions
@@ -435,12 +470,12 @@ function eventsOf(records: TrialRecord[], run: RunJudgement): Weighed[] {
     j.clusters.filter(artifact).map(refsOf),
     byTrial,
   );
-  // 規則か評価役が、同じ人の同じ量をもう挙げていれば（手間は、手の半分以上も重なれば）、新しい課題にせず説明だけ添える。その課題が挙げていない回の話は、根拠を見せられないので添えない
+  // 規則か評価役が、同じ人の同じ量をもう挙げていれば（手間は、手の半分以上も重なれば）、新しい課題にせず説明だけ添える。その課題が挙げていない回の話は、根拠を見せられないので添えない。書いた時間を言わない手間は、同じ量とは決められないので、まとめない
   const all = [...events];
   for (const w of (j.burdens ?? []).flatMap((b) => fromBurden(b, records, ok) ?? [])) {
     const { kind, actor, size, refs, title, note } = w.issue;
     const mine = marksOf(byTrial, refs);
-    const at = events.findIndex(({ issue: x }) => x.kind === kind && x.actor === actor && x.size.of === size.of && (kind === "strain" || overlap(marksOf(byTrial, x.refs), mine) >= SAME_EVENT));
+    const at = w.untold ? -1 : events.findIndex(({ issue: x }) => x.kind === kind && x.actor === actor && x.size.of === size.of && (kind === "strain" || overlap(marksOf(byTrial, x.refs), mine) >= SAME_EVENT));
     if (at < 0) all.push(w);
     else if (note && !all[at].issue.note && all[at].issue.refs.some((r) => r.trial === note.trial)) all[at] = { ...all[at], issue: { ...all[at].issue, note: { ...note, text: `${title}。${note.text}` } } };
   }

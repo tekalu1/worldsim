@@ -147,8 +147,9 @@ runs/doubts-<文書の名前>/          worldsim doubts（--out で変えられ�
 ```ts
 RunJudgement { run_dir, model, provider?, n, trials: TrialJudgement[], clusters: Cluster[],
   burdens?: { id? /* b1.. */, trial /* 1 日を見せた回 */, actor, title, text, kind: "effort"|"strain", quotes: string[], spans: {from, to, case}[], count /* 表れている量 */, ask,
-    rechecks?: {trial, key, result, facts, reason, shows? /* 1 日を見せた回だけ */}[] }[],  // 人の時間が記録にあるときだけ。rechecks は全部の試行の見直しで、前の版の判定には無い
-  recorded?: { id /* r1.. */, key /* 規則の側の見分け */, title, actor, trial /* 大きさが真ん中の回 */, asks: {to, text}[], seen: {trial, text, steps, facts}[] /* 規則が拾った回 */, rechecks? /* burdens と同じ形 */ }[],  // 記録から規則で拾った課題。前の版の判定には無い
+    rechecks?: {trial, key, result, facts, reason, shows? /* 1 日を見せた回だけ */}[],
+    wrote? /* count が copy・type のときだけ */: {trial, spots: {at /* 書いた物 w1.. */, lines: string[] /* "4"・"6-12"・"15-20.2" */, unsure?: string[]}[]}[] }[],  // 人の時間が記録にあるときだけ。rechecks は全部の試行の見直しで、前の版の判定には無い
+  recorded?: { id /* r1.. */, key /* 規則の側の見分け */, title, actor, trial /* 大きさが真ん中の回 */, asks: {to, text}[], seen: {trial, text, steps, facts}[] /* 規則が拾った回 */, rechecks?, wrote? /* burdens と同じ形 */ }[],  // 記録から規則で拾った課題。前の版の判定には無い
   llm {calls, cost_usd, wall_ms, error?} }
 TrialJudgement {
   trial, dir, model, status: "ok" | "failed", findings: Finding[], rejected: {finding, reason}[], llm {calls, cost_usd, input_tokens, output_tokens, wall_ms, error?},
@@ -179,7 +180,7 @@ Finding {
   visual_check?: { input: "image"|"snapshot"|"none", result: "human_reproducible"|"designed_behavior"|"worldsim_artifact"|"uncertain"|"unavailable", screenshots: string[], reason?, screen?, element? },   // app_ux 候補の画面確認（Phase 3b）
   cause_key?: { key, cause, subject, element, mechanism, basis: "rules"|"fallback", rule?, matched_on?: "primary"|"secondary" }   // 原因での突き合わせの鍵（Phase 3b）。matched_on = 規則が題名・signature・画面確認の画面/部品で当たったか（primary）、observed・事実で当たったか（secondary）
 }
-Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials: number[], k, n, rate /* k/n */, not_reached?, unknown?, rechecks?: {trial, key, result, facts, reason}[], asks?: {to, text}[], cause_key?, cause_keys?: string[], signatures?: string[] }
+Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials: number[], k, n, rate /* k/n */, not_reached?, unknown?, rechecks?: {trial, key, result, facts, reason}[], wrote? /* burdens と同じ形 */, asks?: {to, text}[], cause_key?, cause_keys?: string[], signatures?: string[] }
 ```
 
 - 根拠の事実の id が記録に 1 つも無い判定は `rejected` に入れ、採らない（主観だけの判定を落とす）。
@@ -187,6 +188,7 @@ Cluster { id: "c1".., title, cause, severity, members: {trial, index}[], trials:
 - `title` は数えた全部の試行で本当になる言い方。起きた試行と違えば言い直し、それでも合わない試行は `members` から外す。`members` は初回の指摘。ほかの見直した試行は `rechecks` に試行番号・判定・根拠・理由を残す。判定は 比較の `recheck.json` と同じ 4 通り。`trials` と `k` は見直しで起きたと分かった回も含む。`n` は場面未到達（`not_reached`）と不明（`unknown`）を除いた数。見直しの呼び出しに失敗したら割合を出さず、再試行を求める。
 - 手間・疲れ（`burdens`）も、まとまりと同じ見直しと題の言い直しを通す（同じ呼び出しの中で聞く）。1 回分の 1 日の並びから挙がっただけなので、その回でも起きたかから聞き、起きた回は全部 `rechecks` の `result: "occurred"` で決める。`title`・`text`・`ask` は、記録と違えば直したもの。1 回だけの Run でも見直す。
 - 記録から規則で拾った課題（`recorded`）も、同じ見直しと題の言い直しを通す（同じ呼び出しの中で聞く）。規則が拾った回も、拾わなかった回も `rechecks` で決める。同じ形の物をはじめから書いた課題は、どれが同じ形かを見直しで挙がった手で決め、回数と時間は規則で数え直す。`recorded` の無い前の判定は、これまでどおり規則の結果をそのまま使う。
+- `wrote` は、書いた時間で大きさを言う課題だけにある。回ごとに、その人の書いた物（`at`。記録の順に w1..）のうち、題が言う所の行と切れ目（`lines`）と、入れるかが読み方で分かれる所（`unsure`）。分はここに入れず、分析の段が、挙げられた所の字の割合だけを書いた時間から取って出す。`spots` が空なら、書くことを言わない題か、所を決められなかった回（記録に無い番号の答えも空にする）で、その回の分は数えない。規則が拾った回は、規則が数えた物の全部なので `wrote` が無い。`wrote` の無い前の判定は、これまでどおり挙がった手の全部で測る。
 - まとまりの `asks` は、見直しで直した聞くこと。記録に無い動きを前提にしていた時だけ付き、無ければ初めの指摘の `asks` を使う。画面の表示の指摘（`evidence.quotes`）は、引いた文の全部が同じ画面に出た試行を、AI の答えによらず起きた回に数える。
 - 見直しは、困る人（画面の課題を除く）に起きた回だけを起きた回とし、題が言うことを条件に分けて、条件ごとに、それを示す手か事実と記録の言葉を挙げさせる。言葉だけを読んで条件のとおりと言えないもの・示す行の無いもの・「した」と言う動きなのにそれをした手の無いもの（本人の知識や決まりに書いてあるだけのこと）は、題と違う所として扱う。違う所があれば題を言い直し、言い直した題も条件に分けて全部の試行と照らす。1 つでも示されない条件が残る試行は、AI が合うと答えていても数から外す。
 - AI（Pleiad の中のエージェント）の返事の中身は代役が作っているので、返事の中身から来た詰まりは `simulation_artifact` に分ける。
