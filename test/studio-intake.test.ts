@@ -129,7 +129,8 @@ test("始める → 止める → 続きから → 直す → 動かす。読み
   assert.ok(half.claims.length > 0 && half.claims.every((c: any) => half.read.includes(c.id.split(".")[0])));
   // 読んでいる間は、入れる・直す・もう 1 つ流すのどれも断る
   assert.equal((await send(name, "x.md", "x")).status, 409);
-  assert.equal((await post(`${p}/source`, { id: "s1", about: "other" })).status, 409);
+  const denied = await post(`${p}/source`, { id: "s1", about: "other" });
+  assert.deepEqual([denied.status, denied.body.error], [409, "資料を読み取っている途中"]);
   assert.equal((await post(`${p}/start`)).status, 409);
   await post(`/api/job/${job.id}/stop`);
   assert.equal((await jobEnds(job.id)).status, "stopped");
