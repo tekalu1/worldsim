@@ -195,8 +195,8 @@ function filesOf(trace: WorkTrace): FileTouch[] {
       f.content = [...shown].join(" / ").slice(0, DOC_CHARS);
     }
   }
-  // 1 人が見ただけの画面は、人をまたいだ仕事に関わらない。
-  return [...files.values()].filter(f => f.kind === "file" || new Set(f.touches.map(t => t.actor)).size > 1);
+  // 1 人しか開いていない画面にも、ほかの人が守る決まりが書いてあることがある。
+  return [...files.values()].filter(f => f.kind === "file" || new Set(f.touches.map(t => t.actor)).size > 1 || f.content);
 }
 
 function signalsOf(input: WorkTrace, all: FlowMessage[], files: FileTouch[]): FlowSignal[] {
