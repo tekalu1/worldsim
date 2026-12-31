@@ -377,11 +377,18 @@ function renderFoot() {
   if (sending) h = readFoot(v);
   f.hidden = !h;
   // 課題の一覧では、一覧の高さを使わない所へ。広ければ道の行の右、次にすることがある時と狭い時は一番下の行
-  const list = !!h && !on() && stepNow() === 'list', act = /data-k="main"|is-making/.test(h), top = list && !act && innerWidth >= 1240;
+  const list = !!h && !on() && stepNow() === 'list', act = /data-k="main"|is-making/.test(h);
+  let top = list && !act;
   f.classList.toggle('top', top);
-  f.classList.toggle('bar', list && !top && !(small() && /data-k="main"/.test(h)));
+  f.classList.toggle('bar', false);
   const main = () => f.querySelector('[data-k="main"]'), was = main() && main().dataset.act;
   put(f, h);
+  if (top) {
+    const path = $('wHead').querySelector('.path'), need = f.getBoundingClientRect().width, right = parseFloat(getComputedStyle(f).right) || 0;
+    top = !path || need <= innerWidth - path.getBoundingClientRect().right - right - 8;
+    f.classList.toggle('top', top);
+  }
+  f.classList.toggle('bar', list && !top && !(small() && /data-k="main"/.test(h)));
   // 帯が入り切らない幅でも、見ている 1 日と、足している 1 日は見えるようにする
   const band = f.querySelector('.is-making') || f.querySelector('.dy[aria-pressed="true"]'), at = band ? (band.dataset.day || '+') + '/' + f.querySelectorAll('.dy').length : '';
   if (band && f._band !== at) { const box = band.parentElement; box.scrollTop = band.offsetTop - box.offsetTop; }
@@ -526,7 +533,7 @@ const hitsRedo = (x) => (x.paths || []).some((p) => V.redo.includes(p));
 function clockSelect(f, k) {
   const now = parseTc(f.value), list = new Set([now]), m = placeModel();
   for (let t = Math.ceil((now - 3 * HOUR) / (15 * MIN)) * 15 * MIN; t <= now + 3 * HOUR; t += 15 * MIN) if (t >= 0 && t < 24 * HOUR && fits(f.path, t, m)) list.add(t);
-  return '<span class="sel-wrap clk">' + ic('k-effort') + '<select data-k="' + k + '" data-fix="' + esc(f.path) + '" aria-label="' + esc(f.label) + '">' + [...list].sort((a, b) => a - b).map((t) => '<option value="' + fmtM(t) + '"' + (t === now ? ' selected' : '') + '>' + fmtM(t) + '</option>').join('') + '</select>' + ic('i-chev') + '</span>';
+  return '<span class="sel-wrap clk">' + ic('k-effort') + '<select data-k="' + k + '" data-fix="' + esc(f.path) + '" aria-label="' + esc(f.label) + '"' + (running() ? ' disabled' : '') + '>' + [...list].sort((a, b) => a - b).map((t) => '<option value="' + fmtM(t) + '"' + (t === now ? ' selected' : '') + '>' + fmtM(t) + '</option>').join('') + '</select>' + ic('i-chev') + '</span>';
 }
 /** 1 日の外に出る時刻は、選べる中に入れない */
 function fits(p, t, m) {
@@ -536,7 +543,7 @@ function fits(p, t, m) {
   return t >= m.from && t < m.to;
 }
 function clipHtml(x, i, style, extra) {
-  return '<button type="button" class="clip ' + (x.mark || 'n') + off(x.mark) + (hitsRedo(x) ? ' redo' : '') + '" data-k="c-' + esc(x.key || x.id) + '" data-say="' + esc(x.id) + '" data-paths="' + esc((x.paths || []).join(' ')) + '" aria-current="' + isSel(x.id) + '" style="--i:' + i + ';' + style + '" title="' + esc((x.when ? x.when + ' ' : '') + x.label) + '">' + (x.mark ? mk(x.mark) : '') + (x.icon ? si(x.icon, 'k') : '') + '<span class="lbl">' + (x.when ? '<span class="tnum">' + x.when + '</span> ' : '') + esc(x.label) + '</span>' + (extra || '') + '</button>';
+  return '<button type="button"' + (running() ? ' disabled' : '') + ' class="clip ' + (x.mark || 'n') + off(x.mark) + (hitsRedo(x) ? ' redo' : '') + '" data-k="c-' + esc(x.key || x.id) + '" data-say="' + esc(x.id) + '" data-paths="' + esc((x.paths || []).join(' ')) + '" aria-current="' + isSel(x.id) + '" style="--i:' + i + ';' + style + '" title="' + esc((x.when ? x.when + ' ' : '') + x.label) + '">' + (x.mark ? mk(x.mark) : '') + (x.icon ? si(x.icon, 'k') : '') + '<span class="lbl">' + (x.when ? '<span class="tnum">' + x.when + '</span> ' : '') + esc(x.label) + '</span>' + (extra || '') + '</button>';
 }
 const CLIP = 40, TAIL = 150; // 1 段の高さと、終わりの時刻の後ろに残す幅（最後の連絡の名前が入る）
 function renderPlace(m) {
@@ -544,8 +551,8 @@ function renderPlace(m) {
   const x = (t) => ((t - m.from) / (m.to - m.from)) * axis;
   const fixes = m.fixes.map((f) => {
     const ok = f.by === 'person', mark = markOf(D.place.basis[f.path]);
-    return '<div class="fix" data-hit="' + esc(f.touches.join(' ')) + '">' + mk(mark) + '<button type="button" class="nm" data-k="fn-' + esc(f.path) + '" data-say="item:' + esc(f.path) + '" title="' + esc(f.label) + '">' + esc(f.label) + '</button>' + clockSelect(f, 'fs-' + f.path) +
-      '<button type="button" class="ib" data-k="ok-' + esc(f.path) + '" data-ok="' + esc(f.path) + '" title="合っている" aria-pressed="' + ok + '"' + (ok ? ' aria-disabled="true"' : '') + '>' + ic('i-check') + '</button></div>';
+    return '<div class="fix" data-hit="' + esc(f.touches.join(' ')) + '">' + mk(mark) + '<button type="button" class="nm" data-k="fn-' + esc(f.path) + '" data-say="item:' + esc(f.path) + '" title="' + esc(f.label) + '"' + (running() ? ' disabled' : '') + '>' + esc(f.label) + '</button>' + clockSelect(f, 'fs-' + f.path) +
+      '<button type="button" class="ib" data-k="ok-' + esc(f.path) + '" data-ok="' + esc(f.path) + '" title="合っている" aria-pressed="' + ok + '"' + (ok ? ' aria-disabled="true"' : '') + (running() ? ' disabled' : '') + '>' + ic('i-check') + '</button></div>';
   }).join('');
   let n = 0, y = 28 + 6;
   const mid = new Map();
@@ -561,7 +568,7 @@ function renderPlace(m) {
     // 狭い画面では、時刻の無い仕事を軸の横ではなく上に置く
     const jobsH = 8 + CLIP * l.jobs.length, laneH = 8 + CLIP * Math.max(ends.length, 1), h = narrow ? jobsH + laneH : Math.max(jobsH, laneH), top = narrow ? jobsH : 0;
     mid.set(l.a.id, { y: y + top, h: h - top, clips }); y += h + 6;
-    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button" class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(nameTip(l.a) + roleSuffix(l.a.role)) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + wasHtml(l.a) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
+    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button"' + (running() ? ' disabled' : '') + ' class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(nameTip(l.a) + roleSuffix(l.a.role)) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + wasHtml(l.a) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
       '<div class="p-body"><div class="p-jobs">' + l.jobs.map((j) => clipHtml(j, n++, '')).join('') + '</div>' +
       '<div class="lane" style="width:' + (axis + TAIL) + 'px"><div class="ax" style="width:' + axis + 'px">' + gridHtml(m.from, m.to, axis) + '</div>' + clips.map((c) => clipHtml(c, n++, 'left:' + c.left.toFixed(1) + 'px;top:' + (7 + c.k * CLIP) + 'px')).join('') + '</div></div></div>';
   }).join('');
@@ -591,7 +598,7 @@ function quote(name, f) {
 const pane = (mark, inner) => '<div class="pane"><div class="lab">' + mk(mark) + MARK[mark][1] + '</div>' + inner + '</div>';
 const quotesPane = (list) => (list.length ? '<div class="pane src"><div class="lab">元の文</div>' + list.map((f) => quote(state.intake, { ...srcById(f.source), ...f })).join('') + '</div>' : '');
 const whyLine = (t) => (t ? '<div class="whyl">' + si('k-think', '') + '<span>' + esc(t) + '</span></div>' : '');
-const textForm = (attr, label, value) => '<form class="txt" ' + attr + '><input data-k="dv" type="text" aria-label="' + esc(label) + '" value="' + esc(value) + '"><button type="submit" class="btn" data-k="dsv">' + ic('i-check') + '決める</button></form>';
+const textForm = (attr, label, value) => '<form class="txt" ' + attr + '><input data-k="dv" type="text" aria-label="' + esc(label) + '" value="' + esc(value) + '"' + (running() ? ' disabled' : '') + '><button type="submit" class="btn" data-k="dsv"' + (running() ? ' disabled' : '') + '>' + ic('i-check') + '決める</button></form>';
 const undoBtn = (attr) => '<button type="button" class="btn" data-k="dun" ' + attr + '>' + ic('i-runs') + '元に戻す</button>';
 const lineOf = (e) => fmtM(e.t) + ' ' + e.label;
 /** 開いている物の、印・題・中身 */
@@ -616,8 +623,8 @@ function detail(id) {
   const said = quotes.filter((q, i) => !quotes.some((o, k) => k !== i && o.source === q.source && o.quote.includes(q.quote) && (o.quote !== q.quote || k < i)));
   const actor = goal && D.place.world.actors[Number(goal[1])], one = who && D.place.world.actors[Number(who[1])];
   const edits = paths.filter((p) => basis[p].status !== 'fact' || basis[p].by === 'person').map((p) => {
-    const m = markOf(basis[p]), f = fixOf(p), was = V.before[p], ok = m === 'g' ? '<button type="button" class="btn" data-k="dok-' + esc(p) + '" data-ok="' + esc(p) + '">' + ic('i-check') + '合っている</button>' : '';
-    return '<div class="edit"><div class="lab">' + mk(m) + MARK[m][1] + (f ? '（時刻）' : '') + '</div>' + (m === 'g' ? whyLine(basis[p].why) : '') + (f ? '<span class="rowf">' + clockSelect(f, 'ds-' + p) + ok + '</span>' : actor ? textForm('data-value="' + esc(p) + '"', actor.name + 'の仕事', actor.goal) + ok : ok) + (was !== undefined ? undoBtn('data-unvalue="' + esc(p) + '"') : '') + '</div>';
+    const m = markOf(basis[p]), f = fixOf(p), was = V.before[p], ok = m === 'g' ? '<button type="button" class="btn" data-k="dok-' + esc(p) + '" data-ok="' + esc(p) + '"' + (running() ? ' disabled' : '') + '>' + ic('i-check') + '合っている</button>' : '';
+    return '<div class="edit"><div class="lab">' + mk(m) + MARK[m][1] + (f ? '（時刻）' : '') + '</div>' + (m === 'g' ? whyLine(basis[p].why) : '') + (f ? '<span class="rowf">' + clockSelect(f, 'ds-' + p) + ok + '</span>' : actor ? textForm('data-value="' + esc(p) + '"', actor.name + 'の仕事', actor.goal) + ok : ok) + (was !== undefined ? undoBtn('data-unvalue="' + esc(p) + '"' + (running() ? ' disabled' : '')) : '') + '</div>';
   }).join('');
   const text = ev ? lineOf(ev) : one ? nameTip(one) + roleSuffix(one.role) : all ? all.label : fixOf(key) ? fixOf(key).label + ' ' + fixOf(key).value : b.text;
   const file = /^services\.(.+)\.files\[(\d+)\]$/.exec(key), content = ev ? ev.body : file ? D.place.world.infrastructure.services[file[1]].files[Number(file[2])].content : '';
@@ -790,8 +797,16 @@ async function edit(what, body) {
     D = d; yaml = null; state.jobMsg = null;
     if (d.claim && state.sel.studio) state.sel.studio = { kind: 'intake', id: 'claim:' + d.claim };
     await kit.loadIndex();
-  } catch (e) { fail(e); }
+  } catch (e) {
+    fail(e);
+    if (e && e.status === 409) {
+      await load(state.intake).catch(() => {});
+      for (const id of ['wFix', 'wPlace', 'wUnk']) if ($(id)) $(id)._h = null;
+      if ($('drBody')) $('drBody')._own = null;
+    }
+  }
   redraw();
+  watchOther();
 }
 const valueAt = (p) => { const f = D.place.fixes.find((x) => x.path === p), g = /^actors\[(\d+)\]\.goal$/.exec(p); return f ? fmtM(parseTc(f.value)) : g ? D.place.world.actors[Number(g[1])].goal : undefined; };
 function setValue(p, value, undo) {
@@ -826,7 +841,7 @@ function onClick(e) {
   else if (d.other) edit('source', { id: d.other, about: srcById(d.other).about === 'other' ? 'own' : 'other' });
   else if (d.src) { V.src = d.src; V.tab = 'say'; V.mark = 'all'; redraw(); focusOn('i-' + d.src); }
   else if (d.tile) { V.src = V.src === d.tile ? null : d.tile; redraw(); }
-  else if (d.ok) edit('confirm', { path: d.ok });
+  else if (d.ok) { if (!running()) edit('confirm', { path: d.ok }); }
   else if (d.unclaim) edit('claim', { id: d.unclaim, text: D.claims.find((c) => c.id === d.unclaim).was });
   else if (d.unvalue) setValue(d.unvalue, V.before[d.unvalue], true);
   else if (d.say) pick(d.say);
@@ -842,10 +857,10 @@ $('drBody').addEventListener('input', (e) => { if (e.target.dataset.find !== und
 $('drBody').addEventListener('submit', (e) => {
   const f = e.target, v = f.querySelector('input').value.trim();
   e.preventDefault();
-  if (!v) return;
+  if (!v || running()) return;
   if (f.dataset.claim) edit('claim', { id: f.dataset.claim, text: v }).then(() => focusOn('dsv')); else if (f.dataset.value) setValue(f.dataset.value, v);
 });
-const onFix = (e) => { if (e.target.dataset.fix) setValue(e.target.dataset.fix, e.target.value); };
+const onFix = (e) => { if (e.target.dataset.fix && !running()) setValue(e.target.dataset.fix, e.target.value); };
 $('viewIntake').addEventListener('change', onFix); $('drBody').addEventListener('change', onFix);
 const hitFrom = (e) => { const f = e.target.closest('.fix'); hit(f ? f.dataset.hit.split(' ') : []); };
 $('wBody').addEventListener('focusin', hitFrom); $('wBody').addEventListener('mouseover', hitFrom);
