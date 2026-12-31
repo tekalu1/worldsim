@@ -1029,7 +1029,7 @@ test("analyze に決まりの文書を渡すと、迷いを課題と digest.md �
     assert.deepEqual(kinds(first), ["doubt", "gap"]);
     assert.deepEqual(first.issues!.issues.map((i) => i.weight), [1, 0], "書き出す課題も、並びと同じ順の値を持つ");
     const digest = fs.readFileSync(path.join(run, "digest.md"), "utf8");
-    assert.match(digest, /## 課題（1 回あたりに失う分の多い順、2 件）/);
+    assert.match(digest, /## つまずき（1 回あたりに失う分の多い順、2 件）/);
     assert.match(digest, /高橋の返事が来るまで、佐藤の仕事が止まる — 1 回中 1 回（行き違い、\d 時間/);
     assert.match(digest, /「課長の了承」が、2 通りに読める — この試行では誰も通らなかった（迷い、2 通り）/);
     assert.match(digest, /- 聞く（課長）: 外出中の了承は、誰が代わりますか/);

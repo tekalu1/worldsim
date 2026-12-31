@@ -284,8 +284,8 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     return "";
   };
   const open = issues.filter((i) => !i.folded), folded = issues.filter((i) => i.folded);
-  L.push(`## 課題（1 回あたりに失う分の多い順、${open.length} 件）`);
-  if (!open.length) L.push("", "課題は見つかりませんでした。");
+  L.push(`## つまずき（1 回あたりに失う分の多い順、${open.length} 件）`);
+  if (!open.length) L.push("", "つまずきは見つかりませんでした。");
   for (const i of open) {
     const c = a.clusters.find((x) => x.id === i.cluster);
     const size = i.size.unit === "trials" ? "" : sizeText(i.size, i.n); // 起きた回は、題の後にもう書いてある
@@ -319,7 +319,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
   const artifacts = a.clusters.filter((c) => c.cause === "simulation_artifact");
   if (artifacts.length) {
     L.push("");
-    L.push(`## 模擬の都合で起きたもの（課題の数に入れない、${artifacts.length} まとまり）`);
+    L.push(`## 模擬の都合で起きたもの（つまずきの数に入れない、${artifacts.length} まとまり）`);
     L.push("");
     for (const c of artifacts) L.push(`- ${c.id}. ${text(c.title)} — ${occurrenceText(c, unit)}`);
   }
@@ -340,7 +340,7 @@ export function renderRunDigest(runLabel: string, a: RunAnalysis, j: RunJudgemen
     L.push("");
     L.push("## 自動テスト");
     L.push("");
-    L.push(`> ${a.specs.convention}（テストにする基準: ソフトの側の課題で、起きた回が ${a.specs.min_k} 回以上）`);
+    L.push(`> ${a.specs.convention}（テストにする基準: ソフトの側のつまずきで、起きた回が ${a.specs.min_k} 回以上）`);
     L.push("");
     if (!a.specs.specs.length) L.push("基準に合う摩擦がありませんでした。");
     for (const s of a.specs.specs) {

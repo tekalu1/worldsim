@@ -241,7 +241,7 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
       }).join("\n");
     const intro = "A と B の摩擦を突き合わせる。";
     const r = await askJson(llm, { actorId: "compare", system: MATCH_SYSTEM, prompt: `${intro}\n\n## A\n${list("a", restA)}\n\n## B\n${list("b", restB)}` }, result => { cost += result.costUsd; });
-    if (r.error) throw new CompareError("課題の照合に失敗: " + r.error);
+    if (r.error) throw new CompareError("つまずきの照合に失敗: " + r.error);
     try {
       const raw = extractJson(r.text) as { pairs?: unknown[] };
       if (!Array.isArray(raw.pairs)) throw new Error();
@@ -255,7 +255,7 @@ export async function matchClusters(a: Cluster[], b: Cluster[], llm: LlmProvider
         decisions.push({ a: ia, b: ib, by: "llm", reason: `LLM: ${why ? String(why) : "同じ原因と判定（理由なし）"}` });
       }
     } catch {
-      throw new CompareError("課題の照合結果が読めません");
+      throw new CompareError("つまずきの照合結果が読めません");
     }
   }
   return { pairs: decisions.map((d) => [d.a, d.b]), method: usedLlm ? "llm" : "cause", cost, decisions, groups };
@@ -363,7 +363,7 @@ export async function compareStores(aStore: RecordStore, bStore: RecordStore, o:
   // 模擬の都合で起きたものは、課題として数えない
   const issues = (r: RunAnalysis) => r.clusters.filter((c) => c.cause !== "simulation_artifact");
   if (o.target !== undefined && !issues(A).some((c) => c.id === o.target))
-    throw new CompareError(`A に指定した課題 ${o.target} がありません`);
+    throw new CompareError(`A に指定したつまずき ${o.target} がありません`);
   const requested = o.match ?? "llm";
   const llm = requested === "llm" ? o.llm() : null;
   if (o.target !== undefined && !llm) throw new CompareError("--target には AI による見直しが必要です");
@@ -672,7 +672,7 @@ export function decide({ frictions, goals, metrics, recheck, target }: Pick<Comp
   const result: CompareResult["decision"]["result"] = badMain.length ? "no" : appeared.length || gone.length || badNumbers.length || !checked || suspects.length ? "check" : good.length ? "yes" : "unknown";
   const head = {
     no: "入れ替えないでください。悪くなった所があります。",
-    check: appeared.length ? "入れ替える前に、新しく起きた課題を確かめてください。" : gone.length ? "入れ替える前に、仕事の進み具合を確かめてください。" : !checked ? "まだ決められません。課題の見直しが完了していません。" : good.length ? "入れ替える前に確かめてください。良くなった所はありますが、悪くなったかもしれない所があります。" : "まだ決められません。悪くなったかもしれない所があります。",
+    check: appeared.length ? "入れ替える前に、新しく起きたつまずきを確かめてください。" : gone.length ? "入れ替える前に、仕事の進み具合を確かめてください。" : !checked ? "まだ決められません。つまずきの見直しが完了していません。" : good.length ? "入れ替える前に確かめてください。良くなった所はありますが、悪くなったかもしれない所があります。" : "まだ決められません。悪くなったかもしれない所があります。",
     yes: "入れ替えてよいです。良くなった所があり、悪くなったと言える所はありません。",
     unknown: "差があるとは言えません。良くなったとも悪くなったとも言えません。",
   }[result] + (result === "check" ? appeared[0]?.scene_new?.note ?? "" : "");
@@ -681,7 +681,7 @@ export function decide({ frictions, goals, metrics, recheck, target }: Pick<Comp
   return {
     result,
     text: [
-      selected ? `指定課題${issue(selected)}は「${STATUS_LABEL[selected.status]}」。` : "",
+      selected ? `指定したつまずき${issue(selected)}は「${STATUS_LABEL[selected.status]}」。` : "",
       head,
       gone.length ? `${STATUS_LABEL.scene_gone} ${joined(row("", gone.map(titleOf)))}。${gone[0].scene_gone!.note}` : "",
     ].join(""),
@@ -704,9 +704,9 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   L.push("");
   L.push(`# 比較 — A: ${r.a}（${a.scenario}、${r.trials.a} 回） → B: ${r.b}（${b.scenario}、${r.trials.b} 回）`);
   L.push("");
-  L.push("## 課題");
+  L.push("## つまずき");
   L.push("");
-  L.push("| 判定 | 課題 | 分類 | A で起きた回 | B で起きた回 | 起きた割合の変化 | 言い切るには |");
+  L.push("| 判定 | つまずき | 分類 | A で起きた回 | B で起きた回 | 起きた割合の変化 | 言い切るには |");
   L.push("|---|---|---|---|---|---|---|");
   for (const f of r.frictions) {
     const c = f.counts;
@@ -714,7 +714,7 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
     const never = c && !c.a.k && !c.b.k ? "（見直しでは一度も確かめられなかった）" : "";
     L.push(`| ${STATUS_LABEL[f.status]}${never} | ${cell(titleOf(f))} | ${causeText((f.a ?? f.b)!.cause)} | ${count("a")} | ${count("b")} | ${rateDeltaText(f.rate_change, f.counts)} | ${moreText(f.more_runs) || "-"} |`);
   }
-  if (!r.frictions.length) L.push("| - | 課題は挙がらなかった | - | - | - | - | - |");
+  if (!r.frictions.length) L.push("| - | つまずきは見つからなかった | - | - | - | - | - |");
   L.push("");
   L.push("## 目標");
   L.push("");
@@ -744,17 +744,17 @@ export function renderCompare(r: CompareResult, a: RunAggregate, b: RunAggregate
   L.push("");
   L.push(
     r.recheck
-      ? `- 課題は、A か B で挙がったものを 1 件ずつ、各試行の判定を使い、足りない分を見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。判定の計算では、通常は場面まで進んだ回数を分母にする（表の回数は、流した全部の回が分母）。B が未到達だけなら不明を除く全回でも検定する。分母が異なる検定は補正に含める。`
-      : "- 課題は見直していない（AI を使わない指定）。評価役の一覧の突き合わせだけでは、挙げ忘れと解消を区別できないので、判定を出さない。",
+      ? `- つまずきは、A か B で挙がったものを 1 件ずつ、各試行の判定を使い、足りない分を見直した（${r.recheck.model}、${r.recheck.calls} 回、$${r.recheck.cost_usd}。見直し役には A か B かを伝えない）。判定の計算では、通常は場面まで進んだ回数を分母にする（表の回数は、流した全部の回が分母）。B が未到達だけなら不明を除く全回でも検定する。分母が異なる検定は補正に含める。`
+      : "- つまずきは見直していない（AI を使わない指定）。評価役の一覧の突き合わせだけでは、挙げ忘れと解消を区別できないので、判定を出さない。",
   );
-  if (r.target) L.push(`- 指定課題 ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);
+  if (r.target) L.push(`- 指定したつまずき ${r.target} は Fisher の正確な検定で単独判定（基準 ${Q_RATES}）。追加回数も同じ基準で計算する。以下の補正は残りの項目だけに適用する。`);
   L.push(`- 「差がある」は、割合は Fisher の正確な検定、数は順位の和の並べ替え検定で、まとめて比べる分を補正して決める（偶然の差を差と言う割合は、合わせて ${Math.round((Q_RATES + Q_NUMBERS) * 100)}% 以下）。`);
   if (r.burden) L.push("- 手間と疲れは、渡された物の全部・人の 1 日の並び・数えた量を AI に見せ、A と B の並べ方を入れ替えて同じ回数ずつ聞く。入れ替えても同じ答えのときだけ、重い・同じと言う。渡された物が全く同じなら聞かない。渡した中身を引いていない理由は捨てる。");
   L.push(`- 「言い切るには」は、今の割合のまま起き続けるとして、${Math.round(POWER * 100)}% の確からしさで差を言える回数。`);
   const merged = r.frictions.filter((f) => f.match);
   if (merged.length) {
     L.push("");
-    L.push(`A と B の一覧で同じ課題としてまとめた組（突き合わせ: ${r.match.method}${r.match.model ? ` / ${r.match.model}` : ""}）:`);
+    L.push(`A と B の一覧で同じつまずきとしてまとめた組（突き合わせ: ${r.match.method}${r.match.model ? ` / ${r.match.model}` : ""}）:`);
     for (const f of merged) L.push(`- ${f.a!.id} ${cell(f.a!.title)} ＝ ${f.b!.id} ${cell(f.b!.title)}（${f.match!.by}: ${cell(f.match!.reason)}）`);
   }
   L.push("");

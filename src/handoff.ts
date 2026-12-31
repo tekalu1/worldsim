@@ -160,7 +160,7 @@ export function writeHandoffs(runDirIn: string, opts: { log?: (m: string) => voi
     "",
     ...(packages.length
       ? packages.map((p) => `- [${p.id}: ${p.title.replace(/\s+/g, " ")}](${p.id}/handoff.md) — ${p.n} 回中 ${p.k} 回・${p.kind === "app" ? "アプリ" : "人と仕事の流れ"}・自動テスト${p.test ? "あり" : "なし"}`)
-      : ["渡す課題はありません。"]),
+      : ["渡すつまずきはありません。"]),
     "",
   ].join("\n");
   fs.writeFileSync(path.join(outDir, "index.md"), index);

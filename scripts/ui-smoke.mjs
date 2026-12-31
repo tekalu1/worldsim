@@ -124,7 +124,7 @@ async function pass(theme) {
     // ---------- Analyze（課題が入る前の分析。課題の画面は passIssues） ----------
     await page.click('#modeSeg [data-mode="analyze"]');
     await page.waitForSelector('#anBody [data-act="analyze"]');
-    check("Analyze: 課題の入っていない分析では、課題が無いと言わず、分析し直すボタンを出す", !(await text("#anBody")).includes("課題は挙がらなかった"));
+    check("Analyze: 課題の入っていない分析では、課題が無いと言わず、分析し直すボタンを出す", !(await text("#anBody")).includes("つまずきは見つからなかった"));
 
     // ---------- Compare ----------
     await page.click('#modeSeg [data-mode="compare"]');
@@ -771,10 +771,10 @@ async function passDays(theme) {
     const after = await bands();
     check("上限で止まった 1 日だけに、止まった時刻が出る", after.length === 3 && after[0] === "終わった" && /^\d\d:\d\d で止まった/.test(after[1]) && after[2] === "終わった", JSON.stringify(after));
     check("道にも、何日のうち何日が止まったかが出る", (await key("t-run").innerText()).includes("1 / 3"), await key("t-run").innerText());
-    eq("動き終わると、続けて課題を探し、進みと「止める」が出る", [(await page.locator("#wFoot .acts").innerText()).includes("課題を探している"), await count("#wFoot .acts .prog:not(.build)"), await main("止める").count()], [true, 1, 1]);
+    eq("動き終わると、続けて課題を探し、進みと「止める」が出る", [(await page.locator("#wFoot .acts").innerText()).includes("つまずきを探している"), await count("#wFoot .acts .prog:not(.build)"), await main("止める").count()], [true, 1, 1]);
     await shot("finding");
     await press("止める");
-    await main("課題を探す").waitFor({ timeout: 60000 });
+    await main("つまずきを探す").waitFor({ timeout: 60000 });
     eq("探すのを止めると、AI の呼び出しが残らず、もう一度探せる", [ai.waiting(), await here(), await bands()], [0, "run", after]);
     await key("d-2").click();
     await page.waitForSelector("#tlBody .unsent");
@@ -785,12 +785,12 @@ async function passDays(theme) {
     await page.waitForSelector("#wFoot .dy.is-before");
     await page.waitForSelector("#wFoot [data-act=find]");
     await runSlot("動かしていない日が残っていて");
-    eq("課題を探すは灰色で Run と並ぶ", await page.locator("#wFoot .acts > .btn[data-act=find]").innerText(), "課題を探す");
+    eq("課題を探すは灰色で Run と並ぶ", await page.locator("#wFoot .acts > .btn[data-act=find]").innerText(), "つまずきを探す");
     await page.unroute("**/api/intake/uketsuke");
     await page.reload();
-    await main("課題を探す").waitFor();
+    await main("つまずきを探す").waitFor();
     ai.release();
-    await press("課題を探す");
+    await press("つまずきを探す");
     await done();
     eq("見つけ終えると一覧が開き、青いボタンは残らない", [await here(), await count('#wFoot [data-k="main"]')], ["list", 0]);
     eq("違う 1 日を 1 回ずつ動かした数は「日」で言う", await page.locator("#ctxName .ctx-n").innerText(), "（3 日）");
@@ -855,7 +855,7 @@ async function passDays(theme) {
     await page.reload();
     await page.waitForSelector("#wFoot .dy");
     await page.waitForTimeout(400);
-    eq("探している途中で開き直しても、前の一覧ではなくその Run に戻り、止められる", [await page.evaluate(() => window.__studio.state.runId), await here(), (await page.locator("#wFoot .acts").innerText()).includes("課題を探している"), await main("止める").count()], [finding, "run", true, 1]);
+    eq("探している途中で開き直しても、前の一覧ではなくその Run に戻り、止められる", [await page.evaluate(() => window.__studio.state.runId), await here(), (await page.locator("#wFoot .acts").innerText()).includes("つまずきを探している"), await main("止める").count()], [finding, "run", true, 1]);
     await shot("reopened");
     ai.release();
     await done();
@@ -1050,7 +1050,7 @@ async function passIntake(theme) {
     for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
     await page.waitForTimeout(SWAP);
     await main("止める").click();
-    await main("課題を探す").waitFor({ timeout: 60000 });
+    await main("つまずきを探す").waitFor({ timeout: 60000 });
     await page.waitForSelector("#tlBody .clip");
     eq("最後まで動くと、帯が伸び切り、連絡が全部届いた形になる", [await band(), await count("#wFoot .dy .mt.in"), await count("#tlBody .gone")], ["終わった", 2, 0]);
     // 上限で止まった 1 日。記録の終わり方だけを、上限で止まった形にする
@@ -1068,14 +1068,14 @@ async function passIntake(theme) {
     await shot("cut");
     for (const f of [meta5, mets5]) fs.writeFileSync(f.file, f.was);
     ai.allow.judge = 0;
-    await main("課題を探す").focus();
+    await main("つまずきを探す").focus();
     await page.keyboard.press("Enter");
     await page.waitForSelector("#wFoot .acts .prog");
     ai.release();
     await page.waitForSelector("#anBody [data-is]", { timeout: 60000 });
     await page.waitForFunction(() => !document.querySelector("#wFoot .prog"));
     eq("見つけ終えると、続けて課題の一覧が開く", [await road(), (await count("#anBody .fr-row.is")) > 0], ["src say place run list*", true]);
-    check("道の課題の数が、一覧の数と合う", (await key("t-list").getAttribute("aria-label")) === `課題 ${await count("#anBody .fr-row.is")}`, await key("t-list").getAttribute("aria-label"));
+    check("道の課題の数が、一覧の数と合う", (await key("t-list").getAttribute("aria-label")) === `つまずき ${await count("#anBody .fr-row.is")}`, await key("t-list").getAttribute("aria-label"));
     const kinds = await page.locator("#anBody .fr-row.is .or").evaluateAll((l) => l.map((e) => e.getAttribute("aria-label")));
     check("課題に、資料に書いてあった物と、動かして分かった物の印が付く", kinds.length === (await count("#anBody .fr-row.is")) && kinds.some((k) => k === "資料に" || k === "両方"), JSON.stringify(kinds));
     await page.locator('#anBody .fr-row.is:has([aria-label="資料に"], [aria-label="両方"])').first().click();

@@ -105,7 +105,7 @@ fetch("/api/info").then((r) => r.json()).then((info) => {
 function progress(side, p) {
   const line = p.type === "step" ? `${p.time} ${names[p.actor] ?? p.actor}: ${actionText(p.action)}${p.ok ? "" : "（うまくいかない）"}`
     : p.type === "goal_reached" ? `${p.time} 達成: ${p.goal}`
-    : p.type === "judging" ? "評価役が課題を調べています…"
+    : p.type === "judging" ? "評価役がつまずきを調べています…"
     : p.type === "trial_finished" ? "終わりました" : null;
   if (!line) return;
   const list = $(`#log-${side}`);

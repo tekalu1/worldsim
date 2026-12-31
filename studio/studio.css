@@ -1300,3 +1300,15 @@ button.j-row[aria-disabled="true"]{opacity:.45;cursor:default}
 #anBody[aria-busy="true"] .fr-row,.card:has(.sk),.item:has(.sk){cursor:default;pointer-events:none}
 @keyframes sk{from{opacity:.55}to{opacity:1}}
 @media (prefers-reduced-motion: reduce){.sk{animation:none}}
+
+@media (min-width: 1240px) and (max-width: 1279px){
+  .w-head .path button{padding:0 7px}
+}
+@media (max-width: 1059px){
+  .w-head .path button{padding:0 7px}
+  .acts .prog{flex:1 1 60px;width:auto;max-width:120px}
+}
+@media (max-width: 719px){
+  .jb+.acts .btn{padding:0 6px;gap:4px}
+  .jb+.acts .pill{padding:0 3px}
+}

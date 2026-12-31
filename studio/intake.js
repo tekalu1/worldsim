@@ -288,7 +288,7 @@ function renderHead(v, m) {
     ['say', 'i-eye', '言えること', D && D.claims.length ? D.claims.length : '', !!D && !draft() && (D.claims.length > 0 || D.state !== 'ready')],
     ['place', 'i-world', '職場を直す', '', !!D && (!!D.place || isLack())],
     ['run', 'i-runs', '1 日の動き', D ? runMark(run) : '', !!run],
-    ['list', 'k-find', '課題', list == null ? '' : list, list != null],
+    ['list', 'k-find', 'つまずき', list == null ? '' : list, list != null],
   ];
   put(h, '<div class="seg path" role="tablist">' + steps.map(([t, i, l, more, ok], x) => (x ? '<svg class="si nx" aria-hidden="true"><use href="#i-chev"/></svg>' : '') + '<button type="button" role="tab" data-k="t-' + t + '" data-wtab="' + t + '" aria-selected="' + (cur === t) + '" aria-label="' + l + (typeof more === 'number' ? ' ' + more : '') + '"' + (ok ? '' : ' disabled') + '>' + si(i, '') + '<span class="tx">' + l + '</span>' + (more === '' ? '' : '<span class="mo tnum">' + more + '</span>') + '</button>').join('') + '</div>' + (wait ? '<span class="meta" role="status">読み込み中…</span>' : '') + (chips ? '<span class="sp"></span>' + chips : ''));
 }
@@ -358,13 +358,13 @@ function nextHtml(run, days, step) {
   const live = runJob();
   if (live) return leftHtml(live) + mainBtn('i-stop', '止める', 'stop', !live.stopping, 'btn');
   const find = jobOf('analyze', run), p = find && find.progress;
-  if (find) return '<span class="g">' + si('k-find', '') + '課題を探している</span>' + barHtml(p ? p.done : 1, p ? p.total : 1, !p) + leftHtml(find) + mainBtn('i-stop', '止める', 'stop', !find.stopping, 'btn');
+  if (find) return '<span class="g">' + si('k-find', '') + 'つまずきを探している</span>' + barHtml(p ? p.done : 1, p ? p.total : 1, !p) + leftHtml(find) + mainBtn('i-stop', '止める', 'stop', !find.stopping, 'btn');
   const todo = days.some((x) => TODO.includes(x.state));
   let also = '';
   if (step !== 'place' || !todo) {
     // まだ動かしていない 1 日があるうちは、Run の場所を替えない
-    if (run && !found(run) && !run.stopped && days.some((x) => x.run === run && x.whole)) { if (!days.some((x) => x.state === 'before')) return mainBtn('k-find', '課題を探す', 'find', !busy()); also = '<button type="button" class="btn" data-k="find" data-act="find" aria-disabled="' + busy() + '">' + ic('k-find') + '課題を探す</button>'; }
-    if (!todo && found(run) && step !== 'place') return step === 'list' ? '' : mainBtn('k-find', '課題を見る', 'list', true);
+    if (run && !found(run) && !run.stopped && days.some((x) => x.run === run && x.whole)) { if (!days.some((x) => x.state === 'before')) return mainBtn('k-find', 'つまずきを探す', 'find', !busy()); also = '<button type="button" class="btn" data-k="find" data-act="find" aria-disabled="' + busy() + '">' + ic('k-find') + 'つまずきを探す</button>'; }
+    if (!todo && found(run) && step !== 'place') return step === 'list' ? '' : mainBtn('k-find', 'つまずきを見る', 'list', true);
   }
   const rv = run && kit.runCache.get(run.id), after = rv && rv.analysis && rv.analysis.wall_ms, ms = busy() || !after ? null : kit.usualWall(plan(days).days);
   return also + (ms ? '<span class="g tnum">' + si('i-wait', '', '目安の時間') + forText(ms + after) + '</span>' : '') +

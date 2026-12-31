@@ -32,20 +32,20 @@ const USAGE = `worldsim — World に Actor を置いて、シナリオどおり
       Checkpoint の世界を初期状態にして、その時刻から Scenario の残りのイベントで続ける（分岐）。--world は要らない（Checkpoint の World）。
       --scenario を省くと分岐元と同じ Scenario。別の Scenario なら、その時刻以降のイベントが流れる
   worldsim intake <資料のフォルダー> [--out <runs/run_id>] [--name <名前>] [--runs N] [--days N] [--add j7,j12] [--no-run] [--model sonnet] [--llm api|cli] [--concurrency 3] [--max-run-cost-usd x]
-      職場の資料（Markdown・テキスト・CSV・PDF・Word・Excel・メール・画像・文字起こし）から World・Scenario を作り、Docker なしで動かして、課題の一覧まで出す
+      職場の資料（Markdown・テキスト・CSV・PDF・Word・Excel・メール・画像・文字起こし）から World・Scenario を作り、Docker なしで動かして、つまずきの一覧まで出す
       → .worldsim/intake/<名前>/（world.yaml・scenario.yaml・言えることと根拠・送った記録）と runs/intake-<名前>/。--no-run は職場を作るだけ
       仕事の種類が多い資料は、いくつかの「1 日」に分けて動かす（--days で 1 日の数の上限。短い資料は 1、長い資料は 3）。残りは「まだ動かしていない仕事」として並べる
-      --add      まだ動かしていない仕事を選んで 1 日分を足し、その 1 日だけを動かして、前の Run の課題の一覧に合わせる
+      --add      まだ動かしていない仕事を選んで 1 日分を足し、その 1 日だけを動かして、前の Run のつまずきの一覧に合わせる
   worldsim analyze <runs/run_id> [--specs run|write|none] [--rejudge] [--min-k k] [--rules <決まりの文書>]… [--max-run-cost-usd x]
       Judge → 摩擦のまとまりと再現率 k/N → 再現した摩擦の自動テストを作り、直す前の版で失敗することを確かめる → analysis.json・digest.md
       1 試行のフォルダーを渡すと、規則の集計（metrics.json・digest.md）だけ作り直す
   worldsim handoff <runs/run_id>
-      課題ごとに、開発する AI・人に渡す包み（<run>/handoff/<課題>/handoff.md・handoff.json・画面の写真・自動テスト）を作る
-  worldsim verify <runs/run_id>/handoff/<課題> [--app <id>=<直したソースのフォルダー|git の版|版の名前>] [--env <id>:K=V] [--test-only]
+      つまずきごとに、開発する AI・人に渡す包み（<run>/handoff/<つまずき>/handoff.md・handoff.json・画面の写真・自動テスト）を作る
+  worldsim verify <runs/run_id>/handoff/<つまずき> [--app <id>=<直したソースのフォルダー|git の版|版の名前>] [--env <id>:K=V] [--test-only]
                [--world <world.yaml>] [--scenario <scenario.yaml>] [--runs N] [--max-cost-usd x] [--max-run-cost-usd x]
-      「この課題が直ったか」を確かめる（自動テスト → 同じシナリオの流し直し → 直す前との比較）。直っていれば終了コード 0
-  worldsim compare <runs/A> <runs/B> [--out <dir>] [--target <課題>] [--match cause|llm|title] [--max-run-cost-usd x]
-      2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、目標達成率、課題を見直した判定と回数）
+      「このつまずきが直ったか」を確かめる（自動テスト → 同じシナリオの流し直し → 直す前との比較）。直っていれば終了コード 0
+  worldsim compare <runs/A> <runs/B> [--out <dir>] [--target <つまずき>] [--match cause|llm|title] [--max-run-cost-usd x]
+      2 つの Run を比べる（完了時間の中央値・HTTP/JS エラー率・逸脱率・やり直し、目標達成率、つまずきを見直した判定と回数）
   worldsim doubts <決まりの文書…> [--out <dir>] [--top 10] [--llm api|cli] [--concurrency 3] [--max-run-cost-usd x]
       決まりの文書（Markdown・テキスト）から、人が判断に迷いそうな文を上から並べ、上位に理由・割れる場面・聞く相手と聞くことを付ける
       → doubts.json・doubts.md（--out を省くと runs/doubts-<文書の名前>/）
@@ -170,7 +170,7 @@ async function main(): Promise<number> {
   }
   if (cmd === "verify") {
     const dir = positionals[0];
-    if (!dir) return (console.error("包みのフォルダー <run>/handoff/<課題> が要る\n" + USAGE), 2);
+    if (!dir) return (console.error("包みのフォルダー <run>/handoff/<つまずき> が要る\n" + USAGE), 2);
     const apps: Record<string, string> = {};
     const env: Record<string, Record<string, string>> = {};
     for (const a of values.app ?? []) {
@@ -290,7 +290,7 @@ async function main(): Promise<number> {
     try {
       ran = await runDays({ world: made.world, baseDir: made.dir, scenario, more, days: run.map((d) => made.days.indexOf(d) + 1), append, outDir: out, runs: runs ?? 1, concurrency, llm, budget, paper: made.paper, analyze: true, signal: stop.signal });
     } catch (e) {
-      if (stop.signal.aborted) return (console.error(`止めた。課題は worldsim analyze ${out} --specs none で探せる`), 1);
+      if (stop.signal.aborted) return (console.error(`止めた。つまずきは worldsim analyze ${out} --specs none で探せる`), 1);
       throw e;
     }
     const a = ran.analysis;

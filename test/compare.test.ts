@@ -298,7 +298,7 @@ test("未到達 1 回から 5 回中 1 回でも確認候補に残し、冒頭�
   assert.equal(res.decision.result, "check");
   const suspects = res.decision.rows.find((r) => r.label === "言い切れないが確かめたい所")!;
   assert.deepEqual([suspects.items.map((x) => x.text), suspects.more], [["「課題 四」", "「課題 三」", "「課題 二」"], 1]);
-  const table = out.readText("compare.md")!.split("## 課題")[1].split("## 目標")[0];
+  const table = out.readText("compare.md")!.split("## つまずき")[1].split("## 目標")[0];
   for (const name of names) assert.ok(table.includes(`| 課題 ${name} |`));
 });
 
@@ -380,11 +380,11 @@ test("指定した課題だけは他の行の数にかかわらず判定し、�
   assert.equal(res.frictions[0].status, "resolved");
   assert.equal(res.frictions[0].p, 0.0179);
   assert.ok(res.frictions.slice(1).every((f) => f.status === "unclear"));
-  assert.match(out.readText("compare.md")!, /^\*\*指定課題「課題 乙」.*直った/);
+  assert.match(out.readText("compare.md")!, /^\*\*指定したつまずき「課題 乙」.*直った/);
   const small = await compare(before(1), after(1), [], "c2");
   assert.equal(small.res.frictions[0].more_runs, 3);
   assert.equal(small.res.frictions[1].more_runs, 4);
-  await assert.rejects(compare(before(1), after(1), [], "c9"), /指定した課題/);
+  await assert.rejects(compare(before(1), after(1), [], "c9"), /指定したつまずき/);
 });
 
 test("指定課題の模擬（各条件 2,000 組）", () => {

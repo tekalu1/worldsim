@@ -236,7 +236,7 @@ export function buildHandoff(input: HandoffInput): Handoff {
   if (members.some((m) => m.f.cause === "app_ux") && !members.some((m) => m.f.visual_check?.result === "human_reproducible"))
     unknowns.push("画面だけを見た確かめで「人でも起きる」と確かめられていない（模擬の道具の見え方が原因のこともある）");
   unknowns.push("使っている人は AI。人が同じように困るかは確かめていない");
-  unknowns.push("評価役の読み取りと、課題の分類は AI の推測を含む");
+  unknowns.push("評価役の読み取りと、つまずきの分類は AI の推測を含む");
 
   const world = rep?.t.world.name ?? "";
   const scenario = rep?.t.scenario.name ?? "";
@@ -255,7 +255,7 @@ export function buildHandoff(input: HandoffInput): Handoff {
     expected,
     done_when: {
       test: input.test,
-      recheck: "同じ世界・同じシナリオを直した版で流し直し、比較でこの課題が「直った」になる",
+      recheck: "同じ世界・同じシナリオを直した版で流し直し、比較でこのつまずきが「直った」になる",
     },
     unknowns,
     next: input.commands,
@@ -267,7 +267,7 @@ const ws = (s: string) => s.replace(/\s+/g, " ").trim();
 
 export function renderHandoff(h: Handoff): string {
   const L: string[] = [];
-  L.push(`# 課題 ${h.id}: ${ws(h.title)}`);
+  L.push(`# つまずき ${h.id}: ${ws(h.title)}`);
   L.push("");
   L.push(h.kind === "app" ? "- 直す対象: アプリ" : "- 直す対象: 人と仕事の流れ。アプリの直しとは限らない（決まり・手順書・役割の見直しで直すこともある）");
   L.push(`- 分類: ${h.category}（重さ ${h.severity}）`);
@@ -355,7 +355,7 @@ export type Verdict = "直った" | "減った" | "増えた" | "残っている
 export function verifyVerdict(o: { test: "passed" | "failed" | null; diff?: { status: string; scene_gone?: { note: string }; scene_new?: { note: string }; rate_change: number; counts?: { a: { k: number; reached: number }; b: { k: number; reached: number } }; more_runs?: number | null; a_members?: string[]; b?: { title: string }; match?: { reason: string } } | null }): { verdict: Verdict; reason: string } {
   const v = verdictOf(o);
   const b = o.test !== "failed" ? o.diff?.b : undefined;
-  if (b) v.reason += `。比較が同じ課題とみなしたのは、直した版の「${b.title}」${o.diff!.match ? `（根拠: ${o.diff!.match.reason}）` : ""}。中身が別の困りごとなら、この課題のことではない`;
+  if (b) v.reason += `。比較が同じつまずきとみなしたのは、直した版の「${b.title}」${o.diff!.match ? `（根拠: ${o.diff!.match.reason}）` : ""}。中身が別の困りごとなら、このつまずきのことではない`;
   const group = o.diff?.a_members;
   if (!group || group.length < 2) return v;
   const note = `（比較は ${group.join("・")} を同じ原因としてまとめて数えている）`;
@@ -382,14 +382,14 @@ function verdictOf(o: Parameters<typeof verifyVerdict>[0]): { verdict: Verdict; 
     if (after.k) return { verdict: "残っている", reason: `自動テストは通ったが、場面まで進んだ ${after.reached} 回中 ${after.k} 回で再発した` };
     return { verdict: "直った", reason: `自動テストが修正前に失敗し、修正後に通った。場面まで進んだ ${after.reached} 回で起きなかった` };
   }
-  if (!o.diff) return { verdict: "言えない", reason: "比較の結果に、この課題の行が無い" };
+  if (!o.diff) return { verdict: "言えない", reason: "比較の結果に、このつまずきの行が無い" };
   if (o.diff.status === "unclear" || o.diff.status === "unchecked") {
     const more = o.diff.more_runs;
     return { verdict: "言えない", reason: `差があるとは言えない${more == null ? "" : `（あと各 ${more} 回が目安）`}` };
   }
   const counts = o.diff.counts;
   if (counts && (!counts.a.reached || !counts.b.reached))
-    return { verdict: "言えない", reason: "片方で課題が起きうる場面まで進んだ回がない" };
+    return { verdict: "言えない", reason: "片方でつまずきが起きうる場面まで進んだ回がない" };
   if (o.diff.status === "resolved") {
     if (!counts || !counts.a.k || counts.b.k) return { verdict: "言えない", reason: "解消を裏付ける見直しの回数がない" };
     return { verdict: "直った", reason: "全試行の見直しで発生割合が下がり、直した版では一度も起きなかった" };
