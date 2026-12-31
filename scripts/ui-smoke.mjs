@@ -694,7 +694,7 @@ async function passDays(theme) {
     change(data.place);
     await route.fulfill({ response, json: data });
   });
-  const { ctx, page, errs } = await newPage(browser, srv6.url, { theme, width: 1280, height: 800,
+  const { ctx, page, errs, expectedAborts } = await newPage(browser, srv6.url, { theme, width: 1280, height: 800,
     before: (page) => changePlace(page, ({ paper }) => {
       const job = paper.jobs.find((j) => !j.day);
       for (let i = 1; i <= 6; i++) paper.jobs.push({ ...job, id: "j3" + i, name: "用件 " + i });
@@ -766,7 +766,7 @@ async function passDays(theme) {
     eq("これから届く連絡は名前と時刻があり、3 段以上でも人の行に重ならず、見出しと揃う", [upcoming[0].slice(-4), ...upcoming.slice(1)], [times.map((t) => [t, true, "追加の用件 " + t]), true, true, true]);
     await shot("running");
     delete ai.allow.other; ai.release(); ai.allow.judge = 0;
-    await page.waitForSelector("#wFoot .acts .prog", { timeout: 60000 });
+    await page.waitForSelector("#wFoot .acts .prog:not(.build)", { timeout: 60000 });
     for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
     const after = await bands();
     check("上限で止まった 1 日だけに、止まった時刻が出る", after.length === 3 && after[0] === "終わった" && /^\d\d:\d\d で止まった/.test(after[1]) && after[2] === "終わった", JSON.stringify(after));
@@ -852,7 +852,19 @@ async function passDays(theme) {
     await page.waitForFunction(() => { const j = window.__studio.state.job; return j && j.kind === "analyze" && window.__studio.state.runId === j.run_id; }, null, { timeout: 60000 });
     for (let i = 0; i < 300 && !ai.waiting(); i++) await page.waitForTimeout(100);
     const finding = await page.evaluate(() => window.__studio.state.runId);
-    await page.reload();
+    // 再読み込みの開始時に、旧ページの試行 1 だけを対象にする。同じ URL でも新しい要求は別物。
+    const trialUrl = new URL(`/api/run/${encodeURIComponent(finding)}/trial/1`, page.url()).href;
+    const trial = (await page.requests()).findLast((r) => r.method() === "GET" && r.url() === trialUrl && r.frame() === page.mainFrame());
+    const onReload = (r) => {
+      if (trial && r.isNavigationRequest() && r.frame() === page.mainFrame()) expectedAborts.add(trial);
+    };
+    page.on("request", onReload);
+    try {
+      await page.reload();
+    } finally {
+      page.off("request", onReload);
+      expectedAborts.delete(trial);
+    }
     await page.waitForSelector("#wFoot .dy");
     await page.waitForTimeout(400);
     eq("探している途中で開き直しても、前の一覧ではなくその Run に戻り、止められる", [await page.evaluate(() => window.__studio.state.runId), await here(), (await page.locator("#wFoot .acts").innerText()).includes("つまずきを探している"), await main("止める").count()], [finding, "run", true, 1]);

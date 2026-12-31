@@ -19,14 +19,17 @@ export async function launch() {
 }
 
 /** コンソールのエラー・警告、ページの例外、失敗した要求、400 以上の応答を集める（トークンは伏せる）。 */
-export function watchErrors(page) {
+export function watchErrors(page, expectedAborts = new WeakSet()) {
   const errs = [];
   const mask = (s) => String(s).replace(/token=[^&\s"']+/g, "token=***");
   page.on("console", (m) => {
     if (m.type() === "error" || m.type() === "warning") errs.push(`console.${m.type()}: ${mask(m.text())}`);
   });
   page.on("pageerror", (e) => errs.push(`pageerror: ${mask(e.message)}`));
-  page.on("requestfailed", (r) => errs.push(`requestfailed: ${mask(r.url())} ${r.failure()?.errorText ?? ""}`));
+  page.on("requestfailed", (r) => {
+    if (r.failure()?.errorText === "net::ERR_ABORTED" && expectedAborts.has(r)) return;
+    errs.push(`requestfailed: ${mask(r.url())} ${r.failure()?.errorText ?? ""}`);
+  });
   page.on("response", (r) => {
     if (r.status() >= 400) errs.push(`http ${r.status()}: ${mask(r.url())}`);
   });
@@ -37,14 +40,15 @@ export async function newPage(browser, url, { theme = "dark", run, mode, width =
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(url).origin }).catch(() => {});
   const page = await ctx.newPage();
-  const errs = watchErrors(page);
+  const expectedAborts = new WeakSet();
+  const errs = watchErrors(page, expectedAborts);
   const u = new URL(url);
   u.searchParams.set("theme", theme);
   if (run) u.searchParams.set("run", run);
   if (mode) u.searchParams.set("mode", mode);
   await before?.(page);
   await page.goto(u.toString());
-  return { ctx, page, errs };
+  return { ctx, page, errs, expectedAborts };
 }
 
 /** 画像が読み込めた（naturalWidth > 0）まで待つ。 */
