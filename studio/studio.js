@@ -470,7 +470,7 @@ function renderCtx() {
 function runMeta(r) {
   if (r.running) return '<span class="meta">' + si('i-runs', 'c-keep', '実行中') + '</span>';
   if (r.stopped) return '<span class="meta">N=' + r.n + si('i-stop', '', '途中で止めた') + '</span>';
-  if (r.issues != null) return '<span class="meta">' + si('k-find', '', '課題') + r.issues + '</span>';
+  if (r.issues != null) return '<span class="meta">' + si('k-find', '', 'つまずき') + r.issues + '</span>';
   if (r.clusters == null) return '<span class="meta"></span>';
   const ic = r.clusters_high > 0 ? si('i-err', 'c-over', '再現率 2/3 以上の摩擦あり') : r.clusters > 0 ? si('i-warn', 'c-hot', '摩擦あり') : '';
   return '<span class="meta">' + ic + '</span>';
@@ -1164,7 +1164,7 @@ function renderAnalyze() {
   if (groupingFailed || failed.length || !an || !an.issues) {
     const isTrial = entry && entry.kind === 'trial';
     const busy = jobRunning();
-    el.innerHTML = head('') + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '判定できなかった（試行のまとめ・割合の見直し）' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : an ? 'この分析には課題が入っていない' : 'この Run はまだ分析していない') + '</div>' +
+    el.innerHTML = head('') + '<div class="empty"><div class="t">' + (failed.length ? '判定できなかった試行 ' + esc(failed.map(t => t.trial).join(', ')) : groupingFailed ? '判定できなかった（試行のまとめ・割合の見直し）' : isTrial ? '1 試行の Run は Judge と k/N の対象外' : an ? 'この分析にはつまずきが入っていない' : 'この Run はまだ分析していない') + '</div>' +
       (intake.flow() && !isTrial ? '' : '<div>' + (isTrial ? '複数の試行（--runs N）の Run を分析すると、摩擦のまとまりと再現率 k/N が出る。' : 'Judge（LLM）が摩擦を拾い、再現率 k/N でまとめる。LLM の費用がかかる。') + '</div>') +
       (isTrial || intake.flow() ? '' : '<div class="row"><button type="button" class="btn" data-act="analyze"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>Analyze を実行（Judge のみ）</button></div>') + '</div>';
     return;
@@ -1178,7 +1178,7 @@ function renderAnalyze() {
   const chip = (k, icon, name, n) => '<button type="button" class="chip" data-kind="' + k + '" aria-pressed="' + (state.kind === k) + '">' + icon + name + ' ' + n + '</button>';
   const tools = (ask ? (tos.length > 1 ? '<div class="chips by">' + toChip('all', 'すべて', asks.length) + tos.map(([to, l]) => toChip(to, personOf(rv, to).name, l.length)).join('') + '</div>' : '') + '<button type="button" class="btn" data-act="copy-asks"><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>'
     : all.length ? '<div class="chips">' + chip('all', '', 'すべて', all.length) + Object.keys(ISSUE_KIND).filter(count).map((k) => chip(k, kindIcon(k), ISSUE_KIND[k][0], count(k))).join('') + '</div>' : '') +
-    (asks.length ? '<div class="seg" role="tablist"><button type="button" role="tab" data-pane="list" aria-selected="' + !ask + '">課題 ' + all.length + '</button><button type="button" role="tab" data-pane="ask" aria-selected="' + ask + '">' + si('i-say', '') + '聞くこと ' + asks.length + '</button></div>' : '');
+    (asks.length ? '<div class="seg" role="tablist"><button type="button" role="tab" data-pane="list" aria-selected="' + !ask + '">つまずき ' + all.length + '</button><button type="button" role="tab" data-pane="ask" aria-selected="' + ask + '">' + si('i-say', '') + '聞くこと ' + asks.length + '</button></div>' : '');
   // 絞っている間は、畳んでおく物も並べる
   const wide = state.kind === 'all' && state.seen === 'all', fold = wide ? all.filter((is) => is.folded).length : 0, foldAt = all.findIndex((is) => is.folded);
   const more = fold ? '<button type="button" class="mrow" data-act="more" aria-expanded="' + state.more + '" aria-label="ほか ' + fold + ' 件"><svg class="i" aria-hidden="true"><use href="#i-chev"/></svg>' + (state.more ? '' : '+' + fold) + '</button>' : '';
@@ -1187,7 +1187,7 @@ function renderAnalyze() {
   const origins = all.some((is) => is.seen) ? '<div class="oline">' + from('all', '', 'すべて', all.length) + Object.keys(SEEN).filter(seen).map((s) => from(s, seenIcons(s), SEEN[s][1], seen(s))).join('') + '</div>' : '';
   const body = ask
     ? '<div class="asks">' + askIssues(shownAsks(rv)).map(([is, list]) => askBlock(rv, is, list)).join('') + '</div>'
-    : (inFlow ? '' : origins) + '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + '課題は挙がらなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
+    : (inFlow ? '' : origins) + '<div class="fr-list' + (state.fresh ? ' go' : '') + '">' + (rows || '<div class="note-line">' + si('i-ok', 'c-ok') + 'つまずきは見つからなかった</div>') + '</div>' + analyzeKpis(an.aggregate, rv.ends);
   el.innerHTML = head((inFlow && !ask ? origins : '') + tools) + body;
   if (!ask) state.fresh = false;
 }
@@ -1340,7 +1340,7 @@ function renderCompare() {
   const rows = cmpRows();
   const busy = jobRunning();
   // 直った・新しく起きたの判定は、全部の試行の見直し（LLM）をしてから出す
-  const recheck = (cm.recheck && !cm.recheck.unknown) || !rows.length ? '' : '<div class="sec"><div class="row"><button type="button" class="btn" data-act="recheck"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>課題を見直して判定する（AI の費用がかかる）</button></div></div>';
+  const recheck = (cm.recheck && !cm.recheck.unknown) || !rows.length ? '' : '<div class="sec"><div class="row"><button type="button" class="btn" data-act="recheck"' + (busy ? ' disabled' : '') + '><svg class="i"><use href="#i-play"/></svg>つまずきを見直して判定する（AI の費用がかかる）</button></div></div>';
   const counts = { all: rows.length };
   rows.forEach((r) => { counts[r.st] = (counts[r.st] || 0) + 1; });
   if (state.chip !== 'all' && !counts[state.chip]) state.chip = 'all';
@@ -1359,7 +1359,7 @@ function renderCompare() {
   }).join('');
   body.classList.toggle('go', state.fresh);
   state.fresh = false;
-  body.innerHTML = (cm.burden && cm.burden.rows ? weighHtml(cm.burden) : '') + twoDays(cm) + decision + recheck + goals + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">課題</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">課題は挙がりませんでした</div>') + '</div>';
+  body.innerHTML = (cm.burden && cm.burden.rows ? weighHtml(cm.burden) : '') + twoDays(cm) + decision + recheck + goals + '<div class="kpis">' + kp + '</div><div class="fr-head"><span class="fr-title">つまずき</span><div class="chips">' + chips + '</div></div><div class="fr-list">' + (list || '<div class="note-line">つまずきは見つからなかった</div>') + '</div>';
 }
 
 /* ================= 根拠（Analyze / Compare の引き出し） ================= */
@@ -1481,7 +1481,7 @@ function renderIssue({ rv, is }, again) {
   drawnIssue = key;
   const note = is.note ? '<div class="blk"><div class="jtxt"><b>#' + is.note.trial + '</b>' + esc(is.note.text) + '</div></div>' : '';
   if (is.cluster) { body.innerHTML = evidenceDrawer(ev, is.title, tab, note).html; return; }
-  if (ev.missing) { body.innerHTML = '<div class="pane"><div class="tl-note">この課題の記録が見つからない。</div></div>'; return; }
+  if (ev.missing) { body.innerHTML = '<div class="pane"><div class="tl-note">このつまずきの記録が見つからない。</div></div>'; return; }
   body.innerHTML = tab === 'detail'
     ? '<div class="pane">' + note + '<div class="blk"><div class="lab">Fact</div>' + kvHtml([[ranOf(rv, is.n), is.n + unitOf(rv, is.n) + '中 ' + is.trials.length + unitOf(rv, is.n) + (is.trials.length < is.n ? '（' + is.trials.map((n) => '#' + n).join(' ') + '）' : '')]]) + whichHtml(rv, ev.trial) + factLines(ev.facts, rv) + '</div></div>'
     : '<div class="pane"><div class="file-lab">' + esc(rv.id + '/' + (rv.trials.length > 1 ? 'trial-' + p2(ev.trial) + '/' : '')) + 'facts.jsonl</div>' + ev.facts.map((x) => '<div class="pre wrap sm" style="margin-bottom:6px">' + esc0(x.raw) + '</div>').join('') + '</div>';

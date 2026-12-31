@@ -109,7 +109,7 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
   const j = readJson<RunJudgement>(path.join(runDir, "judge.json"));
   if (j) requireJudged(j);
   const cluster = j.clusters.find((c) => c.id === cid);
-  if (!cluster) throw new Error(`${toSlash(runDir)} の judge.json に課題 ${cid} が無い（analyze し直したら handoff もし直す）`);
+  if (!cluster) throw new Error(`${toSlash(runDir)} の judge.json につまずき ${cid} が無い（analyze し直したら handoff もし直す）`);
   const repTrial = trialDir(runDir, j.trials.find((t) => t.trial === cluster.trials[0])!.dir);
   const original = readJson<ResolvedWorld>(path.join(repTrial, "resolved_world.json"));
   let scenario = readJson<Scenario>(path.join(repTrial, "scenario.json"));
@@ -199,14 +199,14 @@ export async function verify(o: VerifyOptions): Promise<VerifyResult> {
 }
 
 export function renderVerify(r: VerifyResult, packageDir: string): string {
-  const L = [`## 課題 ${r.cluster}: ${r.title}`, "", `判定: **${r.verdict}** — ${r.reason}`, ""];
+  const L = [`## つまずき ${r.cluster}: ${r.title}`, "", `判定: **${r.verdict}** — ${r.reason}`, ""];
   if (r.test) L.push(`- 自動テスト: ${r.test.status}${r.test.error ? `\n\n\`\`\`\n${r.test.error.slice(0, 1500)}\n\`\`\`` : ""}`);
   if (r.rerun) {
     L.push(`- 流し直し${r.rerun.status === "scene_gone" || r.rerun.status === "scene_new" ? "（不明を除き、未到達を含む）" : ""}: 直す前 ${r.rerun.before.n} 回中 ${r.rerun.before.k} 回 → 直した版 ${r.rerun.after ? `${r.rerun.after.n} 回中 ${r.rerun.after.k} 回` : "不明"}`);
     L.push(`- 流し直しの記録: ${r.rerun.run}（何が起きたかは digest.md）`);
     L.push(`- 比較: ${r.rerun.compare}`);
   }
-  if (r.new_frictions.length) L.push("", "直した版で新しく出た課題:", ...r.new_frictions.map((t) => `- ${t}`));
+  if (r.new_frictions.length) L.push("", "直した版で新しく出たつまずき:", ...r.new_frictions.map((t) => `- ${t}`));
   if (r.cost_usd) L.push("", `AI の費用: $${r.cost_usd}`);
   if (r.verdict === "テストは通った") L.push("", `次: 流し直しで確かめる（--test-only を外して、同じコマンドを打つ。AI の費用がかかる）`);
   else if (r.rerun?.status === "scene_new") L.push("", "次に、流し直しの digest.md で、前は来なかった場面に進んだ理由を確かめてください。");

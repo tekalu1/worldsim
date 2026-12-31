@@ -6,6 +6,8 @@ Phase 0 は「Run（N=1）+ 規則だけの Analyze」までの最小の垂直�
 
 ## 1. モデルとコードの対応
 
+ここでいう「課題」を、画面と出力では「つまずき」と呼ぶ。
+
 | 仕様の概念 | 置き場所 | 中身 |
 |---|---|---|
 | World | `worlds/*.yaml` → `src/core/schema.ts`・`src/core/validate.ts`（形と検証）/ `src/load.ts`（YAML の読み込みと解決） | Infrastructure（Services・Workstations）+ Actors + Topology（Locations） + 仕事にかかる時間（任意の `work_time`）+ 人の速さの上書き（任意の `pace`） |

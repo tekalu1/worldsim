@@ -416,7 +416,7 @@ export async function generateAndRunSpecs(runDir: string, j: RunJudgement, opts:
     const facts = readJsonl<FactBase>(path.join(dir, "facts.jsonl"));
     const app = targetApp(rw.world, parts, dir, f, steps);
     if (!app) {
-      res.error = "ブラウザーで使うアプリの画面での課題ではないので、テストを作らない";
+      res.error = "ブラウザーで使うアプリの画面でのつまずきではないので、テストを作らない";
       continue;
     }
     res.app = app;

@@ -135,11 +135,11 @@ export function createServer(opts: { root?: string } = {}): McpServer {
   server.registerTool(
     "handoff",
     {
-      title: "課題を直す側に渡す包みを作る・読む",
-      description: "分析済みの Run の課題ごとに、直すための包み（起きたこと・手順・根拠・期待する姿・直ったと言える条件・次に打つコマンド）を作る。cluster を指定すると、その包みの本文と、あれば直近の確かめ直しの結果を返す。",
+      title: "つまずきを直す側に渡す包みを作る・読む",
+      description: "分析済みの Run のつまずきごとに、直すための包み（起きたこと・手順・根拠・期待する姿・直ったと言える条件・次に打つコマンド）を作る。cluster を指定すると、その包みの本文と、あれば直近の確かめ直しの結果を返す。",
       inputSchema: {
         run_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
-        cluster: z.string().regex(/^[A-Za-z0-9_-]+$/).optional().describe("課題の id（c1 など）。省くと一覧"),
+        cluster: z.string().regex(/^[A-Za-z0-9_-]+$/).optional().describe("つまずきの id（c1 など）。省くと一覧"),
       },
     },
     async (a) => {
@@ -159,8 +159,8 @@ export function createServer(opts: { root?: string } = {}): McpServer {
   server.registerTool(
     "verify",
     {
-      title: "この課題が直ったかを確かめる",
-      description: "直した版を指して、自動テスト → 同じシナリオの流し直し → 直す前との比較を行い、この課題の判定を出す。裏で走らせてすぐ返る。進み具合は list、結果は handoff（cluster 指定）の last_verify。",
+      title: "このつまずきが直ったかを確かめる",
+      description: "直した版を指して、自動テスト → 同じシナリオの流し直し → 直す前との比較を行い、このつまずきの判定を出す。裏で走らせてすぐ返る。進み具合は list、結果は handoff（cluster 指定）の last_verify。",
       inputSchema: {
         run_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
         cluster: z.string().regex(/^[A-Za-z0-9_-]+$/),
@@ -194,7 +194,7 @@ export function createServer(opts: { root?: string } = {}): McpServer {
     "compare",
     {
       title: "2 つの Run を比べる",
-      description: "分析済みの 2 つの Run（A = 変える前・B = 変えた後）を比べ、入れ替えてよいかを返す。課題ごとに全部の試行を LLM で見直して、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数と一緒に出す（match が title なら LLM を使わず、判定は出さない）。目標の達成・完了時間・エラー率・やり直しなども比べる。同じ Run の中では比べない。",
+      description: "分析済みの 2 つの Run（A = 変える前・B = 変えた後）を比べ、入れ替えてよいかを返す。つまずきごとに全部の試行を LLM で見直して、直った・減った・差があるとは言えない・増えた・新しく起きた、を回数と一緒に出す（match が title なら LLM を使わず、判定は出さない）。目標の達成・完了時間・エラー率・やり直しなども比べる。同じ Run の中では比べない。",
       inputSchema: { a: z.string().regex(/^[A-Za-z0-9_-]+$/), b: z.string().regex(/^[A-Za-z0-9_-]+$/), match: z.enum(["llm", "title"]).default("llm") },
     },
     async (a) => {
