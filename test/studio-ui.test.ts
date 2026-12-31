@@ -80,8 +80,7 @@ describe("Studio の画面（ホストの Chrome）", { skip: EXE ? false : "Chr
       const changed = values.find((v) => v !== before);
       assert.ok(changed, "別の時刻が選べる");
       await time.selectOption(changed);
-      await page.waitForTimeout(700);
-      assert.equal(await time.inputValue(), before, "409 のときは保存されている時刻に戻す");
+      await page.waitForFunction((want) => document.querySelector<HTMLSelectElement>("#wFix select")?.value === want, before, { timeout: 5000 });
       const shown = await page.locator("#ctxName").innerText();
       assert.match(shown, /職場を作っている途中/);
       assert.doesNotMatch(shown, /取り込みの途中|\.worldsim|worldsim-studio-ui/);
@@ -89,14 +88,30 @@ describe("Studio の画面（ホストの Chrome）", { skip: EXE ? false : "Chr
       await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("#wFix select")?.disabled === true, null, { timeout: 5000 });
       assert.equal(await page.locator("#wFix select").first().isDisabled(), true, "上の時刻の選択");
       assert.equal(await page.locator("#wFix [data-ok]").first().isDisabled(), true, "上の「合っている」");
-      assert.equal(await page.locator("#wPlace .lane > .clip").first().isDisabled(), true, "1 日の図");
+      assert.equal(await page.locator("#wPlace .lane > .clip").first().isEnabled(), true, "1 日の図は押せる");
+      assert.equal(await page.locator("#wPlace .th").first().isEnabled(), true, "人の見出しは押せる");
+      assert.equal(await page.locator("#wFix .nm").first().isEnabled(), true, "上の欄の名前は押せる");
       assert.equal(await page.locator("#drBody select, #drBody input").first().isDisabled(), true, "Inspector の欄");
       assert.equal(await page.locator("#drBody [data-ok], #drBody button[type=submit]").first().isDisabled(), true, "Inspector の決める・合っている");
+
+      // 作っている間も、図から Inspector を開いて中身を見られる。開いた欄は直せない
+      await page.keyboard.press("Escape");
+      await page.locator("#wPlace .lane > .clip").first().click();
+      await page.waitForSelector("#drBody select, #drBody input");
+      assert.equal(await page.locator("#drBody select, #drBody input").first().isDisabled(), true, "開き直した Inspector の欄も直せない");
 
       markBuilding(false);
       await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("#wFix select")?.disabled === false, null, { timeout: 5000 });
       assert.equal(await time.isEnabled(), true, "作り終わると開き直さず押せる");
       assert.equal(await page.locator("#drBody select, #drBody input").first().isEnabled(), true, "Inspector も押せる");
+
+      // 言えることの直しにも同じ部品を使っている。作り終わった後は、今までどおり書き換えられる
+      await page.keyboard.press("Escape");
+      await page.locator('[data-k="t-say"]').click();
+      await page.locator('#wSays .y-row:has([aria-label="不明"])').first().click();
+      await page.waitForSelector("#drBody form.txt input");
+      assert.equal(await page.locator("#drBody form.txt input").isEnabled(), true, "言えることの文は直せる");
+      assert.equal(await page.locator("#drBody form.txt button[type=submit]").isEnabled(), true, "言えることの「決める」は押せる");
     } finally {
       markBuilding(false);
       await ctx.close();

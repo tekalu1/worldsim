@@ -543,7 +543,7 @@ function fits(p, t, m) {
   return t >= m.from && t < m.to;
 }
 function clipHtml(x, i, style, extra) {
-  return '<button type="button"' + (running() ? ' disabled' : '') + ' class="clip ' + (x.mark || 'n') + off(x.mark) + (hitsRedo(x) ? ' redo' : '') + '" data-k="c-' + esc(x.key || x.id) + '" data-say="' + esc(x.id) + '" data-paths="' + esc((x.paths || []).join(' ')) + '" aria-current="' + isSel(x.id) + '" style="--i:' + i + ';' + style + '" title="' + esc((x.when ? x.when + ' ' : '') + x.label) + '">' + (x.mark ? mk(x.mark) : '') + (x.icon ? si(x.icon, 'k') : '') + '<span class="lbl">' + (x.when ? '<span class="tnum">' + x.when + '</span> ' : '') + esc(x.label) + '</span>' + (extra || '') + '</button>';
+  return '<button type="button" class="clip ' + (x.mark || 'n') + off(x.mark) + (hitsRedo(x) ? ' redo' : '') + '" data-k="c-' + esc(x.key || x.id) + '" data-say="' + esc(x.id) + '" data-paths="' + esc((x.paths || []).join(' ')) + '" aria-current="' + isSel(x.id) + '" style="--i:' + i + ';' + style + '" title="' + esc((x.when ? x.when + ' ' : '') + x.label) + '">' + (x.mark ? mk(x.mark) : '') + (x.icon ? si(x.icon, 'k') : '') + '<span class="lbl">' + (x.when ? '<span class="tnum">' + x.when + '</span> ' : '') + esc(x.label) + '</span>' + (extra || '') + '</button>';
 }
 const CLIP = 40, TAIL = 150; // 1 段の高さと、終わりの時刻の後ろに残す幅（最後の連絡の名前が入る）
 function renderPlace(m) {
@@ -551,7 +551,7 @@ function renderPlace(m) {
   const x = (t) => ((t - m.from) / (m.to - m.from)) * axis;
   const fixes = m.fixes.map((f) => {
     const ok = f.by === 'person', mark = markOf(D.place.basis[f.path]);
-    return '<div class="fix" data-hit="' + esc(f.touches.join(' ')) + '">' + mk(mark) + '<button type="button" class="nm" data-k="fn-' + esc(f.path) + '" data-say="item:' + esc(f.path) + '" title="' + esc(f.label) + '"' + (running() ? ' disabled' : '') + '>' + esc(f.label) + '</button>' + clockSelect(f, 'fs-' + f.path) +
+    return '<div class="fix" data-hit="' + esc(f.touches.join(' ')) + '">' + mk(mark) + '<button type="button" class="nm" data-k="fn-' + esc(f.path) + '" data-say="item:' + esc(f.path) + '" title="' + esc(f.label) + '">' + esc(f.label) + '</button>' + clockSelect(f, 'fs-' + f.path) +
       '<button type="button" class="ib" data-k="ok-' + esc(f.path) + '" data-ok="' + esc(f.path) + '" title="合っている" aria-pressed="' + ok + '"' + (ok ? ' aria-disabled="true"' : '') + (running() ? ' disabled' : '') + '>' + ic('i-check') + '</button></div>';
   }).join('');
   let n = 0, y = 28 + 6;
@@ -568,7 +568,7 @@ function renderPlace(m) {
     // 狭い画面では、時刻の無い仕事を軸の横ではなく上に置く
     const jobsH = 8 + CLIP * l.jobs.length, laneH = 8 + CLIP * Math.max(ends.length, 1), h = narrow ? jobsH + laneH : Math.max(jobsH, laneH), top = narrow ? jobsH : 0;
     mid.set(l.a.id, { y: y + top, h: h - top, clips }); y += h + 6;
-    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button"' + (running() ? ' disabled' : '') + ' class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(nameTip(l.a) + roleSuffix(l.a.role)) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + wasHtml(l.a) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
+    return '<div class="p-row" style="height:' + h + 'px"><div class="p-h"><button type="button" class="th" data-k="h-' + l.a.id + '" data-say="' + esc(l.id) + '" aria-current="' + isSel(l.id) + '" title="' + esc(nameTip(l.a) + roleSuffix(l.a.role)) + '"><svg class="i ti" aria-hidden="true"><use href="#i-person"/></svg><div><div class="nm">' + esc(l.a.name) + wasHtml(l.a) + '</div><div class="sub">' + (l.mark !== 'f' ? mk(l.mark) : '') + esc(l.a.role) + '</div></div></button></div>' +
       '<div class="p-body"><div class="p-jobs">' + l.jobs.map((j) => clipHtml(j, n++, '')).join('') + '</div>' +
       '<div class="lane" style="width:' + (axis + TAIL) + 'px"><div class="ax" style="width:' + axis + 'px">' + gridHtml(m.from, m.to, axis) + '</div>' + clips.map((c) => clipHtml(c, n++, 'left:' + c.left.toFixed(1) + 'px;top:' + (7 + c.k * CLIP) + 'px')).join('') + '</div></div></div>';
   }).join('');
